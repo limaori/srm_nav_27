@@ -32,6 +32,7 @@ struct ControllerDiagnostics
 {
   // 规划阶段
   std::string planning_result{"idle"};
+  std::string external_validation_result{"none"};
   std::string terminal_reason{"none"};
   double terminal_speed{0.0};
   double esdf_time_ms{0.0};

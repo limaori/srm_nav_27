@@ -340,8 +340,8 @@ terrain_analysis:
     useSorting: True                    # 这个参数开起来就能上坡了；如果 use_sorting,那么就以周围点中的分位点作为地面点，否则以最低点作为地面点；周围其余点相对于地面点的高度作为通过代价，所以对于坡面，有的点的代价是正，有的是负，就相互抵消了；不要与 consider_drop 同时开启，计算上会有冲突
     quantileZ: 0.2                      # 地面高度分位数
     considerDrop: False                 # 考虑凹下去的地面,开启则将相对于地面点的高度取绝对值
-    limitGroundLift: False              # 是否限制地面抬升幅度
-    maxGroundLift: 0.3                  # 最大地面抬升高度（米）
+    limitGroundLift: True               # 限制近场地面估计上移，保留遮住地板的新障碍
+    maxGroundLift: 0.10                 # 观测到低点时，限制高处密集回波抬高地面
     clearDyObs: True                    # 清除动态物体的话，有动态物体走过的地方就走不了了
     minDyObsDis: 0.3                    # 动态障碍处理的最小距离（米）
     minDyObsAngle: 0.0                  # 动态障碍处理的最小仰角（度）
@@ -753,11 +753,8 @@ controller_server:
         robot_radius: 0.33                              # 车身包络半径（米），来自本车模型
         clearance_margin: 0.06                          # 额外净空裕量（米）
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
-        # 有效制动减速度（米/秒^2）：决定"轨迹有效前缀必须覆盖多长才能停车"。
-        # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
-        # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
-        # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        # 制动校验按平滑器最小可用减速度计算，即 speed_limits.yaml 中单轴的 4.949 m/s²。
+        braking_deceleration: 4.949
         # 仿真控制链反应延迟（秒），与允许 LIO 低频更新的 state_timeout=0.50 分开。
         # 50 Hz 控制、速度平滑与串口回环合计留 0.15 s；不能把失联容忍门限当反应延迟，
         # 否则已能安全停住的短轨迹也会因 0.50+v/a 的时长要求被反复拒绝。
@@ -837,7 +834,9 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: True                                  # 是否使用仿真时钟
-      update_frequency: 10.0                              # 代价地图更新频率（Hz）
+      # 20 Hz matches the simulated lidar. At 2.6 m/s a 10 Hz update period
+      # can leave an already visible new obstacle outside the braking check for another 0.26 m.
+      update_frequency: 20.0
       publish_frequency: 5.0                              # 代价地图发布频率（Hz）
       global_frame: odom                                  # 局部地图坐标系
       robot_base_frame: gimbal_yaw_fake             # 机器人坐标系（云台系 fakeyaw：朝向稳定）

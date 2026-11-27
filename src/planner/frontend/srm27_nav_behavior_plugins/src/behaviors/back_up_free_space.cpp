@@ -329,6 +329,9 @@ bool BackUpFreeSpace::isCollisionFree(
     predicted.x += vx * dt;
     predicted.y += vy * dt;
     if (!collision_checker_->isCollisionFree(predicted, i == 0)) {
+      RCLCPP_WARN(
+        logger_, "Backup footprint blocked %.3f m along escape direction at (%.3f, %.3f)",
+        speed * dt, predicted.x, predicted.y);
       return false;
     }
   }

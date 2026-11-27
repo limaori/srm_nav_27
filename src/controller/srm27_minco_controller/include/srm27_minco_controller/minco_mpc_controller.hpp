@@ -335,6 +335,7 @@ private:
   srm27_minco_interfaces::msg::MincoPathRequest path_request_;
   double last_path_request_steady_{-1.0};
   double last_external_trajectory_stamp_{-1.0};
+  std::string last_external_validation_result_{"none"};
   rclcpp_lifecycle::LifecyclePublisher<srm27_minco_interfaces::msg::MincoPathRequest>::SharedPtr
     path_request_pub_;
   rclcpp::Subscription<srm27_minco_interfaces::msg::MincoTrajectory>::SharedPtr

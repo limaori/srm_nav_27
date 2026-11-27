@@ -1032,6 +1032,7 @@ void MincoMpcController::invalidateTrajectory(const std::string & _reason, doubl
     ++path_request_.path_version;
     last_path_request_steady_ = -1.0;
     last_external_trajectory_stamp_ = -1.0;
+    last_external_validation_result_ = "none";
     std::atomic_store(
       &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
   }
@@ -1620,17 +1621,25 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
   }
   const auto message = std::atomic_exchange(
     &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
-  if (!message || message->header.frame_id != planning_frame_ ||
+  if (!message) {
+    return;
+  }
+  if (message->header.frame_id != planning_frame_ ||
     message->path_version != path_request_.path_version || message->goal_epoch != goal_epoch_)
   {
+    last_external_validation_result_ = "frame or request version mismatch";
     return;
   }
 
   const double stamp = rclcpp::Time(message->header.stamp).seconds();
   const double valid_until = rclcpp::Time(message->valid_until).seconds();
-  if (stamp <= 0.0 || stamp <= last_external_trajectory_stamp_ || stamp > now_stamp ||
-    now_stamp - stamp > trajectory_max_age_ || valid_until <= now_stamp)
-  {
+  if (stamp > now_stamp) {
+    last_external_validation_result_ = "generation stamp ahead of controller clock";
+    return;
+  }
+  if (stamp <= 0.0 || stamp <= last_external_trajectory_stamp_ ||
+    now_stamp - stamp > trajectory_max_age_ || valid_until <= now_stamp) {
+    last_external_validation_result_ = "expired or non-increasing generation stamp";
     return;
   }
 
@@ -1640,6 +1649,7 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
   if (pieces == 0 || pieces > 128 || message->x_coefficients.size() != pieces * coefficients ||
     message->y_coefficients.size() != pieces * coefficients)
   {
+    last_external_validation_result_ = "invalid polynomial dimensions";
     return;
   }
   trajectory->reserve(pieces);
@@ -1648,6 +1658,7 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
     std::copy_n(message->x_coefficients.begin() + i * coefficients, coefficients, x.begin());
     std::copy_n(message->y_coefficients.begin() + i * coefficients, coefficients, y.begin());
     if (!trajectory->addPiece(x, y, message->piece_durations[i])) {
+      last_external_validation_result_ = "invalid polynomial piece";
       return;
     }
   }
@@ -1660,6 +1671,7 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
 
   srm27_minco_core::TrajectoryValidationReport report;
   if (!validator_.validate(*trajectory, *esdf_, state, now_stamp, report)) {
+    last_external_validation_result_ = report.reason;
     diagnostics_.planning_result = "external_trajectory_rejected: " + report.reason;
     return;
   }
@@ -1667,11 +1679,13 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
     report.max_acceleration > limits_.max_linear_accel *
     (1.0 + validator_.config().accel_tolerance_ratio))
   {
+    last_external_validation_result_ = "exceeds current limits";
     diagnostics_.planning_result = "external_trajectory_exceeds_current_limits";
     return;
   }
   std::atomic_store(&trajectory_, std::static_pointer_cast<const Trajectory2D>(trajectory));
   last_external_trajectory_stamp_ = stamp;
+  last_external_validation_result_ = "accepted";
   last_full_revalidation_stamp_ = now_stamp;
   reference_builder_.reset();
   stopping_ = false;
@@ -2422,9 +2436,12 @@ void MincoMpcController::publishDiagnostics(
     return;
   }
   last_diagnostics_stamp_ = _now_stamp;
-  const bool healthy = _diag.planning_result == "success" || _diag.planning_result == "idle";
+  const bool healthy = _diag.planning_result == "success" || _diag.planning_result == "idle" ||
+    _diag.planning_result == "external_trajectory";
+  ControllerDiagnostics diagnostic = _diag;
+  diagnostic.external_validation_result = last_external_validation_result_;
   diagnostic_msgs::msg::DiagnosticArray array =
-    toDiagnosticArray(_diag, planning_frame_, healthy ? kDiagnosticOk : kDiagnosticWarn);
+    toDiagnosticArray(diagnostic, planning_frame_, healthy ? kDiagnosticOk : kDiagnosticWarn);
   array.header.stamp = _node->now();
   diagnostics_pub_->publish(array);
 }

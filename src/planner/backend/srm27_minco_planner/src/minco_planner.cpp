@@ -846,8 +846,8 @@ void MincoPlanner::publishDiagnostics()
     add_number("corner_angle_max_deg", last_result_.corner_angle_max * kRadToDeg);
     add_number("corner_speed_limit_min", last_result_.corner_speed_limit_min);
     add_number("corner_limited_pieces", static_cast<double>(last_result_.corner_limited_pieces));
-    add_number("goal_epoch", static_cast<double>(goal_epoch_));
-    add_number("path_version", static_cast<double>(path_version_));
+    add_text("goal_epoch", std::to_string(last_result_.versions.goal_epoch));
+    add_text("path_version", std::to_string(last_result_.versions.path_version));
     add_number("local_path_points", static_cast<double>(last_result_.local_path.size()));
     add_number("iterations", static_cast<double>(last_result_.iterations));
   }

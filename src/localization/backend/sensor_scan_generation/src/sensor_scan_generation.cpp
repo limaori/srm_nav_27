@@ -14,9 +14,11 @@
 
 #include "sensor_scan_generation/sensor_scan_generation.hpp"
 
+#include <chrono>
 #include <cmath>
 
 #include "pcl_ros/transforms.hpp"
+#include "tf2_ros/create_timer_ros.hpp"
 #include "tf2/utils.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -99,6 +101,7 @@ SensorScanGenerationNode::SensorScanGenerationNode(const rclcpp::NodeOptions & o
   this->declare_parameter<double>("max_sample_gap", 0.20);
   this->declare_parameter<double>("max_position_jump", 0.75);
   this->declare_parameter<double>("max_yaw_jump", 1.20);
+  const auto external_odom_frame = this->declare_parameter<std::string>("external_odom_frame", "");
 
   this->get_parameter("lidar_frame", lidar_frame_);
   this->get_parameter("base_frame", base_frame_);
@@ -115,7 +118,6 @@ SensorScanGenerationNode::SensorScanGenerationNode(const rclcpp::NodeOptions & o
   br_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
   pub_laser_cloud_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("sensor_scan", 2);
-  pub_chassis_odometry_ = this->create_publisher<nav_msgs::msg::Odometry>("odometry", 2);
 
   rmw_qos_profile_t qos_profile = {
     RMW_QOS_POLICY_HISTORY_KEEP_LAST,
@@ -128,14 +130,49 @@ SensorScanGenerationNode::SensorScanGenerationNode(const rclcpp::NodeOptions & o
     RMW_QOS_LIVELINESS_LEASE_DURATION_DEFAULT,
     false};
 
-  odometry_sub_.subscribe(this, "lidar_odometry", qos_profile);
   laser_cloud_sub_.subscribe(this, "registered_scan", qos_profile);
+  if (!external_odom_frame.empty()) {
+    // Ground truth owns odom and its TF. Wait asynchronously for the exact
+    // sensor timestamp instead of pairing the scan with a nearby odometry pose.
+    tf_buffer_->setCreateTimerInterface(std::make_shared<tf2_ros::CreateTimerROS>(
+        get_node_base_interface(), get_node_timers_interface()));
+    cloud_tf_filter_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::PointCloud2>>(
+      laser_cloud_sub_, *tf_buffer_, external_odom_frame, 4, get_node_logging_interface(),
+      get_node_clock_interface(), std::chrono::milliseconds(150));
+    cloud_tf_filter_->registerCallback(
+      [this, external_odom_frame](const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud) {
+        publishCloudAtStamp(cloud, external_odom_frame);
+      });
+    return;
+  }
+
+  pub_chassis_odometry_ = this->create_publisher<nav_msgs::msg::Odometry>("odometry", 2);
+  odometry_sub_.subscribe(this, "lidar_odometry", qos_profile);
 
   sync_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(
     SyncPolicy(100), odometry_sub_, laser_cloud_sub_);
   sync_->registerCallback(std::bind(
     &SensorScanGenerationNode::laserCloudAndOdometryHandler, this, std::placeholders::_1,
     std::placeholders::_2));
+}
+
+void SensorScanGenerationNode::publishCloudAtStamp(
+  const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud,
+  const std::string & odom_frame)
+{
+  try {
+    const auto stamped = tf_buffer_->lookupTransform(
+      odom_frame, cloud->header.frame_id,
+      rclcpp::Time(cloud->header.stamp, this->get_clock()->get_clock_type()));
+    tf2::Transform transform;
+    tf2::fromMsg(stamped.transform, transform);
+    sensor_msgs::msg::PointCloud2 out;
+    pcl_ros::transformPointCloud(odom_frame, transform, *cloud, out);
+    pub_laser_cloud_->publish(out);
+  } catch (const tf2::TransformException & exception) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 5000, "Scan TF unavailable: %s", exception.what());
+  }
 }
 
 void SensorScanGenerationNode::laserCloudAndOdometryHandler(

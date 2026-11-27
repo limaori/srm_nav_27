@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <rclcpp/executors.hpp>
@@ -229,7 +230,7 @@ private:
   std::shared_future<typename GoalHandle::SharedPtr> future_goal_handle_;
   typename GoalHandle::SharedPtr goal_handle_;
 
-  rclcpp::Time time_goal_sent_;
+  std::chrono::steady_clock::time_point time_goal_sent_;
   NodeStatus on_feedback_state_change_;
   bool goal_received_;
   WrappedResult result_;
@@ -439,7 +440,7 @@ inline NodeStatus RosActionNode<T>::tick()
     }
 
     future_goal_handle_ = action_client->async_send_goal(goal, goal_options);
-    time_goal_sent_ = now();
+    time_goal_sent_ = std::chrono::steady_clock::now();
 
     return NodeStatus::RUNNING;
   }
@@ -454,14 +455,12 @@ inline NodeStatus RosActionNode<T>::tick()
     if(!goal_received_)
     {
       auto nodelay = std::chrono::milliseconds(0);
-      auto timeout =
-          rclcpp::Duration::from_seconds(double(server_timeout_.count()) / 1000);
-
       auto ret = client_instance_->callback_executor.spin_until_future_complete(
           future_goal_handle_, nodelay);
       if(ret != rclcpp::FutureReturnCode::SUCCESS)
       {
-        if((now() - time_goal_sent_) > timeout)
+        // Service response deadlines must survive a /clock start, jump or pause.
+        if((std::chrono::steady_clock::now() - time_goal_sent_) > server_timeout_)
         {
           // Acceptance may have reached the server even when its response is lost.
           lock.unlock();

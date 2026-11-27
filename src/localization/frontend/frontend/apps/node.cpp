@@ -410,6 +410,11 @@ void OdometryNode::work() {
             else
                 odometry_->addScan(std::move(std::get<Scan>(*event)));
             collect();
+            if (!odometry_->initialized()) {
+                RCLCPP_INFO_THROTTLE(
+                    get_logger(), *get_clock(), 5000, "Waiting for initialization: %s",
+                    odometry_->initializationStatus().reason.c_str());
+            }
         }
         if (!queue_->failed())
             collect(true);

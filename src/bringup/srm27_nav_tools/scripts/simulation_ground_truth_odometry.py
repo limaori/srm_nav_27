@@ -144,6 +144,10 @@ class SimulationGroundTruthOdometry(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.tf_extrinsic_ok = False
         self.initial_pose = None
+        use_scene_origin = self.declare_parameter("use_scene_odom_origin", False).value
+        origin = tuple(self.declare_parameter(key, 0.0).value
+                       for key in ("origin_x", "origin_y", "origin_yaw"))
+        self.scene_origin = origin if use_scene_origin else None
         self.zero_pose_since = None
         self.zero_pose_grace_ns = 2_000_000_000
         self.last_publish_time = None
@@ -229,12 +233,19 @@ class SimulationGroundTruthOdometry(Node):
                 world_position[1],
                 world_position[2] - self.base_height,
             )
-            self.initial_pose = (origin_position, rpy_to_quaternion(0.0, 0.0, yaw))
+            origin_yaw = yaw
+            if self.scene_origin is not None:
+                # The gimbal can already be spinning on the first nonzero sample.
+                # Grid scenes use world-aligned map coordinates and a declared map->odom.
+                x, y, origin_yaw = self.scene_origin
+                origin_position = (x, y, origin_position[2])
+            self.initial_pose = (origin_position, rpy_to_quaternion(0.0, 0.0, origin_yaw))
             self.get_logger().info(
                 "Ground-truth odometry origin initialized: "
                 f"z={origin_position[2]:.3f} m (base_frame={self.base_frame}, "
                 f"base_height={self.base_height:.3f} m), "
-                f"yaw={math.degrees(yaw):.1f} deg"
+                f"yaw={math.degrees(origin_yaw):.1f} deg "
+                f"(first sample={math.degrees(yaw):.1f} deg)"
             )
 
         # Use the node's ROS clock for every derived message.  Gazebo bridge
