@@ -155,6 +155,7 @@
   <xacro:arg name="lidar_radius"      default="0.014"/>
   <xacro:arg name="lidar_post_length" default="0.0783"/>
   <xacro:arg name="use_yaw"           default="true"/>
+  <xacro:arg name="use_cad_visuals"   default="false"/>
   <!-- 底盘/云台圆柱上的不对称旋转标记（侧壁竖条 + 顶面刻线 + 顶面小球）。
        两个圆柱都是旋转体，没有标记就看不出转没转，见文件头的说明。 -->
   <xacro:arg name="show_rotation_marks" default="true"/>
@@ -202,6 +203,8 @@
                   value="${'$(arg use_yaw)'.lower() in ('true', '1')}"/>
   <xacro:property name="rotation_marks_on"
                   value="${'$(arg show_rotation_marks)'.lower() in ('true', '1')}"/>
+  <xacro:property name="cad_visuals_on"
+                  value="${'$(arg use_cad_visuals)'.lower() in ('true', '1')}"/>
   <!-- root_frame=base_footprint 时整棵树下移 cad_base_height（世界高度不变） -->
   <xacro:property name="z_shift" value="${root_is_footprint * -cad_base_height}"/>
   <!-- 底盘圆柱底面高度（当前根坐标系下）；旋转标记的侧壁竖条/顶面刻线都从它算起。
@@ -231,6 +234,16 @@
     <inertia ixx="${2*m*r*r/5}" ixy="0" ixz="0"
              iyy="${2*m*r*r/5}" iyz="0"
              izz="${2*m*r*r/5}"/>
+  </xacro:macro>
+
+  <xacro:macro name="sentry_mesh_visual" params="part color z:=0">
+    <visual name="${part}_cad">
+      <origin xyz="0 0 ${z}" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://srm27_robot_description/meshes/sentry/${part}.stl"/>
+      </geometry>
+      <material name="${part}_cad_material"><color rgba="${color}"/></material>
+    </visual>
   </xacro:macro>
 
   <!-- ======================= 旋转标记（"看得出在不在转"） ======================= -->
@@ -320,15 +333,18 @@
       <mass value="${chassis_mass}"/>
       <xacro:cylinder_inertia m="${chassis_mass}" r="${chassis_radius}" l="${chassis_length}"/>
     </inertial>
-    <visual>
-      <origin xyz="0 0 ${chassis_centre_z + z_shift}" rpy="0 0 0"/>
-      <geometry>
-        <cylinder radius="${chassis_radius}" length="${chassis_length}"/>
-      </geometry>
-      <material name="chassis_grey">
-        <color rgba="0.75 0.77 0.80 1.0"/>
-      </material>
-    </visual>
+    <xacro:if value="${cad_visuals_on}">
+      <xacro:sentry_mesh_visual part="chassis" color="0.75 0.77 0.80 1.0" z="${z_shift}"/>
+    </xacro:if>
+    <xacro:unless value="${cad_visuals_on}">
+      <visual>
+        <origin xyz="0 0 ${chassis_centre_z + z_shift}" rpy="0 0 0"/>
+        <geometry>
+          <cylinder radius="${chassis_radius}" length="${chassis_length}"/>
+        </geometry>
+        <material name="chassis_grey"><color rgba="0.75 0.77 0.80 1.0"/></material>
+      </visual>
+    </xacro:unless>
     <collision>
       <origin xyz="0 0 ${chassis_centre_z + z_shift}" rpy="0 0 0"/>
       <geometry>
@@ -346,14 +362,16 @@
        代价只是 TF 树里多一个固定的叶子 frame，和 livox_imu / livox_scan 一样。 -->
   <xacro:if value="${rotation_marks_on}">
     <link name="chassis_mark">
-      <xacro:rotation_marks prefix="chassis"
-                            radius="${chassis_radius}" length="${chassis_length}"
-                            base_z="${chassis_base_z}"
-                            arc="0.055" thick="0.012"
-                            tick_in="${yaw_radius + 0.012}"
-                            tick_out="${chassis_radius - 0.008}"
-                            tick_w="0.030" tick_t="0.010" dot_r="0.016"
-                            rgba="0.90 0.13 0.10 1.0"/>
+      <xacro:unless value="${cad_visuals_on}">
+        <xacro:rotation_marks prefix="chassis"
+                              radius="${chassis_radius}" length="${chassis_length}"
+                              base_z="${chassis_base_z}"
+                              arc="0.055" thick="0.012"
+                              tick_in="${yaw_radius + 0.012}"
+                              tick_out="${chassis_radius - 0.008}"
+                              tick_w="0.030" tick_t="0.010" dot_r="0.016"
+                              rgba="0.90 0.13 0.10 1.0"/>
+      </xacro:unless>
     </link>
     <joint name="chassis_mark_joint" type="fixed">
       <parent link="base_link"/>
@@ -378,15 +396,18 @@
         <mass value="${wheel_mass}"/>
         <xacro:cylinder_inertia m="${wheel_mass}" r="${wheel_radius}" l="${wheel_width}"/>
       </inertial>
-      <visual>
-        <origin xyz="0 0 0" rpy="${-PI/2} 0 ${rpy_yaw}"/>
-        <geometry>
-          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
-        </geometry>
-        <material name="wheel_black">
-          <color rgba="0.08 0.08 0.10 1.0"/>
-        </material>
-      </visual>
+      <xacro:if value="${cad_visuals_on}">
+        <xacro:sentry_mesh_visual part="${name}" color="0.08 0.08 0.10 1.0"/>
+      </xacro:if>
+      <xacro:unless value="${cad_visuals_on}">
+        <visual>
+          <origin xyz="0 0 0" rpy="${-PI/2} 0 ${rpy_yaw}"/>
+          <geometry>
+            <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+          </geometry>
+          <material name="wheel_black"><color rgba="0.08 0.08 0.10 1.0"/></material>
+        </visual>
+      </xacro:unless>
       <collision>
         <origin xyz="0 0 0" rpy="${-PI/2} 0 ${rpy_yaw}"/>
         <geometry>
@@ -470,16 +491,18 @@
       <xacro:cylinder_inertia m="${yaw_mass}" r="${yaw_radius}" l="${yaw_length}"/>
     </inertial>
     <xacro:if value="${yaw_visible}">
-      <visual>
-        <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
-        <geometry>
-          <cylinder radius="${yaw_radius}" length="${yaw_length}"/>
-        </geometry>
-        <!-- 半透明：半径 150 mm 会把离轴 133.5 mm 的雷达包进去，透明才看得见 -->
-        <material name="yaw_yellow">
-          <color rgba="0.95 0.80 0.25 0.45"/>
-        </material>
-      </visual>
+      <xacro:if value="${cad_visuals_on}">
+        <xacro:sentry_mesh_visual part="gimbal_yaw" color="0.95 0.80 0.25 1.0"/>
+      </xacro:if>
+      <xacro:unless value="${cad_visuals_on}">
+        <visual>
+          <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
+          <geometry>
+            <cylinder radius="${yaw_radius}" length="${yaw_length}"/>
+          </geometry>
+          <material name="yaw_yellow"><color rgba="0.95 0.80 0.25 0.45"/></material>
+        </visual>
+      </xacro:unless>
       <collision>
         <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
         <geometry>
@@ -496,14 +519,16 @@
        "底盘在转还是云台在转"一眼就分得清。 -->
   <xacro:if value="${yaw_visible and rotation_marks_on}">
     <link name="gimbal_mark">
-      <xacro:rotation_marks prefix="gimbal"
-                            radius="${yaw_radius}" length="${yaw_length}"
-                            base_z="0"
-                            arc="0.045" thick="0.010"
-                            tick_in="0.020"
-                            tick_out="${yaw_radius - 0.006}"
-                            tick_w="0.024" tick_t="0.008" dot_r="0.014"
-                            rgba="0.05 0.45 1.0 1.0"/>
+      <xacro:unless value="${cad_visuals_on}">
+        <xacro:rotation_marks prefix="gimbal"
+                              radius="${yaw_radius}" length="${yaw_length}"
+                              base_z="0"
+                              arc="0.045" thick="0.010"
+                              tick_in="0.020"
+                              tick_out="${yaw_radius - 0.006}"
+                              tick_w="0.024" tick_t="0.008" dot_r="0.014"
+                              rgba="0.05 0.45 1.0 1.0"/>
+      </xacro:unless>
     </link>
     <joint name="gimbal_mark_joint" type="fixed">
       <parent link="gimbal_yaw"/>
@@ -530,27 +555,28 @@
       <mass value="${lidar_mass}"/>
       <xacro:sphere_inertia m="${lidar_mass}" r="$(arg lidar_radius)"/>
     </inertial>
-    <!-- 安装支架（对应 STEP 里那块雷达安装板）：沿雷达自身 -z 伸出，随雷达一起倾斜 -->
-    <xacro:if value="${lidar_post_len > 0}">
-      <visual>
-        <origin xyz="0 0 ${-lidar_post_len/2}" rpy="0 0 0"/>
-        <geometry>
-          <cylinder radius="${lidar_post_radius}" length="${lidar_post_len}"/>
-        </geometry>
-        <material name="bracket_grey">
-          <color rgba="0.72 0.70 0.78 1.0"/>
-        </material>
-      </visual>
+    <xacro:if value="${cad_visuals_on}">
+      <xacro:sentry_mesh_visual part="lidar" color="0.15 0.17 0.20 1.0"/>
+      <xacro:sentry_mesh_visual part="sensor_mount" color="0.72 0.70 0.78 1.0"/>
     </xacro:if>
-    <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry>
-        <sphere radius="$(arg lidar_radius)"/>
-      </geometry>
-      <material name="lidar_dot">
-        <color rgba="0 0 0 1"/>
-      </material>
-    </visual>
+    <xacro:unless value="${cad_visuals_on}">
+      <xacro:if value="${lidar_post_len > 0}">
+        <visual>
+          <origin xyz="0 0 ${-lidar_post_len/2}" rpy="0 0 0"/>
+          <geometry>
+            <cylinder radius="${lidar_post_radius}" length="${lidar_post_len}"/>
+          </geometry>
+          <material name="bracket_grey"><color rgba="0.72 0.70 0.78 1.0"/></material>
+        </visual>
+      </xacro:if>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry>
+          <sphere radius="$(arg lidar_radius)"/>
+        </geometry>
+        <material name="lidar_dot"><color rgba="0 0 0 1"/></material>
+      </visual>
+    </xacro:unless>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>

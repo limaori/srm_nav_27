@@ -23,6 +23,9 @@ robot:
   name: srm_sentry
   base_link: base_link
 
+# 旧几何回退使用简模。
+cad_visuals: false
+
 chassis:
   # CAD 实测：车体 546 x 550 mm，圆柱半径 0.2743、高 0.2353，圆柱中心离地 0.1504
   radius: 0.2743
@@ -79,9 +82,8 @@ lidar:
   #   那是"云台零位"成立的算法：云台一旦转起来，真值链路也要把云台角乘进去。
   xyz: [0.12081, -0.056721, 0.346388]
   rpy: [0.523598776, 0.0, 1.099557429]
-  # 外观：黑球 + 灰色支架圆柱（示意版），与 urdf/ 那份 xacro 完全一致。
-  # mode 只影响 **SDF**（Gazebo 里显示什么）；URDF 侧固定用 CAD 示意外观，
-  # 因为"所有链路共用同一份 URDF"后它只有一套外观。
+  # CAD 支架使用 bracket_color。简模模式下这些字段也定义黑球和支架的外观，
+  # mode: mesh 仅用于简模模式下的 SDF。
   visual:
     mode: "sphere"                       # sphere | mesh（仅 SDF 生效）
     radius: 0.014                        # 黑球半径
