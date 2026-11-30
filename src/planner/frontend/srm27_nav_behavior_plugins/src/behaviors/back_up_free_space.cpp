@@ -55,6 +55,8 @@ void BackUpFreeSpace::onConfigure()
     node, "esdf_search_samples", rclcpp::ParameterValue(36));
   nav2_util::declare_parameter_if_not_declared(
     node, "esdf_unknown_is_seed", rclcpp::ParameterValue(true));
+  nav2_util::declare_parameter_if_not_declared(
+    node, "allow_escape_from_margin", rclcpp::ParameterValue(false));
   // === 提前退出（P1）：语义对应链路 A 的 escaped_clearance ===
   // 背景见 shouldExitEarly() 的注释：原实现的三个出口里没有"我已经在空地了"。
   nav2_util::declare_parameter_if_not_declared(
@@ -78,6 +80,7 @@ void BackUpFreeSpace::onConfigure()
   node->get_parameter("esdf_search_radius", esdf_search_radius_);
   node->get_parameter("esdf_search_samples", esdf_search_samples_);
   node->get_parameter("esdf_unknown_is_seed", esdf_unknown_is_seed_);
+  node->get_parameter("allow_escape_from_margin", allow_escape_from_margin_);
   node->get_parameter("early_exit_enable", early_exit_enable_);
   node->get_parameter("early_exit_clearance", early_exit_clearance_);
   node->get_parameter("early_exit_hold_cycles", early_exit_hold_cycles_);
@@ -323,12 +326,37 @@ bool BackUpFreeSpace::isCollisionFree(
     std::cos(pose.theta) * cmd_vel->linear.x - std::sin(pose.theta) * cmd_vel->linear.y;
   const double vy =
     std::sin(pose.theta) * cmd_vel->linear.x + std::cos(pose.theta) * cmd_vel->linear.y;
+  bool escaping_margin = false;
+  srm27_map_core::Esdf2D field;
+  double last_distance = 0.0;
   for (int i = 0; i <= steps; ++i) {
     auto predicted = pose;
     const double dt = (travel / speed) * i / steps;
     predicted.x += vx * dt;
     predicted.y += vy * dt;
-    if (!collision_checker_->isCollisionFree(predicted, i == 0)) {
+    if (escaping_margin) {
+      // The padded footprint already overlaps. Every step must increase or
+      // maintain raw obstacle clearance, and the first step must move away.
+      const auto next = field.query(predicted.x, predicted.y);
+      if (!next.valid || next.distance + 1.0e-6 < last_distance ||
+        (i == 1 && next.distance <= last_distance + 1.0e-6))
+      {
+        return false;
+      }
+      last_distance = next.distance;
+      continue;
+    }
+    if (collision_checker_->isCollisionFree(predicted, i == 0)) {
+      continue;
+    }
+    if (i == 0 && allow_escape_from_margin_ && travel > 0.0 &&
+      loadClearanceField(pose, travel + early_exit_clearance_, true, field))
+    {
+      const auto current = field.query(pose.x, pose.y);
+      escaping_margin = current.valid && std::isfinite(current.distance) && current.distance > 0.0;
+      last_distance = current.distance;
+    }
+    if (!escaping_margin) {
       RCLCPP_WARN(
         logger_, "Backup footprint blocked %.3f m along escape direction at (%.3f, %.3f)",
         speed * dt, predicted.x, predicted.y);
@@ -338,11 +366,12 @@ bool BackUpFreeSpace::isCollisionFree(
   return true;
 }
 
-double BackUpFreeSpace::queryCurrentClearance(const geometry_msgs::msg::Pose2D & pose)
+bool BackUpFreeSpace::loadClearanceField(
+  const geometry_msgs::msg::Pose2D & pose, double radius, bool require_obstacles,
+  srm27_map_core::Esdf2D & field)
 {
-  const double nan = std::numeric_limits<double>::quiet_NaN();
   if (!costmap_client_ || !costmap_client_->service_is_ready()) {
-    return nan;
+    return false;
   }
 
   auto request = std::make_shared<nav2_msgs::srv::GetCostmap::Request>();
@@ -351,14 +380,17 @@ double BackUpFreeSpace::queryCurrentClearance(const geometry_msgs::msg::Pose2D &
   // 那会把 10 Hz 的行为周期直接拖死，而"这一周期没有可信数据"本来就该被跳过。
   if (result.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
     costmap_client_->remove_pending_request(result);
-    return nan;
+    return false;
   }
   const auto costmap = result.get()->map;
+  if (costmap.header.frame_id != global_frame_) {
+    return false;
+  }
 
   // 空图保护：整张代价图里一格致命障碍都没有 => 这份数据不可信。
   // 最典型的来源就是"刚清完图、雷达还没重新标记"，此时"到处都开阔"是假象
   // （2026-11-03 那次实测：清图后 0.4 s 报出 净空 0.978 m 并据此选了方向）。
-  if (early_exit_require_obstacles_) {
+  if (require_obstacles) {
     bool has_obstacle = false;
     for (const auto cost : costmap.data) {
       if (cost == nav2_costmap_2d::LETHAL_OBSTACLE) {
@@ -367,7 +399,7 @@ double BackUpFreeSpace::queryCurrentClearance(const geometry_msgs::msg::Pose2D &
       }
     }
     if (!has_obstacle) {
-      return nan;
+      return false;
     }
   }
 
@@ -377,15 +409,21 @@ double BackUpFreeSpace::queryCurrentClearance(const geometry_msgs::msg::Pose2D &
   //
   // 唯一区别是**只抠机器人周围一小块**：整张全局图建一次 ESDF 实测 15~24 ms，
   // 而这里是 10 Hz 的周期函数，付不起（详见 buildGridSnapshotAround 的说明）。
-  const double crop_radius = std::max(1.0, 2.0 * early_exit_clearance_);
   srm27_map_core::GridSnapshot snapshot;
-  if (!buildGridSnapshotAround(costmap, pose, crop_radius, &snapshot)) {
-    return nan;
+  if (!buildGridSnapshotAround(costmap, pose, radius, &snapshot)) {
+    return false;
   }
-  srm27_map_core::Esdf2D esdf;
   srm27_map_core::Esdf2D::Config esdf_config;
   esdf_config.unknown_is_seed = esdf_unknown_is_seed_;
-  if (!esdf.build(snapshot, esdf_config)) {
+  return field.build(snapshot, esdf_config);
+}
+
+double BackUpFreeSpace::queryCurrentClearance(const geometry_msgs::msg::Pose2D & pose)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double crop_radius = std::max(1.0, 2.0 * early_exit_clearance_);
+  srm27_map_core::Esdf2D esdf;
+  if (!loadClearanceField(pose, crop_radius, early_exit_require_obstacles_, esdf)) {
     return nan;
   }
   const srm27_map_core::EsdfQueryResult here = esdf.query(pose.x, pose.y);

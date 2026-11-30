@@ -57,13 +57,14 @@ lidar:
     bracket_radius: 0.018
     bracket_length: 0.084418
     bracket_color: [0.72, 0.70, 0.78, 1.0]
-  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】雷达质量、扫频、扫描角与线数、量程和噪声。
+  # 扫频、视场、量程和噪声沿用现有 MID-360 配置。48 条仿真射线在平装时
+  # 提高低墙与坡面的垂直采样密度，维持行驶中的方向观测。
   mass: 0.25
   update_rate: 20
   samples: 600
   horizontal_min_angle: 0.0
   horizontal_max_angle: 6.2831852
-  vertical_samples: 32
+  vertical_samples: 48
   vertical_min_angle: -0.12217304764
   vertical_max_angle: 0.90757121104
   range_min: 0.1

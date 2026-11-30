@@ -83,6 +83,7 @@ void OdometryNode::loadParameters() {
     frames_.body = declare_parameter<std::string>("body_frame", "imu");
     lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
     imu_topic_ = declare_parameter<std::string>("imu_topic", "/livox/imu");
+    declare_parameter<bool>("reliable_imu", false);
     input_type_ = declare_parameter<std::string>("input_type", "pointcloud2");
     cloud_format_.time_field = declare_parameter<std::string>("point_time_field", "offset_time");
     cloud_format_.time_scale = declare_parameter<double>("point_time_scale", 1e-9);
@@ -171,8 +172,11 @@ void OdometryNode::setupSubscriptions() {
     // 传感器与 reset 共用默认互斥回调组；估计线程独立运行。
     const auto epoch = epoch_;
     rclcpp::SubscriptionOptions imu_options, cloud_options;
+    auto imu_qos = rclcpp::SensorDataQoS().keep_last(4000);
+    if (get_parameter("reliable_imu").as_bool())
+        imu_qos.reliable();
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
-        imu_topic_, rclcpp::SensorDataQoS().keep_last(4000),
+        imu_topic_, imu_qos,
         [this, epoch](sensor_msgs::msg::Imu::ConstSharedPtr message) {
             if (armed_ && epoch == epoch_)
                 onImu(message);

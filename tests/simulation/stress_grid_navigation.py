@@ -5,7 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 import gzip
 import json
-from math import asin, atan2, cos, hypot, sin
+from math import asin, atan2, cos, hypot, isfinite, sin
 from pathlib import Path
 import subprocess
 import time
@@ -21,14 +21,16 @@ import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from scipy.ndimage import distance_transform_edt
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import Imu, JointState, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
 from tf2_msgs.msg import TFMessage
+from tf2_ros import Buffer, TransformException, TransformListener
 
-from check_grid_navigation import pose, stamp
+from check_grid_navigation import pose, stamp, wait_for_navigation_ready
 
 
 def yaw(q):
@@ -52,7 +54,7 @@ def metrics(values):
 
 
 class Trace:
-    def __init__(self, node, directory):
+    def __init__(self, node, directory, check_zlio):
         self.node = node
         self.directory = directory
         self.stream = gzip.open(directory / "telemetry.jsonl.gz", "wt")
@@ -80,6 +82,13 @@ class Trace:
         self.clock_leads = []
         self.external_validation_results = Counter()
         self.environment = {}
+        self.clock_window = []
+        self.tf_buffer = None
+        self.lio_frames = []
+        self.lio_faults = []
+        self.lio_poses = {}
+        self.imu_times = defaultdict(list)
+        self.joint_yaw = []
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subscribe(OccupancyGrid, "map", self.static_grid, qos)
         self.subscribe(OccupancyGrid, "local_costmap/costmap", self.local_grid, qos)
@@ -103,6 +112,17 @@ class Trace:
         for name in ("navigate_to_pose", "navigate_through_poses", "backup", "srm27_behavior"):
             self.subscribe(GoalStatusArray, name + "/_action/status",
                            lambda m, action=name: self.action_status(action, m), qos)
+        if check_zlio:
+            from localization_interfaces.msg import FrontendFrame, FrontendSession
+
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, node)
+            self.subscribe(FrontendFrame, "zlio/frame", self.zlio_frame, QoSProfile(depth=64))
+            self.subscribe(FrontendSession, "zlio/session", self.zlio_session, qos)
+            for topic in ("livox/imu", "livox/imu_saturated"):
+                self.subscribe(Imu, topic, lambda m, name=topic: self.imu_times[name].append(stamp(m)),
+                               QoSProfile(depth=512, reliability=qos_profile_sensor_data.reliability))
+            self.subscribe(JointState, "joint_states", self.gimbal_joint)
 
     def subscribe(self, kind, name, callback, qos=qos_profile_sensor_data):
         self.node.create_subscription(kind, self.ns + name, callback, qos)
@@ -127,6 +147,24 @@ class Trace:
 
     def receive_clock(self, msg):
         self.clock = msg.clock.sec + msg.clock.nanosec / 1e9
+        measurement = self.clock, time.monotonic()
+        if not self.clock_window:
+            self.clock_window.append(measurement)
+        self.clock_window[1:] = [measurement]
+
+    def zlio_frame(self, msg):
+        self.lio_frames.append((stamp(msg.odometry), msg.epoch, msg.matches, msg.lidar_updated))
+        self.event("zlio_frame", stamp=stamp(msg.odometry), epoch=msg.epoch,
+                   matches=msg.matches, lidar_updated=msg.lidar_updated)
+
+    def zlio_session(self, msg):
+        if msg.failed or msg.reset_required:
+            self.lio_faults.append({"epoch": msg.epoch, "failed": msg.failed,
+                                    "reset_required": msg.reset_required})
+
+    def gimbal_joint(self, msg):
+        if "gimbal_yaw_joint" in msg.name:
+            self.joint_yaw.append((stamp(msg), msg.position[msg.name.index("gimbal_yaw_joint")]))
 
     def navigation_odometry(self, msg):
         if self.clock is not None:
@@ -182,6 +220,15 @@ class Trace:
             (self.now, self.xy, self.speed, p["z"], p["yaw"], lateral, clearance, actual_vel, roll, pitch))
         self.event("truth", **p, speed=self.speed, actual_vel=actual_vel.tolist(),
                    lateral=lateral, clearance=clearance, roll=roll, pitch=pitch)
+        if self.tf_buffer is not None:
+            try:
+                tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
+            except TransformException:
+                return
+            t = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
+            if t not in self.lio_poses:
+                self.lio_poses[t] = position(tf.transform.translation)
+                self.event("lio_map_pose", stamp=t, xy=self.lio_poses[t].tolist())
 
     def tf_sample(self, message):
         for tf in message.transforms:
@@ -303,7 +350,11 @@ class Trace:
             tf[f] = stamps([t[0] for t in items])
             tf[f]["yaw_rate_radps"] = metrics([wrap(b[1] - a[1]) / (b[0] - a[0])
                                              for a, b in zip(items, items[1:]) if b[0] > a[0]])
-        return {"tf": tf, "lidar": {k: stamps(v) for k, v in self.lidar.items()},
+        clock_start, clock_end = self.clock_window or [(0.0, 0.0)] * 2
+        wall = clock_end[1] - clock_start[1]
+        result = {"wall_seconds": wall, "sim_seconds": clock_end[0] - clock_start[0],
+                "rtf": ((clock_end[0] - clock_start[0]) / wall) if wall > 0 else None,
+                "tf": tf, "lidar": {k: stamps(v) for k, v in self.lidar.items()},
                 "pointcloud": self.environment, "controller_results": dict(self.diags),
                 "external_validation_results": dict(self.external_validation_results),
                 "odom_ahead_of_clock_s": metrics([dt for dt in self.clock_leads if dt > 0.000001]),
@@ -314,6 +365,30 @@ class Trace:
                 "commands": {k: {"speed_mps": metrics([hypot(v[1], v[2]) for v in values]),
                                  "yaw_rate_radps": metrics([v[3] for v in values])}
                              for k, values in self.cmd.items()}}
+        if self.tf_buffer is not None:
+            times = np.asarray([row[0] for row in self.samples])
+            xy = np.asarray([row[1] for row in self.samples])
+            errors = []
+            for t, estimated in self.lio_poses.items():
+                if len(times) and times[0] <= t <= times[-1]:
+                    truth = [np.interp(t, times, axis) for axis in xy.T]
+                    errors.append(float(np.linalg.norm(estimated - truth)))
+            result["zlio"] = {
+                "xy_error_m": metrics(errors),
+                "final_xy_error_m": errors[-1] if errors else None,
+                "matches": metrics([matches for _, _, matches, _ in self.lio_frames]),
+                "frame": stamps([t for t, _, _, _ in self.lio_frames]),
+                "imu": {topic: stamps(times) for topic, times in self.imu_times.items()},
+                "epochs": sorted({epoch for _, epoch, _, _ in self.lio_frames}),
+                "lidar_updates": sum(updated for _, _, _, updated in self.lio_frames),
+                "faults": self.lio_faults,
+                "truth_subscribers": [endpoint.node_name for endpoint in
+                                      self.node.get_subscriptions_info_by_topic(self.ns + "chassis_odometry_gt")],
+            }
+            result["gimbal_yaw_rate_radps"] = metrics(
+                [wrap(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(self.joint_yaw, self.joint_yaw[1:])
+                 if b[0] > a[0]])
+        return result
 
 
 def make_pose(coords):
@@ -342,7 +417,7 @@ def begin_goal(trace, client, kind, points):
     return handle, handle.get_result_async(), feedback, start
 
 
-def finish_goal(trace, flight, points, timeout=34):
+def finish_goal(trace, flight, points, timeout=34, park_seconds=0.8):
     handle, future, feedback, start = flight
     trace.wait(lambda: future.done() or trace.now > start + timeout,
                max(120, timeout * 3), "action result")
@@ -354,16 +429,27 @@ def finish_goal(trace, flight, points, timeout=34):
     else:
         status = future.result().status
     ended = trace.now
-    trace.elapsed(0.8)
+    result_position = trace.xy
+    trace.elapsed(park_seconds)
     end_pose = pose(trace.truth)
-    rows = [r for r in trace.samples if ended + 0.4 <= r[0] <= trace.now]
-    speeds = [r[2] for r in rows]
+    parked_rows = [r for r in trace.samples if ended < r[0] <= trace.now]
+    speeds = [r[2] for r in parked_rows if r[0] >= ended + park_seconds - 0.4]
     positions = np.array([s[1] for s in trace.samples if start <= s[0] <= ended])
     waypoint_errors = [float(np.min(np.linalg.norm(positions - p[:2], axis=1)))
                        if len(positions) else None for p in points]
+    visited = 0
+    if len(points) > 1:
+        # Match the route-aware BT's 1 m approach radius at the intermediate points.
+        for xy in positions:
+            if visited < len(points) - 1 and np.linalg.norm(xy - points[visited][:2]) <= 1.0:
+                visited += 1
     return {"points": points, "outcome": status, "goal_error_m": float(np.linalg.norm(trace.xy - points[-1][:2])),
             "endpoint": end_pose, "nav_seconds": ended - start,
             "closest_to_each_waypoint_m": waypoint_errors,
+            "intermediate_waypoints_visited_in_order": visited,
+            "park_seconds": park_seconds,
+            "post_result_max_drift_m": max((float(np.linalg.norm(r[1] - result_position))
+                                            for r in parked_rows), default=None),
             "post_result_peak_speed_mps": max(speeds, default=None),
             "recoveries": max((f.number_of_recoveries for f in feedback), default=0),
             "motion": trace.segment(start, ended)}
@@ -407,27 +493,55 @@ def waypoint_test(trace, to_pose, through, routes, result):
         float(np.linalg.norm(b[7] - a[7]) / (b[0] - a[0]))
         for a, b in zip(transition, transition[1:]) if b[0] - a[0] >= 0.015
     ])
+    if trace.tf_buffer is not None:
+        # Sending the next NavigateToPose is how RViz preempts an active click goal.
+        _, old, _, _ = begin_goal(trace, to_pose, NavigateToPose, [routes["patrol"][0]])
+        trace.wait(lambda: trace.speed >= 1.0 or old.done(), 25, "moving before replacement goal")
+        if old.done():
+            raise RuntimeError("point goal ended before replacement")
+        speed = trace.speed
+        old_epochs = {key[0] for key in trace.requests}
+        replacement = [routes["patrol"][-1]]
+        next_goal = begin_goal(trace, to_pose, NavigateToPose, replacement)
+        trace.wait(old.done, 10, "preempted point goal result")
+        result["direct_preemption"] = {
+            "speed_mps": speed,
+            "old_status": old.result().status,
+            "new_goal": finish_goal(trace, next_goal, replacement),
+            "matched_new_epoch": any(key[0] not in old_epochs and key in trace.trajectories
+                                     for key in trace.requests),
+        }
+
+
+def run_gazebo_query(trace, command, description):
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            trace.wait(lambda: process.poll() is not None, 5, description)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        output, errors = process.communicate()
+    return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
 
 def gz_service(trace, name, kind, request):
     command = ["ign", "service", "-s", "/world/default/" + name, "--reqtype", "ignition.msgs." + kind,
                "--reptype", "ignition.msgs.Boolean", "--timeout", "3000", "--req", request]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
-        try:
-            trace.wait(lambda: process.poll() is not None, 5, f"Gazebo {name} response")
-        finally:
-            if process.poll() is None:
-                process.kill()
-        output, errors = process.communicate()
-    if process.returncode != 0 or "data: true" not in output:
-        raise RuntimeError(f"Gazebo {name} failed: {output} {errors}")
+    response = run_gazebo_query(trace, command, f"Gazebo {name} response")
+    if response.returncode != 0 or "data: true" not in response.stdout:
+        raise RuntimeError(f"Gazebo {name} failed: {response.stdout} {response.stderr}")
 
 
-def obstacle_test(trace, to_pose, backup, routes, spawn, result):
+def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
     scene = routes["obstacle"]
+    result["staging"] = [navigate(trace, to_pose, NavigateToPose, [point])
+                         for point in scene.get("approach_via", [])]
     result["approach"] = navigate(trace, to_pose, NavigateToPose, [scene["start"]])
     xy = np.array(scene["center"])
     dims = np.array(scene["size"])
+    if detour:
+        # Leave enough corridor width for the full COS envelope beside the wall.
+        dims[0] = 0.42
     trace.watch_costmap = (xy, dims + 0.20, np.array(spawn))
     trace.elapsed(0.5)
     prior_lethal = max((row[1] for row in trace.costmap_changes), default=0)
@@ -461,13 +575,15 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result):
             trace.event("obstacle_created", center=xy.tolist(), dimensions=dims.tolist(),
                         during_motion=True, speed=speed, requested_at=injected_at)
             try:
-                trace.wait(lambda: (trace.now - injected_at >= 10.0
-                                    or any(e[1] == "backup" and e[0] >= injected_at and e[3] == 4
-                                           for e in trace.status_events) or flight[1].done()), 65,
-                           "obstacle braking and BT recovery")
-                info = subprocess.run(
-                    ["ign", "topic", "-i", "-t", contact_topic], check=False,
-                    capture_output=True, text=True, timeout=3)
+                if detour:
+                    result["dynamic_navigation"] = finish_goal(trace, flight, target)
+                else:
+                    trace.wait(lambda: (trace.now - injected_at >= 10.0
+                                        or any(e[1] == "backup" and e[0] >= injected_at and e[3] == 4
+                                               for e in trace.status_events) or flight[1].done()), 65,
+                               "obstacle braking and BT recovery")
+                info = run_gazebo_query(
+                    trace, ["ign", "topic", "-i", "-t", contact_topic], "Gazebo contact topic discovery")
                 (trace.directory / "barrier-contact-topic.log").write_text(info.stdout + info.stderr)
             finally:
                 removed_at = trace.now
@@ -476,7 +592,8 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result):
         finally:
             monitor.terminate()
             monitor.wait(timeout=3)
-    result["dynamic_navigation"] = finish_goal(trace, flight, target)
+    if not detour:
+        result["dynamic_navigation"] = finish_goal(trace, flight, target)
     window = [r for r in trace.samples if injected_at <= r[0] <= removed_at]
     min_gap = min((float(np.linalg.norm(np.maximum(abs(r[1] - xy) - dims / 2, 0))) for r in window),
                   default=None)
@@ -492,6 +609,26 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result):
                           "first_lethal_delay_s": occupied[0][0] - injected_at if occupied else None,
                           "backup_action_states": recovery, "baseline_lethal_cells": prior_lethal,
                           "first_stopped_delay_s": next((r[0] - injected_at for r in window if r[2] < 0.06), None)}
+    if trace.tf_buffer is not None:
+        from srm27_robot_description import load_geometry
+
+        geometry = load_geometry()
+        collision = geometry["collision"]
+        half = np.asarray(geometry["chassis"]["size_xy"]) / 2
+        # These fixtures keep the gimbal locked. Project the chassis bounds, padded
+        # for roll/pitch, onto the wall axes so the spinning radius is not mistaken for contact.
+        clearance = []
+        for row in window:
+            a = abs(cos(row[4]))
+            b = abs(sin(row[4]))
+            tilt_padding = collision["overall_height"] * min(1.0, abs(row[8]) + abs(row[9]))
+            world_half = np.array([a * half[0] + b * half[1], b * half[0] + a * half[1]])
+            separation = abs(row[1] - xy) - dims / 2 - world_half - tilt_padding
+            clearance.append(float(np.max(separation)))
+        result["obstacle"]["robot_envelope_radius_m"] = collision["envelope_radius"]
+        result["obstacle"]["min_footprint_separation_m"] = min(clearance, default=None)
+    if detour:
+        return
     # Also exercise the configured BackUpFreeSpace plugin itself through its Action server.
     start = trace.now
     start_xy = trace.xy
@@ -563,11 +700,18 @@ def autonomous(trace, result, seconds):
 def acceptance(result):
     def reached(leg):
         speed = leg["post_result_peak_speed_mps"]
-        return leg["outcome"] == GoalStatus.STATUS_SUCCEEDED and speed is not None and speed < 0.10
+        return (leg["outcome"] == GoalStatus.STATUS_SUCCEEDED and speed is not None and speed < 0.10
+                and ("zlio" not in result or leg["goal_error_m"] <= 0.42))
 
     mode = result["mode"]
-    if mode in ("spin", "narrow"):
+    if mode in ("spin", "narrow", "route"):
         checks = {"all_legs_reached_and_stopped": all(reached(leg) for leg in result["legs"])}
+        if mode == "spin" and "zlio" in result:
+            joint = result["gimbal_yaw_rate_radps"]
+            chassis = result["commands"].get("cmd_vel_sim", {}).get("yaw_rate_radps", {})
+            checks["gimbal_and_chassis_rotated"] = (
+                abs(joint.get("median", 0.0)) > 0.5
+                and max(abs(chassis.get("min", 0.0)), abs(chassis.get("max", 0.0))) > 1.0)
         if result["speed_limit_mps"] is not None:
             limits = result["observed_request_speed_limits_mps"]
             checks["planner_received_limit"] = bool(limits) and all(
@@ -581,20 +725,39 @@ def acceptance(result):
         return checks
     if mode == "waypoints":
         change = result["preemption"]
-        return {"continuous_five_waypoints": reached(result["continuous"]),
+        continuous = result["continuous"]
+        checks = {"continuous_five_waypoints": reached(continuous)
+                and ("zlio" not in result or continuous["intermediate_waypoints_visited_in_order"]
+                     == len(continuous["points"]) - 1),
                 "cancelled_at_cruise": change["cancel_speed_mps"] >= 2.0
                 and change["old_action_status"] == GoalStatus.STATUS_CANCELED,
                 "redirect_reached_and_stopped": reached(change["redirect"]),
                 "received_new_epoch_trajectory": change["first_new_matched_version"] is not None}
-    if mode == "obstacle":
+        if "direct_preemption" in result:
+            replacement = result["direct_preemption"]
+            checks["new_click_preempted_active_goal"] = (
+                replacement["old_status"] in (GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_CANCELED)
+                and replacement["matched_new_epoch"] and reached(replacement["new_goal"]))
+        return checks
+    if mode in ("detour", "obstacle"):
         obstacle = result["obstacle"]
-        return {"stopped_before_barrier": obstacle["first_stopped_delay_s"] is not None
-                and obstacle["min_center_to_barrier_m"] is not None
-                and obstacle["min_center_to_barrier_m"] >= 0.33,
-                "bt_backup_succeeded": any(event[3] == GoalStatus.STATUS_SUCCEEDED
-                                           for event in obstacle["backup_action_states"]),
-                "explicit_backup_succeeded": result["explicit_backup"]["status"] == GoalStatus.STATUS_SUCCEEDED,
-                "replanned_and_stopped": reached(result["dynamic_navigation"]) and reached(result["post_backup_replan"])}
+        clearance = (obstacle["min_footprint_separation_m"] if "min_footprint_separation_m" in obstacle
+                     else (obstacle["min_center_to_barrier_m"] or 0.0) - 0.33)
+        safe_clearance = clearance is not None and clearance > 0.0 and obstacle["contact_messages"] == 0
+        checks = {"staged_and_stopped": all(reached(leg) for leg in
+                                           [*result["staging"], result["approach"]]),
+                  "detected_in_costmap": obstacle["first_lethal_delay_s"] is not None}
+        if mode == "detour":
+            checks["bypassed_barrier_while_present"] = safe_clearance and reached(result["dynamic_navigation"])
+        else:
+            checks.update(
+                stopped_before_barrier=safe_clearance and obstacle["first_stopped_delay_s"] is not None,
+                bt_backup_succeeded=any(event[3] == GoalStatus.STATUS_SUCCEEDED
+                                        for event in obstacle["backup_action_states"]),
+                explicit_backup_succeeded=result["explicit_backup"]["status"] == GoalStatus.STATUS_SUCCEEDED,
+                replanned_and_stopped=reached(result["dynamic_navigation"]) and reached(result["post_backup_replan"]),
+            )
+        return checks
     states = result["action_status"].get("navigate_to_pose", {})
     tree_states = result["action_status"].get("srm27_behavior", {})
     return {"patrol_completed_goals": states.get(GoalStatus.STATUS_SUCCEEDED, 0) >= 3,
@@ -608,47 +771,48 @@ def acceptance(result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
-    parser.add_argument("mode", choices=["spin", "waypoints", "obstacle", "narrow", "autonomous"])
+    parser.add_argument("mode", choices=["spin", "waypoints", "obstacle", "detour", "narrow", "route", "autonomous"])
     parser.add_argument("output", type=Path)
     parser.add_argument("--seconds", type=float, default=200)
     parser.add_argument("--speed-limit", type=float)
     parser.add_argument("--probe-limit-point", action="store_true")
     parser.add_argument("--settle", type=float, default=0.0)
+    parser.add_argument("--check-zlio", action="store_true")
+    parser.add_argument("--goal", type=float, nargs=2, action="append")
+    parser.add_argument("--park-seconds", type=float, default=0.8)
     args = parser.parse_args()
+    if not isfinite(args.park_seconds) or args.park_seconds < 0.4:
+        parser.error("--park-seconds must be finite and at least 0.4")
     name = args.scene.parent.name
     routes = json.loads(Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
     spawn_data = json.loads((args.scene / "goals.json").read_text())["spawn"]
     args.output.mkdir(parents=True, exist_ok=True)
     rclpy.init()
-    node = rclpy.create_node("grid_stress")
-    trace = Trace(node, args.output)
+    ns = "/red_standard_robot1/"
+    tf_remaps = ["--ros-args", "-r", "/tf:=" + ns + "tf", "-r", "/tf_static:=" + ns + "tf_static"]
+    node = rclpy.create_node("grid_stress", cli_args=tf_remaps if args.check_zlio else None)
+    trace = Trace(node, args.output, args.check_zlio)
     to_pose = ActionClient(node, NavigateToPose, trace.ns + "navigate_to_pose")
     through = ActionClient(node, NavigateThroughPoses, trace.ns + "navigate_through_poses")
     backup = ActionClient(node, BackUp, trace.ns + "backup")
-    nav = node.create_client(GetState, trace.ns + "bt_navigator/get_state")
     result = {"map": name, "mode": args.mode, "speed_limit_mps": args.speed_limit}
     try:
         trace.wait(lambda: trace.truth is not None and trace.grid is not None
-                   and trace.lidar["raw"] and to_pose.server_is_ready() and nav.service_is_ready(),
+                   and trace.lidar["raw"] and to_pose.server_is_ready(),
                    90, "production Gazebo and Nav2 topics")
-        waiter = nav.call_async(GetState.Request())
-        trace.wait(waiter.done, 8, "navigator lifecycle state")
-        until = time.monotonic() + 25
-        while waiter.result().current_state.id != 3:
-            if time.monotonic() > until:
-                raise RuntimeError("navigator never activated")
-            rclpy.spin_once(node, timeout_sec=0.1)
-            waiter = nav.call_async(GetState.Request())
-            trace.wait(waiter.done, 8, "navigator lifecycle state")
+        wait_for_navigation_ready(node, trace.ns, trace.wait)
         if args.settle > 0.0:
             trace.elapsed(args.settle)
         result["initial"] = pose(trace.truth)
+        if args.check_zlio:
+            trace.wait(lambda: len(trace.lio_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
         if args.mode == "spin":
             result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target]) for target in routes["spin"]]
         elif args.mode == "waypoints":
             waypoint_test(trace, to_pose, through, routes, result)
-        elif args.mode == "obstacle":
-            obstacle_test(trace, to_pose, backup, routes, [spawn_data["x"], spawn_data["y"]], result)
+        elif args.mode in ("detour", "obstacle"):
+            obstacle_test(trace, to_pose, backup, routes, [spawn_data["x"], spawn_data["y"]], result,
+                          detour=args.mode == "detour")
         elif args.mode == "narrow":
             if args.speed_limit is not None:
                 speed_pub = node.create_publisher(SpeedLimit, trace.ns + "speed_limit", 10)
@@ -662,6 +826,11 @@ def main():
                 point = routes["corner_limit"]
                 result["limit_probe"] = navigate(trace, to_pose, NavigateToPose, [point], timeout=14)
                 result["limit_probe"]["goal_cell_center_clearance_m"] = trace.distance(point)
+        elif args.mode == "route":
+            if not args.goal:
+                raise RuntimeError("route mode requires at least one --goal X Y")
+            result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target],
+                                       park_seconds=args.park_seconds) for target in args.goal]
         else:
             autonomous(trace, result, args.seconds)
     except (RuntimeError, subprocess.SubprocessError) as error:
@@ -669,6 +838,16 @@ def main():
     finally:
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
+        if args.check_zlio and result["checks"]:
+            zlio = result["zlio"]
+            result["checks"]["zlio_stayed_live"] = (
+                len(zlio["epochs"]) == 1 and not zlio["faults"] and zlio["lidar_updates"] > 0
+                and zlio["frame"]["gap_s"].get("max", float("inf")) < 0.5)
+            result["checks"]["localized_with_lidar"] = (
+                zlio["xy_error_m"].get("p95", float("inf")) <= 0.15
+                and set(zlio["truth_subscribers"]) == {node.get_name()})
+        if trace.tf_buffer is not None:
+            trace.tf_listener.unregister()
         trace.stream.close()
         (args.output / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         node.destroy_node()

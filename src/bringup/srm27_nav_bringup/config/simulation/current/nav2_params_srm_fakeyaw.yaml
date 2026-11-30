@@ -72,10 +72,11 @@
 ign_sim_pointcloud_tool:
   ros__parameters:
     pcd_topic: livox/lidar                         # 输入仿真激光雷达点云话题
-    n_scan: 32                                     # 垂直扫描线数（须 = 几何 YAML 的 vertical_samples）
-    horizon_scan: 600                              # 每线水平采样点数（须 = 几何 YAML 的 samples）
-    ang_bottom: 7.0                                # 雷达垂直视场的底部角度（度）
-    ang_res_y: 1.903225806451613  # (7+52) / (32-1) # 垂直角分辨率（度，须 = 视场/线数）
+    # 仿真 bringup 按实际使用的几何 YAML 同步线数、视场下界和角分辨率。
+    n_scan: 48
+    horizon_scan: 600
+    ang_bottom: 7.0
+    ang_res_y: 1.2553191489361701                    # (7+52) / (48-1) 度
     min_range: 0.1                                 # 丢弃雷达近盲区内的点（米）
     max_range: 39.9                                # 丢弃40米无回波量程点（米）
     # scan_period = "这一帧点云是从多少秒里扫出来的"，节点据此按列号线性给每个点编
@@ -226,6 +227,11 @@ loam_interface:
 # ZLIO 前端桥接（方案 §4 / §7.2）：把 ZLIO 的局部 IMU 系位姿与点云改写成 odom 系，
 # 顶替 loam_interface 的职责。只在 --lio + --lio-frontend zlio 时启动；
 # point_lio / loam_interface 两段都保留不动，回退时直接切回 point_lio。
+zlio:
+  ros__parameters:
+    # Gazebo 本地 IMU 源支持可靠传输，ZLIO 预积分要求时间连续。
+    reliable_imu: True
+
 zlio_bridge:
   ros__parameters:
     use_sim_time: True
@@ -291,6 +297,7 @@ zlio_bridge:
 imu_saturation_guard:
   ros__parameters:
     use_sim_time: True
+    reliable_imu: True
     input_topic: "livox/imu"
     output_topic: "livox/imu_saturated"
     # 与 point_lio 的 satu_acc 对齐：正常行驶 < 5 m/s²，撞击时可达上百 —— 30 只拦撞击。
@@ -588,7 +595,8 @@ controller_server:
     # OmniStoppedGoalChecker（与实车链 config/real 一致）。
     general_goal_checker:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
-      stateful: True                                    # 是否保存目标检查状态
+      # 制动后重新检查位置，避免进过目标范围又滑出时仍报告成功。
+      stateful: False
       # 给 UL 的 0.50m 驻守范围留出 0.10m 栅格端点误差余量，且大于巡逻过点半径 0.35m。
       # MINCO 终点停车读取同一个 GoalChecker 容差，保持到点与急停判据一致。
       xy_goal_tolerance: 0.40                           # 平面位置容差（米）
@@ -887,7 +895,16 @@ global_costmap:
         max_obstacle_height: 2.0                           # 接受障碍的最大高度（米）
         min_obstacle_intensity: 0.1                        # 接受障碍的最小点云强度
         max_obstacle_intensity: 2.0                        # 接受障碍的最大点云强度
-        observation_sources: terrain_map_ext               # 障碍观测源名称
+        # 直接接收近场障碍，避免扩展地形图更新较慢时规划反复穿过控制器已看到的障碍。
+        observation_sources: "terrain_map terrain_map_ext"
+        terrain_map:
+          data_type: PointCloud2
+          topic: <robot_namespace>/terrain_map
+          sensor_frame: front_mid360
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 5.0
+          obstacle_min_range: 0.2
         terrain_map_ext:
           data_type: PointCloud2                           # 观测消息类型
           # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
@@ -989,6 +1006,7 @@ behavior_server:
     esdf_search_radius: 0.4                                # 环形搜索半径（米），应略大于膨胀半径
     esdf_search_samples: 36                                # 环形搜索采样数量
     esdf_unknown_is_seed: True                             # 未知区域是否按障碍处理（与控制器 safety.unknown_is_obstacle 保持一致）
+    allow_escape_from_margin: True                        # 起点在膨胀包络内时，只允许净空不减的逃逸
 
     # === 脱困提前退出（P1）===
     # 语义：链路 A（控制器内部脱困）的 escaped_clearance 在链路 B 上的对应物。

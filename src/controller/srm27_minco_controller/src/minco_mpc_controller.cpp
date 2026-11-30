@@ -1624,7 +1624,8 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
     ++path_request_.path_version;
     last_path_request_steady_ = -1.0;
   }
-  if (now_steady - last_path_request_steady_ >= 0.1) {
+  const bool request_due = now_steady - last_path_request_steady_ >= 0.1;
+  if (request_due) {
     path_request_.goal_epoch = goal_epoch_;
     path_request_.max_linear_speed = limits_.max_linear_speed;
     path_request_.max_linear_accel = limits_.max_linear_accel;
@@ -1634,6 +1635,12 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
   const auto message = std::atomic_exchange(
     &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
   if (!message) {
+    // The external planner only publishes successful solutions. With no
+    // executable trajectory, let the existing clearance test distinguish a
+    // blocked start from an ordinary obstacle ahead, once per request period.
+    if (request_due && !std::atomic_load(&trajectory_)) {
+      handlePlanningFailure(state, now_stamp);
+    }
     return;
   }
   if (message->header.frame_id != planning_frame_ ||
@@ -1703,6 +1710,7 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
   stopping_ = false;
   at_goal_stop_ = false;
   build_start_stamp_ = -1.0;
+  recovery_decider_.onPlanningSuccess();
   diagnostics_.planning_result = "external_trajectory";
   diagnostics_.trajectory_id = ++trajectory_id_;
   diagnostics_.switched_trajectory_count = ++switched_trajectory_count_;

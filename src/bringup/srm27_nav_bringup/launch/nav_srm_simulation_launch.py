@@ -283,6 +283,16 @@ class SimPlannerSmootherParams(RewrittenYaml):
 
         geometry = load_geometry()
         lidar = geometry["lidar"]
+        if "ign_sim_pointcloud_tool" in config:
+            scan = config["ign_sim_pointcloud_tool"]["ros__parameters"]
+            rings = int(lidar["vertical_samples"])
+            scan.update(
+                n_scan=rings,
+                horizon_scan=int(lidar["samples"]),
+                ang_bottom=-math.degrees(lidar["vertical_min_angle"]),
+                ang_res_y=math.degrees(lidar["vertical_max_angle"] - lidar["vertical_min_angle"])
+                / max(1, rings - 1),
+            )
         if "point_lio" in config:
             mapping = config["point_lio"]["ros__parameters"]["mapping"]
             roll, pitch, _ = lidar["rpy"]
@@ -305,6 +315,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 if name in config:
                     costmap = config[name][name]["ros__parameters"]
                     costmap["robot_radius"] = radius
+                    if geometry.get("cad_visuals", True) and "intensity_voxel_layer" in costmap:
+                        # CAD lidar masks the robot. Clearing the padded planning footprint
+                        # would erase real obstacles just outside the chassis after braking.
+                        costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
                     if "inflation_layer" in costmap:
                         inflation = costmap["inflation_layer"]
                         inflation["inflation_radius"] = max(radius, inflation.get("inflation_radius", 0.55))

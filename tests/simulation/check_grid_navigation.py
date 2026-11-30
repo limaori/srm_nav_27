@@ -8,8 +8,6 @@ from pathlib import Path
 import time
 
 from action_msgs.msg import GoalStatus
-from lifecycle_msgs.msg import State
-from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as RosPath
 import numpy as np
@@ -20,6 +18,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 
 
@@ -33,6 +32,23 @@ def pose(odometry):
 def stamp(odometry):
     t = odometry.header.stamp
     return t.sec + t.nanosec * 1e-9
+
+
+def wait_for_navigation_ready(node, namespace, wait):
+    manager = node.create_client(Trigger, namespace.rstrip("/") + "/lifecycle_manager_navigation/is_active")
+    wait(manager.service_is_ready, 10, "Nav2 lifecycle manager")
+    state = manager.call_async(Trigger.Request())
+
+    def active():
+        nonlocal state
+        if not state.done():
+            return False
+        if state.result().success:
+            return True
+        state = manager.call_async(Trigger.Request())
+        return False
+
+    wait(active, 25, "all Nav2 lifecycle nodes to activate")
 
 
 def main():
@@ -105,7 +121,6 @@ def main():
         RosPath, ns + "/FollowPath/mpc_prediction",
         lambda msg: mpc_predictions.append(len(msg.poses)) if msg.poses else None, 10,
     )
-    navigator = node.create_client(GetState, ns + "/bt_navigator/get_state")
     client = ActionClient(node, NavigateToPose, ns + "/navigate_to_pose")
 
     def wait(condition, seconds, description):
@@ -117,8 +132,8 @@ def main():
 
     result = {"map": args.scene.parent.name, "goal": target, "spawn": spawn}
     try:
-        wait(lambda: truth and scans and "map" in state and client.server_is_ready()
-             and navigator.service_is_ready(), 60, "Gazebo sensors, map and Nav2")
+        wait(lambda: truth and scans and "map" in state and client.server_is_ready(),
+             60, "Gazebo sensors, map and Nav2")
         resolution = state["map"].info
         if [resolution.width, resolution.height] != manifest["size_cells"]:
             raise RuntimeError("unexpected map dimensions")
@@ -129,18 +144,7 @@ def main():
             result["lio_input_points"] = state["lio_input_points"]
             wait(lambda: state.get("zlio_output_points", 0) > 0, 45, "initialized ZLIO output")
             result["zlio_output_points"] = state["zlio_output_points"]
-        lifecycle = navigator.call_async(GetState.Request())
-
-        def navigator_active():
-            nonlocal lifecycle
-            if not lifecycle.done():
-                return False
-            if lifecycle.result().current_state.id == State.PRIMARY_STATE_ACTIVE:
-                return True
-            lifecycle = navigator.call_async(GetState.Request())
-            return False
-
-        wait(navigator_active, 20, "Nav2 activation")
+        wait_for_navigation_ready(node, ns, wait)
 
         start_stamp = stamp(truth[-1])
         wait(lambda: stamp(truth[-1]) >= start_stamp + 1.0, 15, "spawn to settle")

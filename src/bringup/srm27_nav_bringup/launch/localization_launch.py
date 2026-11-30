@@ -381,6 +381,7 @@ def generate_launch_description():
         # 刻意不 respawn：前端一旦失败，重启会重置代次与坐标原点而不报错，
         # 比"停下来"危险得多（方案 §4.3 的同类考虑）。
         parameters=[
+            configured_params,
             {"use_sim_time": use_sim_time},
             {"config_file": zlio_config},
             {"input_type": zlio_input_type},

@@ -125,14 +125,12 @@ class ImuSaturationGuard(Node):
         self.last_good_time = None
         self._hold_expired_reported = False
 
-        # 订阅：源头（ros_gz_bridge）可能是 best-effort，这里按传感器 QoS 收；
-        # 发布：只有 zlio 一个订阅者（best-effort keep_last(4000)），所以也用 best-effort，
-        # 但把深度放大到 1000 —— 200 Hz 的 IMU 用深度 5 会丢帧，而 ZLIO 的预积分
-        # 要求时间连续。
-        sensor_qos = QoSProfile(depth=1000, reliability=ReliabilityPolicy.BEST_EFFORT)
+        # 仿真源支持可靠传输。实车驱动可使用 best-effort；两侧均保留足够深度
+        # 以吸收调度抖动，避免 200 Hz IMU 在下次前端积分前被队列淘汰。
+        reliable = self.declare_parameter("reliable_imu", False).value
+        reliability = ReliabilityPolicy.RELIABLE if reliable else ReliabilityPolicy.BEST_EFFORT
+        sensor_qos = QoSProfile(depth=1000, reliability=reliability)
         self.publisher = self.create_publisher(Imu, output_topic, sensor_qos)
-        # 深度放大到 1000：200 Hz 的 IMU 用默认 depth=5 只剩 25 ms 缓冲，
-        # 而 ZLIO 的预积分对"样本间隔"敏感（`maximum_imu_interval`: 0.1 s）。
         self.subscription = self.create_subscription(
             Imu, input_topic, self._on_imu, sensor_qos
         )

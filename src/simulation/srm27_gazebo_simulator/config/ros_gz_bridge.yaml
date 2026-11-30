@@ -52,4 +52,5 @@
   gz_topic_name: "/world/default/model/<robot_name>/link/front_mid360/sensor/front_mid360_imu/imu"
   ros_type_name: "sensor_msgs/msg/Imu"
   gz_type_name: "ignition.msgs.IMU"
+  publisher_queue: 200
   direction: "GZ_TO_ROS"
