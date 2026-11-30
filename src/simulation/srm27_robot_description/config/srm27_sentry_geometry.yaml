@@ -23,7 +23,7 @@ robot:
   name: srm_sentry
   base_link: base_link
 
-# 旧几何回退使用简模。
+# 旧几何回退使用简模；COS 的原尺寸网格由独立几何配置启用。
 cad_visuals: false
 
 chassis:

@@ -45,19 +45,24 @@ void IntensityVoxelLayer::onInitialize()
   max_obstacle_height_ = node->get_parameter(name_ + ".max_obstacle_height").as_double();
   combination_method_ = node->get_parameter(name_ + ".combination_method").as_int();
 
-  size_z_ = node->declare_parameter(name_ + ".z_voxels", 16);
-  origin_z_ = node->declare_parameter(name_ + ".origin_z", 16.0);
-  min_obstacle_intensity_ = node->declare_parameter(name_ + ".min_obstacle_intensity", 0.1);
-  max_obstacle_intensity_ = node->declare_parameter(name_ + ".max_obstacle_intensity", 2.0);
-  z_resolution_ = node->declare_parameter(name_ + ".z_resolution", 0.05);
-  unknown_threshold_ =
-    node->declare_parameter(name_ + ".unknown_threshold", 15) + (VOXEL_BITS - size_z_);
-  mark_threshold_ = node->declare_parameter(name_ + ".mark_threshold", 0);
-  publish_voxel_ = node->declare_parameter(name_ + ".publish_voxel_map", false);
+  // A lifecycle cleanup recreates the layer but keeps parameters on the costmap node.
+  const auto read_parameter = [this, &node](const std::string & name, auto value) {
+      declareParameter(name, rclcpp::ParameterValue(value));
+      node->get_parameter(getFullName(name), value);
+      return value;
+    };
+  size_z_ = read_parameter("z_voxels", 16);
+  origin_z_ = read_parameter("origin_z", 16.0);
+  min_obstacle_intensity_ = read_parameter("min_obstacle_intensity", 0.1);
+  max_obstacle_intensity_ = read_parameter("max_obstacle_intensity", 2.0);
+  z_resolution_ = read_parameter("z_resolution", 0.05);
+  unknown_threshold_ = read_parameter("unknown_threshold", 15) + (VOXEL_BITS - size_z_);
+  mark_threshold_ = read_parameter("mark_threshold", 0);
+  publish_voxel_ = read_parameter("publish_voxel_map", false);
 
   // 残影保持：0（默认）＝旧语义（每周期重建、无记忆）；> 0 ＝超过该时长未再被观测才擦除。
-  hold_time_ = node->declare_parameter(name_ + ".hold_time", 0.0);
-  const auto hold_max_cells = node->declare_parameter(name_ + ".hold_max_cells", 200000);
+  hold_time_ = read_parameter("hold_time", 0.0);
+  const auto hold_max_cells = read_parameter("hold_max_cells", 200000);
   if (!std::isfinite(hold_time_) || hold_time_ < 0.0) {
     RCLCPP_WARN(
       node->get_logger(), "IntensityVoxelLayer[%s]: hold_time %.3f 非法，按 0 处理",

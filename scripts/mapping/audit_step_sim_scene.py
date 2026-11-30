@@ -62,7 +62,10 @@ def main():
     cli.add_argument("scene", type=Path)
     cli.add_argument("pcd_dir", type=Path)
     cli.add_argument("--scan", type=Path, help="map-frame sensor_scan.npy from check_step_field.py")
-    cli.add_argument("--ul-feature-scan", type=Path, help="UL near-beam physical probe directory")
+    cli.add_argument("--ul-feature-scan", type=Path, help="UL beam probe with truth on gimbal_yaw")
+    cli.add_argument("--robot-geometry", type=Path, default=Path(__file__).resolve().parents[2] /
+                     "src/simulation/srm27_robot_description/config/srm27_sentry_cos_geometry.yaml",
+                     help="geometry YAML used when recording the UL beam probe")
     args = cli.parse_args()
     config = yaml.safe_load((args.scene / "sim.yaml").read_text())
     name = config["world"]
@@ -87,17 +90,16 @@ def main():
         if name != "rmul_2027":
             cli.error("--ul-feature-scan applies to the UL steel roof")
         probes = args.ul_feature_scan
-        robot_config = (Path(__file__).resolve().parents[2] /
-                        "src/simulation/srm27_robot_description/config/srm27_sentry_geometry.yaml")
-        geometry = yaml.safe_load(robot_config.read_text())
+        geometry = yaml.safe_load(args.robot_geometry.read_text())
         lidar = geometry["lidar"]
         chassis_top = geometry["chassis"]["center_z"] + geometry["chassis"]["length"] / 2
+        yaw_origin = geometry.get("yaw_envelope", {}).get("origin_xyz", [0, 0, chassis_top])
         with np.load(probes / "trace.npz") as trace:
             robot_at = trace["positions"][-1]
             robot_rotation = Rotation.from_euler("xyz", trace["rotations"][-1])
         source = np.load(probes / "livox_lidar.npy")
         local = Rotation.from_euler("xyz", lidar["rpy"]).apply(source + [0, 0, lidar["scan_offset_z"]])
-        local += np.asarray(lidar["xyz"]) - [0, 0, chassis_top]
+        local += np.asarray(lidar["xyz"]) - yaw_origin
         field = robot_rotation.apply(local) + robot_at
         # Steel plate extends 350 mm along X, over an 800 mm open aisle.
         bounds_min = np.array([3.615, 7.36, 0.245])

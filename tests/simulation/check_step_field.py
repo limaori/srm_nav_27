@@ -37,6 +37,8 @@ def main():
     args = cli.parse_args()
     if args.drive_to and not args.start:
         cli.error("--drive-to requires --start")
+    if args.drive_to and args.drive_to == args.start[:2]:
+        cli.error("--drive-to must differ from the start position")
     if args.speed <= 0 or args.seconds <= 0:
         cli.error("speed and duration must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -57,7 +59,7 @@ def main():
     for topic in ("livox/lidar", "sensor_scan"):
         node.create_subscription(PointCloud2, namespace + "/" + topic,
                                  lambda msg, t=topic: receive_cloud(msg, t), qos_profile_sensor_data)
-    velocity = node.create_publisher(Twist, namespace + "/cmd_vel_sim", 10)
+    velocity = node.create_publisher(Twist, namespace + "/cmd_vel_sim", 10) if args.drive_to else None
 
     def wait(condition, timeout, description):
         end = time.monotonic() + timeout
@@ -100,6 +102,8 @@ def main():
         if args.drive_to:
             delta = np.asarray(args.drive_to) - start[:2]
             distance = np.linalg.norm(delta)
+            if distance <= 0.045:
+                raise RuntimeError("vehicle already inside the drive target tolerance")
             direction = delta / distance
 
         def finished():
@@ -141,7 +145,8 @@ def main():
     except RuntimeError as error:
         result["error"] = str(error)
     finally:
-        velocity.publish(Twist())
+        if velocity is not None:
+            velocity.publish(Twist())
         (args.output / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         node.destroy_node()
         rclpy.shutdown()

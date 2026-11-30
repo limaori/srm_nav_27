@@ -23,38 +23,50 @@ UL 中路的 STEP 地面图案由独立薄壳叠在连续底板上。薄壳 Z �
 
 ## 重生成与审计
 
-在仓库根目录用 Python 3.12 和以下依赖执行。OCCT 仅用于离线转换。
+在仓库根目录用 Python 3.12 和以下依赖执行。将 `step_dir` 指向官方 STEP 文件所在目录。源文件校验值记录于对应的 `scene_manifest.json`。OCCT 仅用于离线转换。
 
 ```bash
-uv venv --python 3.12 /tmp/srm27-step-venv
-uv pip install --python /tmp/srm27-step-venv/bin/python \
+step_dir=/path/to/official-step
+scene_build_dir=$(mktemp -d)
+uv venv --python 3.12 "$scene_build_dir/venv"
+scene_python="$scene_build_dir/venv/bin/python"
+uv pip install --python "$scene_python" \
   cadquery-ocp-novtk==7.9.3.1.1 fast-simplification==0.2.0 \
   numpy==2.5.5 scipy==1.18.1 pillow==13.0.0 pyyaml==6.0.4 \
   trimesh==5.2.2 rtree==1.4.1
 
-python=/tmp/srm27-step-venv/bin/python
-"$python" scripts/mapping/build_step_sim_scene.py rmuc_2027 \
-  ../artifact/RMUC2027_V1.0.0.stp --output /tmp/srm27-uc-scene
-"$python" scripts/mapping/build_step_sim_scene.py rmul_2027 \
-  ../artifact/RMUL2027_3V3_V1.0.0.stp --output /tmp/srm27-ul-scene
-"$python" scripts/mapping/audit_step_sim_scene.py /tmp/srm27-uc-scene maps/pcd
-"$python" scripts/mapping/audit_step_sim_scene.py /tmp/srm27-ul-scene maps/pcd
+"$scene_python" scripts/mapping/build_step_sim_scene.py rmuc_2027 \
+  "$step_dir/RMUC2027_V1.0.0.stp" --output "$scene_build_dir/uc"
+"$scene_python" scripts/mapping/build_step_sim_scene.py rmul_2027 \
+  "$step_dir/RMUL2027_3V3_V1.0.0.stp" --output "$scene_build_dir/ul"
+"$scene_python" scripts/mapping/audit_step_sim_scene.py "$scene_build_dir/uc" maps/pcd
+"$scene_python" scripts/mapping/audit_step_sim_scene.py "$scene_build_dir/ul" maps/pcd
 ```
 
 `tests/simulation/check_step_field.py` 可采集实际激光、真值轨迹和实时率，也可在独立 Gazebo 进程中低速检查指定结构。`audit_step_sim_scene.py --scan` 将保存的 map 帧点云与碰撞网格及既有 PCD 比较，沿用场地坐标变换。默认仿真激光在 `front_mid360_scan`，与 IMU 帧 `front_mid360` 相差局部 +Z 30 mm，Fortress 传感器位姿与 TF 使用同一数值。
 
-在 Humble / Fortress 验证环境中，启动前加载工作空间的 `install/setup.bash`，为每个测试分配独立的 ROS domain 和 `IGN_PARTITION`。用普通启动入口验证导航和扫描。例如在 UC 启动后，另开同环境终端执行以下命令。
+在 Humble / Fortress 环境中，两个终端都加载工作空间，并使用同一组 `ROS_DOMAIN_ID` 和 `IGN_PARTITION`。以下编号和分区名可换成其他未占用的值。
 
 ```bash
-scripts/bringup/start_sim_nav.sh -w rmuc_2027 -m rmuc_2027 --no-gui --no-rviz
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+export ROS_DOMAIN_ID=73 ROS_LOCALHOST_ONLY=1 IGN_PARTITION=srm27_field_check
+```
+
+```bash
+OPEN_MODE=direct PREKILL=0 scripts/bringup/start_sim_nav.sh -m rmuc_2027 --no-gui --no-rviz --no-behavior
 ```
 
 ```bash
 python3 tests/simulation/check_grid_navigation.py maps/rmuc_2027/simulation --goal 6.25 7.72
-python3 tests/simulation/check_step_field.py maps/rmuc_2027/simulation /tmp/uc-lidar --seconds 4
+field_evidence=$(mktemp -d)
+python3 tests/simulation/check_step_field.py maps/rmuc_2027/simulation "$field_evidence/scan" --seconds 4
+python3 tests/simulation/stress_grid_navigation.py maps/rmuc_2027/simulation waypoints "$field_evidence/waypoints"
 ```
 
-`tests/simulation/stress_grid_navigation.py` 连接按标准入口启动的仿真，记录自旋、路点抢占、动态障碍、狭通道和自主巡逻的 Action、TF、局部代价地图与 Gazebo 真值。`make_grid_patrol_fixture.py` 生成两图各自的自旋巡逻树。坡道和狗洞的直接物理探测用独立 Gazebo 实例，以免试验定速命令与导航出口争抢。
+`stress_grid_navigation.py --help` 列出自旋、路点抢占、动态障碍、狭通道和自主巡逻等模式。定位验收在启动时加 `--lio`，探针加 `--check-zlio`。自主巡逻先用 `make_grid_patrol_fixture.py <地图名> <输出目录>` 生成巡逻树，在启动终端将输出目录加入 `AMENT_PREFIX_PATH`，并传入 `--test-behavior stress_patrol --behavior-params <输出目录的绝对路径>/params.yaml`。
+
+坡道和狗洞的定速探测使用独立的 Gazebo 实例，直接用 `ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=rmul_2027 odom_link:=gimbal_yaw` 启动，保持 Nav2 停止。用 `check_step_field.py --help` 查看起点与运动参数。审计旧测量时通过 `--robot-geometry` 指定采样时采用的机器人几何配置。
 
 ## 2026-11-30 验证快照
 

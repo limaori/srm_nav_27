@@ -17,8 +17,12 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include "lifecycle_msgs/msg/state.hpp"
+#include "nav2_costmap_2d/costmap_2d_ros.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/observation.hpp"
@@ -139,6 +143,23 @@ protected:
   std::shared_ptr<srm27_nav_costmap::IntensityVoxelLayer> layer_;
 };
 }  // namespace
+
+TEST(IntensityVoxelLayerLifecycle, CanReconfigureCostmapAfterCleanup)
+{
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({
+    rclcpp::Parameter("plugins", std::vector<std::string>{"terrain"}),
+    rclcpp::Parameter("terrain.plugin", "srm27_nav_costmap::IntensityVoxelLayer"),
+    rclcpp::Parameter("terrain.z_voxels", 12),
+  });
+  auto costmap = std::make_shared<nav2_costmap_2d::Costmap2DROS>(options);
+  using lifecycle_msgs::msg::State;
+  ASSERT_EQ(costmap->configure().id(), State::PRIMARY_STATE_INACTIVE);
+  ASSERT_EQ(costmap->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+  ASSERT_EQ(costmap->configure().id(), State::PRIMARY_STATE_INACTIVE);
+  EXPECT_EQ(costmap->get_parameter("terrain.z_voxels").as_int(), 12);
+  EXPECT_EQ(costmap->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+}
 
 TEST_F(IntensityVoxelLayerTest, DisappearedObservationClearsMasterCell)
 {

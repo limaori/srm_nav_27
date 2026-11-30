@@ -35,7 +35,7 @@
 运行以下命令，并在另一个终端发送验收目标。
 
 ```bash
-OPEN_MODE=direct ./scripts/bringup/start_sim_nav.sh -m rmuc_2027 --no-gui --no-rviz
+OPEN_MODE=direct PREKILL=0 ./scripts/bringup/start_sim_nav.sh -m rmuc_2027 --no-gui --no-rviz --no-behavior
 # 另一个终端，使用同一工作区和 ROS_DOMAIN_ID
 source install/setup.bash
 python3 tests/simulation/check_grid_navigation.py maps/rmuc_2027/simulation --check-lidar
@@ -56,8 +56,9 @@ python scripts/modeling/export_sentry_meshes.py '/path/to/完整版v1（cos哨.S
 `scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件。
 默认导出到机器人描述包的 `meshes/sentry/cos/`，其中的 `manifest.json` 记录
 STEP 哈希、网格面数、字节数与包围盒。
-网格单位为米，直接使用对应的 link 局部坐标。需要看简模时，实车 Xacro 可传
-`use_cad_visuals:=false`，仿真几何 YAML 可设 `cad_visuals: false`。
+网格单位为米，直接使用对应的 link 局部坐标。仿真默认使用 COS，旧几何可通过
+`SRM27_SENTRY_GEOMETRY` 指向机器人描述包内的 `config/srm27_sentry_geometry.yaml`
+切回，使用原尺寸和雷达外参与简模显示。直接展开实车 Xacro 时也默认用简模。
 
 ## 运行数据
 
