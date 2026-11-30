@@ -1,13 +1,13 @@
 # ZLIO 前端算法配置（SRM27 仿真专用）
 #
-# 来源：z-localization 的 config/lio.yaml（72 项，逐项复制），**只**改下面这几项，
+# 来源：z-localization 的 config/lio.yaml。下面记录仿真参数差异，
 # 依据见 docs/仿真LIO前端替换Z-LIO实施方案(ai).md §5、§7.1。
 #
 # ★ 硬性约束：z-loc 的 loadConfig() 对未知键直接抛异常（启动即失败），
 #   所以本文件不得新增任何 z-loc 不认识的键；改动只能改值。
 #   新增/调整前先对照 src/localization/frontend/frontend/docs/parameters.md 与 src/localization/frontend/frontend/src/config.cpp。
 #
-# 与上游默认值的三处差异
+# 仿真参数依据
 # ======================
 # 1) sensor.body_from_lidar.translation → [0, 0, 0.03]（2026-11-06 起；最初为 [0,0,0]）
 #    依据（model_builder.py 生成的 SDF，front_mid360 这个 link 里）：
@@ -26,12 +26,13 @@
 #    （2026-11-06: 0.5 -> 0.46 -> 0.3，两套前端同值），
 #    同样是为了 A/B 只有一个自变量。
 # 3) initialization.window_frames=20（20 Hz 雷达 → 1.0 s 初始化窗口）、
-#    seed_imu_samples=31（200 Hz 仿真 IMU → 0.155 s）、
-#    window.maximum_interval=0.12（必须 > 雷达周期 0.05）—— 这三项是仿真频率决定的，
-#    与上游默认值相同，列在这里是为了让"为什么是这些数"在文件里可见。
+#    seed_imu_samples=31（200 Hz 仿真 IMU → 0.155 s）由仿真频率决定，与上游默认值相同。
 #
-# 其余（filter / map / sampling / initialization.* 别的项）全部保持 z-loc 默认值：
-# 改动面越小，越不容易和它的严格校验以及上游调参结论打架。
+# 4) COS 哨兵默认雷达更低且平装。2027 官方 3D 场地出生点用 0.5 m
+#    拟合体素提高各方向的独立平面支撑，并给细化留出 45 轮收敛预算。
+#    方向支撑下限和收敛判据沿用上游值。
+# 5) 平装雷达低处的有效墙面回波较少。用 2500 点的采样目标下限和 75 ms 的
+#    最大校正间隔，在沿用同一场地和雷达数据的情况下减少行驶时的平移漂移。
 
 # 传感器参数。
 sensor:
@@ -60,7 +61,7 @@ initialization:
     # 重力方向初猜所需的 IMU 样本数。200 Hz 下 = 0.155 s。
     seed_imu_samples: 31
     # 重去畸变与优化的交替轮数上限。
-    maximum_refinements: 15
+    maximum_refinements: 45
     # 原始回波采样体素边长，m。
     sample_size: 0.1
     # 支持不足时的采样体素边长，m。
@@ -102,7 +103,7 @@ initialization:
     # 启动窗口的几何与惯性优化参数。
     optimization:
         # 联合优化根体素边长，m。
-        voxel_size: 1
+        voxel_size: 0.5
         # 平面体素最大细分深度。
         maximum_depth: 2
         # 超过该支持点数后拟面。
@@ -175,7 +176,7 @@ sampling:
     # 场景尺度平滑所用的历史观测数。
     history_size: 5
     # 目标采样点数下限。
-    minimum_points: 1000
+    minimum_points: 2500
     # 目标采样点数上限。
     maximum_points: 4000
     # 距离中位数的尺度归一化长度，m。
@@ -197,8 +198,8 @@ sampling:
 
 # 观测间隔调度参数。
 window:
-    # 观测间隔及采样历史跨度上限，s。必须大于雷达周期 0.05，20 Hz 下 0.12 留了 2 帧。
-    maximum_interval: 0.12
+    # 观测间隔及采样历史跨度上限，s。20 Hz 雷达每帧 0.05 s，保留 25 ms 余量。
+    maximum_interval: 0.075
     # 观测间隔下限，s。
     minimum_interval: 0.03
     # 点面噪声归一化后的局部运动外推 RMS 预算。

@@ -16,9 +16,11 @@ import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from tf2_ros import Buffer, TransformListener
 
 
 def pose(odometry):
@@ -40,6 +42,7 @@ def main():
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--goal", nargs=2, type=float, metavar=("X", "Y"))
     parser.add_argument("--check-lidar", action="store_true", help="check for CAD self-returns at spawn")
+    parser.add_argument("--check-zlio", action="store_true", help="require ZLIO output and map pose at spawn")
     args = parser.parse_args()
     poses = json.loads((args.scene / "goals.json").read_text())
     manifest = json.loads((args.scene / "scene_manifest.json").read_text())
@@ -53,7 +56,8 @@ def main():
     scans = []
     spawn_scan_ranges = None
     rclpy.init()
-    node = rclpy.create_node("grid_navigation_check")
+    tf_remaps = ["--ros-args", "-r", "/tf:=" + ns + "/tf", "-r", "/tf_static:=" + ns + "/tf_static"]
+    node = rclpy.create_node("grid_navigation_check", cli_args=tf_remaps if args.check_zlio else None)
 
     def key(message):
         return message.goal_epoch, message.path_version
@@ -74,6 +78,21 @@ def main():
         PointCloud2, ns + "/livox/lidar", lidar_scan,
         qos_profile_sensor_data,
     )
+    if args.check_zlio:
+        from localization_interfaces.msg import FrontendFrame
+
+        tf_buffer = Buffer()
+        tf_listener = TransformListener(tf_buffer, node)
+        node.create_subscription(
+            PointCloud2, ns + "/velodyne_points",
+            lambda msg: state.update(lio_input_points=msg.width * msg.height),
+            qos_profile_sensor_data,
+        )
+        node.create_subscription(
+            FrontendFrame, ns + "/zlio/frame",
+            lambda msg: state.update(zlio_output_points=msg.cloud.width * msg.cloud.height),
+            qos_profile_sensor_data,
+        )
     node.create_subscription(
         MincoPathRequest, ns + "/planning/follow_path",
         lambda msg: requests.add(key(msg)) if msg.path.poses else None, 10,
@@ -105,6 +124,11 @@ def main():
             raise RuntimeError("unexpected map dimensions")
         if state["map"].data.count(100) != manifest["occupied_cells"]:
             raise RuntimeError("map_server occupancy differs from the scene manifest")
+        if args.check_zlio:
+            wait(lambda: state.get("lio_input_points", 0) > 0, 15, "valid LIO input points")
+            result["lio_input_points"] = state["lio_input_points"]
+            wait(lambda: state.get("zlio_output_points", 0) > 0, 45, "initialized ZLIO output")
+            result["zlio_output_points"] = state["zlio_output_points"]
         lifecycle = navigator.call_async(GetState.Request())
 
         def navigator_active():
@@ -124,6 +148,14 @@ def main():
         result["initial_pose"] = initial
         if hypot(initial["x"] - spawn["x"], initial["y"] - spawn["y"]) > 0.08:
             raise RuntimeError("Gazebo spawn deviates from the configured map position")
+        if args.check_zlio:
+            wait(lambda: tf_buffer.can_transform(poses["frame_id"], "gimbal_yaw", Time()),
+                 10, "ZLIO map pose")
+            transform = tf_buffer.lookup_transform(poses["frame_id"], "gimbal_yaw", Time())
+            estimate = transform.transform.translation
+            result["zlio_spawn_error_m"] = hypot(estimate.x - initial["x"], estimate.y - initial["y"])
+            if result["zlio_spawn_error_m"] > 0.08:
+                raise RuntimeError("ZLIO map pose deviates from the Gazebo spawn position")
         if args.check_lidar:
             spawn_scan_ranges = []
             wait(lambda: len(spawn_scan_ranges) >= 5, 15, "five settled lidar scans")
@@ -161,6 +193,10 @@ def main():
         wait(lambda: stamp(truth[-1]) >= stopped_at + 2.0, 25, "two seconds after the result")
         final = pose(truth[-1])
         error = hypot(final["x"] - target["x"], final["y"] - target["y"])
+        if args.check_zlio:
+            estimate = tf_buffer.lookup_transform(poses["frame_id"], "gimbal_yaw", Time()).transform.translation
+            result["zlio_final_error_m"] = hypot(estimate.x - final["x"], estimate.y - final["y"])
+            result["zlio_goal_error_m"] = hypot(estimate.x - target["x"], estimate.y - target["y"])
         stationary = [sample for sample in truth if stamp(sample) >= stopped_at + 0.5]
         speed = max(hypot(sample.twist.twist.linear.x, sample.twist.twist.linear.y)
                     for sample in stationary)
@@ -187,6 +223,8 @@ def main():
         result["error"] = str(error)
     finally:
         print(json.dumps(result, indent=2, sort_keys=True), flush=True)
+        if args.check_zlio:
+            tf_listener.unregister()
         node.destroy_node()
         rclpy.shutdown()
     return 1 if "error" in result else 0
