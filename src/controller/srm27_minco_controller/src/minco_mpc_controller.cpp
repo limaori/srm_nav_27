@@ -830,9 +830,21 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
   const geometry_msgs::msg::Point & new_goal_point = _path.poses.back().pose.position;
 
   if (path_request_pub_) {
-    path_request_.path = _path;
-    ++path_request_.path_version;
-    last_path_request_steady_ = -1.0;
+    const auto & previous = path_request_.path;
+    // Nav2 refreshes stationary routes at 3 Hz. Pose timestamps and numerical
+    // jitter must not invalidate a solve still in progress for the same XY path.
+    const bool same_route = previous.header.frame_id == _path.header.frame_id &&
+      std::equal(
+        previous.poses.begin(), previous.poses.end(), _path.poses.begin(), _path.poses.end(),
+        [](const auto & a, const auto & b) {
+          return std::hypot(a.pose.position.x - b.pose.position.x,
+                   a.pose.position.y - b.pose.position.y) < 1e-5;
+        });
+    if (!same_route) {
+      path_request_.path = _path;
+      ++path_request_.path_version;
+      last_path_request_steady_ = -1.0;
+    }
   }
   bool new_goal = false;
   std::string change_reason;
