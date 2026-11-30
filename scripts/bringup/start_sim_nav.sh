@@ -60,6 +60,7 @@
 # 用法:
 #   ./scripts/bringup/start_sim_nav.sh                                  # rmuc_2025 + 隧道地图(默认)
 #   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 换成普通场地地图
+#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2027                     # 使用同目录的 2027 配套场景（rmul_2027 同理）
 #   ./scripts/bringup/start_sim_nav.sh -w srm_empty                     # 空场 (Gazebo 起来自动开始运行)
 #   ./scripts/bringup/start_sim_nav.sh                                  # 默认: 云台系导航, 底盘与云台都不转
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin                   # 底盘小陀螺 2.0 rad/s (mux 消费)
@@ -528,7 +529,7 @@ if [ "$DRY_RUN" != "1" ] && [ ! -f "$WS_DIR/install/setup.bash" ]; then
   exit 1
 fi
 
-if [ "$DRY_RUN" != "1" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+if [ "$DRY_RUN" != "1" ] && [ "$OPEN_MODE" != "direct" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
   echo "[错误] 未找到终端程序: $TERMINAL" >&2
   echo "[提示] 可用 TERMINAL=konsole 或 TERMINAL=xfce4-terminal 指定。" >&2
   exit 1
@@ -641,14 +642,17 @@ SIM_CONFIG="$SIM_SRC/config/srm_sim.yaml"
 if [ ! -f "$SIM_CONFIG" ]; then
   SIM_CONFIG="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator/config/srm_sim.yaml"
 fi
-SIM_CONFIG="${SIM_CONFIG_OVERRIDE:-$SIM_CONFIG}"
-GZ_WORLD=""
-if [ -f "$SIM_CONFIG" ]; then
-  GZ_WORLD="$(sed -n 's/^world:[[:space:]]*//p' "$SIM_CONFIG" | head -n 1)"
-  GZ_WORLD="${GZ_WORLD%\"}"; GZ_WORLD="${GZ_WORLD#\"}"
-  GZ_WORLD="${GZ_WORLD%\'}"; GZ_WORLD="${GZ_WORLD#\'}"
-fi
+read_world() {
+  local name
+  [ -f "$1" ] || return 0
+  name="$(sed -n 's/^world:[[:space:]]*//p' "$1" | head -n 1)"
+  name="${name%\"}"; name="${name#\"}"
+  name="${name%\'}"; name="${name#\'}"
+  printf '%s' "$name"
+}
 
+SIM_CONFIG="${SIM_CONFIG_OVERRIDE:-$SIM_CONFIG}"
+GZ_WORLD="$(read_world "$SIM_CONFIG")"
 read_spawn() {
   python3 - "$SIM_CONFIG" "${1:-x}" <<'PYEOF'
 import sys
@@ -736,6 +740,11 @@ resolve_map() {
 }
 
 if [ -z "$MAP_FILE" ]; then
+  if [ -z "$MAP_NAME" ] && [ -z "$WORLD_FROM_USER" ] && [ -z "$SIM_CONFIG_OVERRIDE" ]; then
+    case "$BEHAVIOR_TREE" in
+      rmuc_2027|rmul_2027) MAP_NAME="$BEHAVIOR_TREE" ;;
+    esac
+  fi
   if [ -z "$MAP_NAME" ]; then
     for candidate in "${WORLD}_tunnel" "$WORLD"; do
       if resolve_map "$candidate" >/dev/null 2>&1; then
@@ -753,6 +762,47 @@ if [ -z "$MAP_FILE" ]; then
 fi
 
 MAP_FILE="$(resolve_map "$MAP_FILE")" || exit 1
+SCENE_TRAJECTORY_OVERRIDE=""
+SCENE_FIXED_ODOM_ORIGIN=False
+MAP_STEM="$(basename "$MAP_FILE" .yaml)"
+case "$MAP_STEM" in
+  rmuc_2027|rmul_2027)
+    PAIRED_SIM_CONFIG="$(dirname "$MAP_FILE")/simulation/sim.yaml"
+    if [[ -z "$SIM_CONFIG_OVERRIDE" && -f "$PAIRED_SIM_CONFIG" &&
+          ( -z "$WORLD_FROM_USER" || "$WORLD_FROM_USER" = "$MAP_STEM" ) ]]; then
+      SIM_CONFIG_OVERRIDE="$PAIRED_SIM_CONFIG"
+      SIM_CONFIG="$SIM_CONFIG_OVERRIDE"
+      GZ_WORLD="$(read_world "$SIM_CONFIG")"
+      WORLD="${WORLD_FROM_USER:-$GZ_WORLD}"
+    fi
+    if [[ "$SIM_CONFIG_OVERRIDE" -ef "$PAIRED_SIM_CONFIG" ]]; then
+      SCENE_FIXED_ODOM_ORIGIN=True
+      if [[ "$PARAMS_FILE_GIVEN" = "0" && "$USE_YASTAR_PLANNER" = "True" ]]; then
+        SCENE_TRAJECTORY_OVERRIDE="topic"
+      fi
+      # The recorded grid remains the hardware map. The paired scene can
+      # supply its own height-aware driving projection in the same frame.
+      SCENE_NAV_MAP="$(python3 - "$SIM_CONFIG_OVERRIDE" <<'PYEOF'
+from pathlib import Path
+import sys
+import yaml
+
+config = Path(sys.argv[1])
+data = yaml.safe_load(config.read_text(encoding="utf-8"))
+if nav_map := data.get("navigation_map"):
+    path = (config.parent / nav_map).resolve(strict=True)
+    if not path.is_file():
+        sys.exit(f"场景通行地图不是文件: {path}")
+    print(path)
+PYEOF
+)" || exit 2
+      if [ -n "$SCENE_NAV_MAP" ]; then
+        echo "[场景] 使用官方三维场地的通行投影: $SCENE_NAV_MAP"
+        MAP_FILE="$SCENE_NAV_MAP"
+      fi
+    fi
+    ;;
+esac
 if [ "$(basename "$MAP_FILE")" = "219_1121.yaml" ] && [ -z "$SIM_CONFIG_OVERRIDE" ]; then
   echo "[错误] 219_1121 地图需要配套场景：--sim-config $MAPS_DIR/219_1121/simulation/sim.yaml" >&2
   exit 2
@@ -785,6 +835,7 @@ print(follow.get("plugin", "missing"), follow.get("trajectory_source", "internal
 PYEOF
 )" || exit 2
 read -r FOLLOWPATH_PLUGIN TRAJECTORY_SOURCE <<< "$FOLLOWPATH_SETTINGS"
+TRAJECTORY_SOURCE="${SCENE_TRAJECTORY_OVERRIDE:-$TRAJECTORY_SOURCE}"
 if [ "$FOLLOWPATH_PLUGIN" != "$MINCO_PLUGIN_NAME" ]; then
   echo "[错误] 参数文件里没有 $MINCO_PLUGIN_NAME:" >&2
   echo "[错误]   $PARAMS_FILE" >&2
@@ -1054,7 +1105,7 @@ else
     NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_zlocalization_backend:=False"
   fi
   if [ "$USE_ZLOC" != "true" ]; then
-    NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS map_to_odom_x:=$MAP2ODOM_X map_to_odom_y:=$MAP2ODOM_Y map_to_odom_yaw:=$MAP2ODOM_YAW"
+    NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS map_to_odom_x:=$MAP2ODOM_X map_to_odom_y:=$MAP2ODOM_Y map_to_odom_yaw:=$MAP2ODOM_YAW use_scene_odom_origin:=$SCENE_FIXED_ODOM_ORIGIN"
   fi
 fi
 
@@ -1410,6 +1461,12 @@ fi
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
 NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
+if [ -n "$SCENE_TRAJECTORY_OVERRIDE" ]; then
+  NAV_CMD="$NAV_CMD trajectory_source:=$SCENE_TRAJECTORY_OVERRIDE"
+fi
+if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
+  NAV_CMD="$NAV_CMD sim_config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
+fi
 # 自动决策模式从 mux 启动即要求许可；普通手动导航和 --test-behavior 显式关闭。
 if [ -n "$BEHAVIOR_TREE" ] && [ "$BEHAVIOR_TEST" != "1" ]; then
   NAV_CMD="$NAV_CMD decision_required:=true"
@@ -1418,6 +1475,10 @@ else
 fi
 start_once "SRM27 导航 + 速度出口 + RViz" "$NAV_PATTERN" "$NAV_CMD"
 
+# Action discovery and rotation_cmd subscriptions are available before Nav2
+# activation. LIO also needs a stationary robot until its TF is usable.
+BT_NAV_NODE="$(printf '%q' "/${ROBOT_NS}/bt_navigator")"
+NAV_ACTIVE_CHECK="timeout 3 ros2 lifecycle get $BT_NAV_NODE 2>/dev/null | grep -Fqx 'active [3]'"
 if [ -n "$BEHAVIOR_TREE" ]; then
   BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py namespace:=${ROBOT_NS} use_sim_time:=True target_tree:=${BEHAVIOR_TREE}"
   if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
@@ -1425,6 +1486,10 @@ if [ -n "$BEHAVIOR_TREE" ]; then
   fi
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。
   [ "$BEHAVIOR_TEST" = "1" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD enforce_mux_guard:=false"
+  BEHAVIOR_CMD="deadline=\$((SECONDS + 90)); until $NAV_ACTIVE_CHECK; do
+    if (( SECONDS >= deadline )); then echo '[错误] bt_navigator 未激活，取消启动决策树。' >&2; exit 1; fi
+    sleep 1
+  done; $BEHAVIOR_CMD"
   start_once "SRM27 决策行为树 (${BEHAVIOR_TREE})" "$BEHAVIOR_PATTERN" "$BEHAVIOR_CMD"
 fi
 
@@ -1583,7 +1648,19 @@ else
     echo "--- [dry-run] 底盘自转: 等 ${CHASSIS_SPIN_TOPIC} 有订阅者(srm_cmd_mux)后执行"
     echo "SRM27_WS_DIR='$WS_DIR' SPIN_MAX_WZ='$CHASSIS_SPIN_ABS' '$SCRIPT_DIR/../manual/spin_control.sh' on '$CHASSIS_SPIN_WZ'"
   else
-    if [ "$RUN_IMMEDIATELY" != "true" ]; then
+    _spin_can_start=1
+    if [ "$USE_LIO_ODOMETRY" = "true" ]; then
+      echo "[3/3] 底盘自转: 等待 LIO 提供导航 TF 并激活 Nav2 后再转。"
+      _spin_deadline=$((SECONDS + CHASSIS_SPIN_READY_TIMEOUT))
+      until bash -c "source \"\$1/install/setup.bash\" >/dev/null && $NAV_ACTIVE_CHECK" _ "$WS_DIR"; do
+        if (( SECONDS >= _spin_deadline )); then
+          echo "[警告] LIO 导航栈未激活，跳过底盘自转。" >&2
+          _spin_can_start=0
+          break
+        fi
+        sleep 1
+      done
+    elif [ "$RUN_IMMEDIATELY" != "true" ]; then
       # Gazebo 是暂停起的 (--no-run)：仿真时钟不推进，Nav2 永远不会 configure，
       # 等下去只会白耗 CHASSIS_SPIN_READY_TIMEOUT 秒。直接起发布器，点播放后自然生效。
       echo "[3/3] 底盘自转: Gazebo 以暂停启动(--no-run)，不等 Nav2，直接启动发布器；点播放后请求会被消费。"
@@ -1604,7 +1681,9 @@ else
         echo "       仍会启动发布器：等导航栈上线后请求会自动被消费。" >&2
       fi
     fi
-    if SRM27_WS_DIR="$WS_DIR" SPIN_MAX_WZ="$CHASSIS_SPIN_ABS" \
+    if [ "$_spin_can_start" = "0" ]; then
+      :
+    elif SRM27_WS_DIR="$WS_DIR" SPIN_MAX_WZ="$CHASSIS_SPIN_ABS" \
        "$SCRIPT_DIR/../manual/spin_control.sh" on "$CHASSIS_SPIN_WZ"; then
       printf '底盘自转  : %s rad/s 已下发 (20 Hz)；停转: %s/spin_control.sh off\n' \
         "$CHASSIS_SPIN_WZ" "$SCRIPT_DIR"

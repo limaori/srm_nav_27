@@ -1,0 +1,22 @@
+world: rmul_2027
+world_sdf: world.sdf
+gui_config: ''
+gui: true
+robot:
+  name: red_standard_robot1
+  x: 1.275
+  y: 4.425
+  z: 0.002
+  yaw: 0.0
+velocity:
+  cmd_vel_topic: cmd_vel_sim
+  gz_command_topic: cmd_vel
+  odom_topic: odometry
+  command_timeout: 2.0
+  publish_rate: 200.0
+navigation_map: navigation.yaml
+terrain_vehicle_height: 0.39
+map_to_odom:
+  x: 1.275
+  y: 4.425
+  yaw: 0.0

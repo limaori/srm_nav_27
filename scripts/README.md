@@ -6,6 +6,7 @@
 |---|---|
 | `bringup/` | `start_real_nav.sh`、`start_sim_nav.sh`、`start_real_slam.sh`、`start_sim_slam.sh`、`start_waypoints.sh`、`kill_*.sh` |
 | `mapping/` | 录包、离线重建 PCD、点云转地图系、查看 PCD |
+| `modeling/` | 从 STEP 装配体提取哨兵外观网格 |
 | `manual/` | 键盘遥控、自转控制、自转正弦、航点任务 |
 | `test/` | 需要人工接串口/底盘的测试 |
 | `lib/` | 公共 shell 函数（`srm_lib_path_guard.sh`） |
@@ -24,6 +25,38 @@
 ```
 
 新脚本/新文档统一使用 `scripts/<group>/<name>`。
+
+## 2027 地图仿真与 CAD 外观
+
+`start_sim_nav.sh` 会随 `-m rmuc_2027` 或 `-m rmul_2027` 加载同目录的
+`simulation/sim.yaml`。Gazebo 使用 STEP 生成的碰撞和可视网格，Nav2 加载配套的
+`simulation/navigation.yaml`，出生点与真值里程计的 `map → odom` 对齐。默认 YAstar 入口
+使用外部 MINCO 轨迹。编译后可在隔离的 ROS 环境
+运行以下命令，并在另一个终端发送验收目标。
+
+```bash
+OPEN_MODE=direct ./scripts/bringup/start_sim_nav.sh -m rmuc_2027 --no-gui --no-rviz
+# 另一个终端，使用同一工作区和 ROS_DOMAIN_ID
+source install/setup.bash
+python3 tests/simulation/check_grid_navigation.py maps/rmuc_2027/simulation --check-lidar
+```
+
+两条命令的 `rmuc_2027` 可同时换成 `rmul_2027`。测试从场景读取目标并检查实际
+Action 结果、外部轨迹版本、MPC 预测、Gazebo 真值停稳和起点雷达回波。
+
+场地的生成命令和依赖见 [2027 UC／UL STEP 场地仿真](../docs/records/2026-11-30-2027-official-step-fields.md)。
+
+CAD 导出需要 Python 3.12、`cadquery-ocp-novtk==7.9.3.1.1`、
+`fast-simplification==0.2.0`、NumPy 与 PyYAML。
+
+```bash
+python scripts/modeling/export_sentry_meshes.py '/path/to/完整版v1（cos哨.STEP'
+```
+
+`scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件，
+`meshes/sentry/manifest.json` 记录 STEP 哈希、网格面数、字节数与包围盒。
+网格单位为米，直接使用对应的 link 局部坐标。需要看简模时，实车 Xacro 可传
+`use_cad_visuals:=false`，仿真几何 YAML 可设 `cad_visuals: false`。
 
 ## 运行数据
 

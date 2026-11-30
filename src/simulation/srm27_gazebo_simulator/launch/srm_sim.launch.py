@@ -106,8 +106,8 @@ def _launch_setup(context):
         context
     ).lower() in ("1", "true", "yes")
 
-    # Gazebo 默认以暂停状态启动；-r 表示直接开始运行，-s 表示只跑 server。
-    gz_flags = "" if gui else " -s"
+    # GPU lidar still needs Ogre rendering when running without a display server.
+    gz_flags = "" if gui else " -s --headless-rendering"
     if run_immediately:
         gz_flags += " -r"
 

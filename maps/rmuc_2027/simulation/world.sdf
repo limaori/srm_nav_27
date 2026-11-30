@@ -1,0 +1,829 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.7">
+  <world name="default">
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics" />
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster" />
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands" />
+    <plugin filename="ignition-gazebo-contact-system" name="ignition::gazebo::systems::Contact" />
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu" />
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 100 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.3</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+    <model name="official_field">
+      <static>true</static>
+      <link name="field">
+        <visual name="visual_4">
+          <pose>14.4256745 8.84302282 0.400577324 -1.57079633 0 0.785398164</pose>
+          <geometry>
+            <mesh>
+              <uri>part_9.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_5">
+          <pose>13.5700753 7.16435117 0.400577324 -1.57079633 1.50990331e-13 -2.35619449</pose>
+          <geometry>
+            <mesh>
+              <uri>part_9.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_6">
+          <pose>13.994963 9.62086896 1.950921 -9.14155418e-11 2.34350317e-11 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_10.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_7">
+          <pose>14.0050294 6.38226253 1.950921 9.14153801e-11 -2.34350317e-11 -6.08968436e-12</pose>
+          <geometry>
+            <mesh>
+              <uri>part_10.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_11">
+          <pose>13.9999891 6.37396934 1.85089903 8.62424446e-13 -4.36937558e-07 -1.6685972e-05</pose>
+          <geometry>
+            <mesh>
+              <uri>part_14.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_12">
+          <pose>14.0000034 9.62916201 1.85089903 -1.82076576e-14 -4.36937559e-07 3.14157597</pose>
+          <geometry>
+            <mesh>
+              <uri>part_14.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_13">
+          <pose>10.9094114 4.13621548 0.561181487 1.59697627 0 1.7985613e-14</pose>
+          <geometry>
+            <mesh>
+              <uri>part_16.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_14">
+          <pose>10.9094114 4.13621548 0.561181487 1.59697627 0 1.7985613e-14</pose>
+          <geometry>
+            <mesh>
+              <uri>part_17.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_15">
+          <pose>17.090581 11.8669159 0.561181487 1.59697627 0 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_16.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_16">
+          <pose>17.090581 11.8669159 0.561181487 1.59697627 0 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_17.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_17">
+          <pose>13.999989 6.38067639 1.85090002 -4.62095642e-14 -4.40714132e-12 6.57072621e-11</pose>
+          <geometry>
+            <mesh>
+              <uri>part_18.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_18">
+          <pose>14.0000034 9.62245496 1.85090002 -9.52571355e-14 -3.65241171e-12 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_18.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_19">
+          <pose>13.999989 6.37391258 1.85090002 -1.35355616e-12 4.60165239e-12 7.46783064e-11</pose>
+          <geometry>
+            <mesh>
+              <uri>part_19.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_20">
+          <pose>14.0000034 9.62921878 1.85090002 -2.73381318e-12 3.65796282e-12 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_19.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_24">
+          <pose>13.999989 6.377222 1.850921 -1.59129654e-13 -1.53210777e-14 5.92699782e-13</pose>
+          <geometry>
+            <mesh>
+              <uri>part_26.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_25">
+          <pose>35.4261002 10.5339127 1.87142033 1.7408297e-13 -2.77333712e-13 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_26">
+          <pose>32.9746002 10.2809994 1.86479756 2.12696527e-12 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_27">
+          <pose>13.507789 6.37722201 1.850921 -8.88457947e-13 2.71687117e-11 -1.03752945e-09</pose>
+          <geometry>
+            <mesh>
+              <uri>part_29.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_28">
+          <pose>27.154992 1.33205892 0.184981562 -1.57079633 0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_31.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_29">
+          <pose>27.154992 1.33205892 0.184981562 -1.57079633 0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_32.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_30">
+          <pose>27.1836406 1.29089344 1.75702765 1.30899694 0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_33.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_31">
+          <pose>27.6283389 1.29750231 1.50464525 -0.261799388 -0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_35.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_32">
+          <pose>27.6283389 1.29750231 1.50464525 -0.261799388 -0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_36.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_36">
+          <pose>14.0000034 9.62590936 1.850921 3.1775671e-10 -1.7721824e-10 -3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_26.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_37">
+          <pose>-7.4261078 5.46921865 1.87142033 -3.17838828e-10 1.77189818e-10 7.00547298e-10</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_38">
+          <pose>-4.9746078 5.72213196 1.86479756 2.1275412e-12 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_39">
+          <pose>14.4922034 9.62590934 1.850921 -1.06781251e-12 2.7344127e-11 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_29.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_40">
+          <pose>0.845000461 14.6710724 0.184981562 -1.57079633 0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_31.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_41">
+          <pose>0.845000461 14.6710724 0.184981562 -1.57079633 0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_32.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_42">
+          <pose>0.816351858 14.7122379 1.75702765 1.30899694 0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_33.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_43">
+          <pose>0.371653491 14.705629 1.50464525 -0.261799388 -0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_35.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_44">
+          <pose>0.371653491 14.705629 1.50464525 -0.261799388 -0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_36.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_47">
+          <pose>13.997989 6.37513692 1.84769803 2.12582729e-12 1.09245946e-13 -4.1187214e-12</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_48">
+          <pose>29.2600666 6.93037678 1.84887694 0.0378457238 0.0234376529 2.03268645</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_51">
+          <pose>14.0020034 9.62799444 1.84769803 -1.44328993e-14 -2.84217094e-14 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_52">
+          <pose>-1.26007415 9.07275457 1.84887694 0.0378457238 0.0234376529 -1.10890621</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_53">
+          <pose>14.0000034 9.62590935 1.850921 0 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_54.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_54">
+          <pose>14.0000034 9.62590935 1.850921 0 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_55.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_55">
+          <pose>27.2014562 14.5568279 0.815824205 1.57079633 0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_56">
+          <pose>27.2014562 14.4891589 0.779082981 1.57079633 -1.02101761 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_57">
+          <pose>27.2014562 14.4871433 0.702109367 -1.57079633 -1.07337749 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_58">
+          <pose>27.2014562 14.5527966 0.661876977 -1.57079633 -0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_59">
+          <pose>27.2014562 14.6204655 0.698618202 -1.57079633 1.02101761 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_60">
+          <pose>27.2014562 14.6224811 0.775591816 1.57079633 1.07337749 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_61">
+          <pose>13.999989 6.377222 1.850921 0 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_54.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_62">
+          <pose>13.999989 6.377222 1.850921 0 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_55.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_63">
+          <pose>0.798536207 1.4463035 0.815824205 1.57079633 -0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_64">
+          <pose>0.798536207 1.51397242 0.779082981 1.57079633 1.02101761 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_65">
+          <pose>0.798536207 1.51598804 0.702109367 -1.57079633 1.07337749 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_66">
+          <pose>0.798536207 1.45033475 0.661876977 -1.57079633 0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_67">
+          <pose>0.798536207 1.38266583 0.698618202 -1.57079633 -1.02101761 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_68">
+          <pose>0.798536207 1.38065021 0.775591816 1.57079633 -1.07337749 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_56.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_69">
+          <pose>14.0359159 6.37720579 1.85092214 -3.588728e-07 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_59.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_70">
+          <pose>13.9640765 9.62592556 1.85092214 -3.58872807e-07 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_59.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_71">
+          <pose>13.999989 6.377222 1.850921 0 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_61.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_72">
+          <pose>13.9997328 9.62590935 1.850921 2.62900812e-13 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_61.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_73">
+          <pose>13.999989 6.36222714 1.85052835 5.57089097e-14 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>part_62.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_74">
+          <pose>14.0000034 9.64090421 1.85052835 4.95159469e-14 0 3.14159265</pose>
+          <geometry>
+            <mesh>
+              <uri>part_62.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_75">
+          <pose>32.9908383 3.75529605 1.91630097 0.0261799388 0.0261799388 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_76">
+          <pose>-4.99084589 12.2476596 1.92301173 0.0261799388 0.0261799388 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_27.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_77">
+          <pose>25.5855359 8.0015657 0.407577324 1.57079633 -5.68878278e-13 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_64.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_78">
+          <pose>25.5855359 8.0015657 0.407577324 1.57079633 -5.68878278e-13 -1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_65.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_79">
+          <pose>2.41285145 8.00156566 0.407577324 1.57079633 -9.8654418e-13 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_64.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="visual_80">
+          <pose>2.41285145 8.00156566 0.407577324 1.57079633 -9.8654418e-13 1.57079633</pose>
+          <geometry>
+            <mesh>
+              <uri>part_65.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <visual name="fixed_parts">
+          <geometry>
+            <mesh>
+              <uri>field_visual.stl</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.48 0.49 0.52 1</ambient>
+            <diffuse>0.63 0.65 0.69 1</diffuse>
+          </material>
+        </visual>
+        <collision name="field_physics">
+          <geometry>
+            <mesh>
+              <uri>field_collision.stl</uri>
+            </mesh>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>0.8</mu>
+                <mu2>0.8</mu2>
+              </ode>
+            </friction>
+          </surface>
+        </collision>
+      </link>
+    </model>
+  </world>
+</sdf>

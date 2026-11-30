@@ -274,11 +274,28 @@ class SimPlannerSmootherParams(RewrittenYaml):
             LaunchConfiguration("use_yastar_planner").perform(context))
         use_minisnap = _as_bool(
             LaunchConfiguration("use_minisnap_smoother").perform(context))
-        if not (use_yastar or use_minisnap):
+        trajectory_source = LaunchConfiguration("trajectory_source").perform(context)
+        scene_file = LaunchConfiguration("sim_config_file", default="").perform(context)
+        terrain_height = None
+        if scene_file:
+            with open(scene_file, encoding="utf-8") as stream:
+                terrain_height = yaml.safe_load(stream).get("terrain_vehicle_height")
+        if not (use_yastar or use_minisnap or trajectory_source or terrain_height is not None):
             return path
 
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
+
+        if trajectory_source:
+            follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+            follow["trajectory_source"] = trajectory_source
+
+        if terrain_height is not None:
+            if not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0:
+                raise ValueError("terrain_vehicle_height must be in metres, between 0 and 2")
+            for name in ("terrain_analysis", "terrain_analysis_ext"):
+                if name in config:
+                    config[name]["ros__parameters"]["vehicleHeight"] = terrain_height
 
         if use_yastar:
             planner = config.get("planner_server", {}).get("ros__parameters", {})
@@ -485,6 +502,13 @@ def generate_launch_description():
             # 云台系导航：真值里程计发布 odom -> gimbal_yaw（与导航参考系一致）。
             # z 由节点按云台高度（chassis_top）补偿回地面，下游 z 阈值不用改。
             {"base_frame": "gimbal_yaw"},
+            {
+                "use_scene_odom_origin": ParameterValue(
+                    LaunchConfiguration("use_scene_odom_origin"), value_type=bool),
+                "origin_x": ParameterValue(map_to_odom_x, value_type=float),
+                "origin_y": ParameterValue(map_to_odom_y, value_type=float),
+                "origin_yaw": ParameterValue(map_to_odom_yaw, value_type=float),
+            },
         ],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
@@ -836,6 +860,10 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value="0.0"))
     ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value="0.0"))
     ld.add_action(DeclareLaunchArgument("map_to_odom_yaw", default_value="0.0"))
+    ld.add_action(DeclareLaunchArgument(
+        "use_scene_odom_origin", default_value="False",
+        description="Use the scene map_to_odom as the ground-truth horizontal origin when map and world coincide.",
+    ))
     ld.add_action(
         DeclareLaunchArgument(
             "use_zlocalization_backend",
@@ -900,6 +928,12 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
+    ld.add_action(
+        DeclareLaunchArgument(
+            "trajectory_source", default_value="",
+            description="Override FollowPath trajectory source (internal or topic)",
+        )
+    )
     ld.add_action(DeclareLaunchArgument("gui", default_value="True"))
     ld.add_action(DeclareLaunchArgument("run_immediately", default_value="False"))
     ld.add_action(

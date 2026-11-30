@@ -236,9 +236,10 @@ class SimulationGroundTruthOdometry(Node):
             origin_yaw = yaw
             if self.scene_origin is not None:
                 # The gimbal can already be spinning on the first nonzero sample.
-                # Grid scenes use world-aligned map coordinates and a declared map->odom.
+                # These scenes share the world coordinate system, including
+                # vertical datum. A raised spawn must not shift lidar heights.
                 x, y, origin_yaw = self.scene_origin
-                origin_position = (x, y, origin_position[2])
+                origin_position = (x, y, 0.0)
             self.initial_pose = (origin_position, rpy_to_quaternion(0.0, 0.0, origin_yaw))
             self.get_logger().info(
                 "Ground-truth odometry origin initialized: "
