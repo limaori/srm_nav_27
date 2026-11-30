@@ -253,12 +253,18 @@ void SentryBehaviorServer::refreshInputState()
             std::chrono::duration<double>(now - received).count() < input_timeout_sec_ && ready;
   }
   bb->set("inputs_ready", ready);
+  std::chrono::steady_clock::time_point identity_received;
+  if (!bb->get("referee_identity_received", identity_received) ||
+      std::chrono::duration<double>(now - identity_received).count() >= input_timeout_sec_) {
+    bb->set("status_valid", false);
+  }
   std::chrono::steady_clock::time_point ammo_received;
   const bool ammo_valid = bb->get("referee_projectileAllowance_received", ammo_received) &&
     std::chrono::duration<double>(now - ammo_received).count() < input_timeout_sec_;
   bb->set("ammo_valid", ammo_valid);
   rm_decision_interfaces::msg::RobotStatus status;
   if (bb->get("referee_robotStatus", status)) {
+    status.status_valid = bb->get<bool>("status_valid");
     status.ammo_valid = ammo_valid;
     std::chrono::steady_clock::time_point damage_received;
     if (!bb->get("referee_aggregate_received", damage_received) ||

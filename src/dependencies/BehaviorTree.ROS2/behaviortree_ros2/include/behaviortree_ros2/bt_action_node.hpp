@@ -576,15 +576,14 @@ inline void RosActionNode<T>::cancelGoal()
     throw BT::RuntimeError("Failed to cancel action server for ", action_name_);
   }
 
-  if(future_cancel.get()->goals_canceling.empty() &&
-     future_result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+  // A goal can finish before the cancel request. The terminal result and the
+  // cancel response are independent and may be taken in either order.
+  const bool cancel_accepted = !future_cancel.get()->goals_canceling.empty();
+  if(executor.spin_until_future_complete(future_result, server_timeout_) != SUCCESS ||
+     future_result.get().code == rclcpp_action::ResultCode::UNKNOWN)
   {
-    throw BT::RuntimeError("Cancellation rejected by ", action_name_);
-  }
-
-  if(executor.spin_until_future_complete(future_result, server_timeout_) != SUCCESS)
-  {
-    throw BT::RuntimeError("Failed to finish cancellation for ", action_name_);
+    throw BT::RuntimeError(cancel_accepted ? "Failed to finish cancellation for " :
+                                          "Cancellation rejected by ", action_name_);
   }
 }
 

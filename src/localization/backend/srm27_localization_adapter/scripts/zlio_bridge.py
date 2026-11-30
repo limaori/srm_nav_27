@@ -359,6 +359,7 @@ class ZlioBridge(Node):
         self.declare_parameter("min_matches_warn", 30)
         self.declare_parameter("max_frame_jump_pos", 1.0)      # m/帧：20 Hz 下 = 20 m/s
         self.declare_parameter("max_frame_jump_yaw", 0.5)      # rad/帧：20 Hz 下 = 10 rad/s
+        self.declare_parameter("frame_jump_reference_period", 0.0)  # 0: 固定每帧阈值
         self.declare_parameter("reject_implausible_jump", False)
         # 事件流：把 bridge 认为"不对劲"的时刻也发成话题，示波工具会画成竖线。
         # 为什么需要它：这次实跑里 22 s 姿态崩掉，但日志里的 WARN/ERROR 是节流的，
@@ -414,6 +415,9 @@ class ZlioBridge(Node):
         self.min_matches_warn = int(self.get_parameter("min_matches_warn").value)
         self.max_frame_jump_pos = float(self.get_parameter("max_frame_jump_pos").value)
         self.max_frame_jump_yaw = float(self.get_parameter("max_frame_jump_yaw").value)
+        self.frame_jump_reference_period = float(self.get_parameter("frame_jump_reference_period").value)
+        if not math.isfinite(self.frame_jump_reference_period) or self.frame_jump_reference_period < 0.0:
+            raise ValueError("frame_jump_reference_period must be finite and non-negative")
         self.reject_implausible_jump = bool(
             self.get_parameter("reject_implausible_jump").value
         )
@@ -462,6 +466,7 @@ class ZlioBridge(Node):
         self.first_raw = None        # 首帧 ZLIO 原始位姿 R_0（诊断用）
         self.epoch = None            # 以 frame.epoch 为准（每帧都带）
         self.last_raw = None         # R_last_old，用于换代锚定
+        self.last_raw_stamp = None
         self._last_warn = {}
         self._offset_used_latest = False
         self._session_epoch = None
@@ -705,17 +710,18 @@ class ZlioBridge(Node):
         # 单帧跳变检查：换代的"重置"由锚定负责，这里只看同一代内的突跳。
         epoch_changed = self.epoch is not None and msg.epoch != self.epoch
         if not epoch_changed and self.last_raw is not None:
+            dt = (stamp - self.last_raw_stamp).nanoseconds * 1e-9
             jump_pos = math.sqrt(sum((a - b) ** 2 for a, b in zip(raw.t, self.last_raw.t)))
             jump_yaw = _rotation_angle(self.last_raw.q, raw.q)
-            if jump_pos > self.max_frame_jump_pos or jump_yaw > self.max_frame_jump_yaw:
+            pos_limit, yaw_limit = self._frame_jump_limits(dt)
+            if jump_pos > pos_limit or jump_yaw > yaw_limit:
                 self.jump_events += 1
                 self._error_throttle(
                     "raw_jump",
-                    "ZLIO 原始位姿单帧跳变 %.3f m / %.3f rad (阈值 %.2f m / %.2f rad, "
+                    "ZLIO 原始位姿单帧跳变 %.3f m / %.3f rad (间隔 %.3f s，阈值 %.2f m / %.2f rad, "
                     "epoch=%d): 这是里程计发散的典型特征（撞击/几何退化/去畸变失效）。"
                     "下游会被原样继承 —— 检查 terrain_map 是否已错位"
-                    % (jump_pos, jump_yaw, self.max_frame_jump_pos,
-                       self.max_frame_jump_yaw, msg.epoch),
+                    % (jump_pos, jump_yaw, dt, pos_limit, yaw_limit, msg.epoch),
                 )
                 self._emit(DiagnosticStatus.ERROR, "zlio_bridge:frame_jump",
                            "%.3f m / %.3f rad" % (jump_pos, jump_yaw))
@@ -770,6 +776,7 @@ class ZlioBridge(Node):
             self._anchor(msg.epoch, raw)
 
         self.last_raw = raw
+        self.last_raw_stamp = stamp
 
         pose = self.t_off * raw
         if self.planarize_pose and self.mount is not None:
@@ -784,6 +791,13 @@ class ZlioBridge(Node):
         pose_pub = pose if self.pose_body_offset is None else pose * self.pose_body_offset
         cloud_pose = pose_pub if self.pose_body_offset_apply_to_cloud else pose
         self._publish(msg, pose_pub, stamp, cloud_pose=cloud_pose)
+
+    def _frame_jump_limits(self, dt):
+        # An isolated empty-cloud frame can double the interval between usable poses.
+        # Bound the allowance at two periods so a longer gap cannot mask an arbitrary jump.
+        period = self.frame_jump_reference_period
+        scale = min(2.0, max(1.0, dt / period)) if period > 0.0 else 1.0
+        return self.max_frame_jump_pos * scale, self.max_frame_jump_yaw * scale
 
     # -- 关键数学 --------------------------------------------------------------
     def _capture_offset(self, stamp):

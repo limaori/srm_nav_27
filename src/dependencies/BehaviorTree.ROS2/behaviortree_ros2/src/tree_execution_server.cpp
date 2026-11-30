@@ -142,11 +142,10 @@ TreeExecutionServer::handle_goal(const rclcpp_action::GoalUUID& /* uuid */,
   RCLCPP_INFO(kLogger, "Received goal request to execute Behavior Tree: %s",
               goal->target_tree.c_str());
 
-  if(p_->stopping || !onGoalReceived(goal->target_tree, goal->payload))
+  if(p_->stopping || p_->executing || !onGoalReceived(goal->target_tree, goal->payload))
   {
     return rclcpp_action::GoalResponse::REJECT;
   }
-  if(p_->executing.exchange(true)) { return rclcpp_action::GoalResponse::REJECT; }
   return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
 }
 
@@ -166,6 +165,15 @@ rclcpp_action::CancelResponse TreeExecutionServer::handle_cancel(
 void TreeExecutionServer::handle_accepted(
     const std::shared_ptr<GoalHandleExecuteTree> goal_handle)
 {
+  // A failed ROS goal response can prevent this callback from running. Claim
+  // execution here so failed delivery cannot leave the server permanently busy.
+  if(p_->executing.exchange(true))
+  {
+    auto result = std::make_shared<ExecuteTree::Result>();
+    result->return_message = "Another behavior tree is executing";
+    goal_handle->abort(result);
+    return;
+  }
   // Join the previous execute thread before replacing it with a new one
   if(p_->action_thread.joinable())
   {

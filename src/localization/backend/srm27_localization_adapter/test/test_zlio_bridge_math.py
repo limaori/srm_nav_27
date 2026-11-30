@@ -34,11 +34,12 @@
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT / "scripts"))
 
-from zlio_bridge import _Rigid, _quat_inverse, _quat_rotate  # noqa: E402
+from zlio_bridge import ZlioBridge, _Rigid, _quat_inverse, _quat_rotate  # noqa: E402
 
 
 def _assert(condition, message):
@@ -291,6 +292,19 @@ def test_mapping_and_nav_share_the_same_pose_body_offset():
             "registered_scan R≈9.6 cm、车位姿 R≈1.8 cm），正式配置应为 false")
 
 
+def test_frame_jump_limits_account_for_a_single_missing_frame():
+    profile = SimpleNamespace(max_frame_jump_pos=1.0, max_frame_jump_yaw=0.5,
+                              frame_jump_reference_period=0.05)
+    assert ZlioBridge._frame_jump_limits(profile, 0.05) == (1.0, 0.5)
+    # Reproduce the accepted-pose intervals observed during UL motion and evasion.
+    for dt, yaw in ((0.09, 0.540), (0.094, 0.578)):
+        _, limit = ZlioBridge._frame_jump_limits(profile, dt)
+        assert 0.5 < yaw < limit
+    assert ZlioBridge._frame_jump_limits(profile, 0.3) == (2.0, 1.0)
+    profile.frame_jump_reference_period = 0.0
+    assert ZlioBridge._frame_jump_limits(profile, 0.094) == (1.0, 0.5)
+
+
 def main():
     tests = [
         test_first_frame_pose_is_identity,
@@ -300,6 +314,7 @@ def main():
         test_planarize_uses_mount_not_t_off,
         test_pose_body_offset_cancels_the_residual,
         test_mapping_and_nav_share_the_same_pose_body_offset,
+        test_frame_jump_limits_account_for_a_single_missing_frame,
     ]
     for test in tests:
         test()

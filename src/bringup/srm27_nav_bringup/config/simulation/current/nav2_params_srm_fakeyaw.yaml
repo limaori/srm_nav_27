@@ -262,14 +262,16 @@ zlio_bridge:
     # "一个面都没匹配到"，所以"发散"在它的输出里和"正常"长得一样。bridge 这里把它显式化：
     #   * matches_topic：每帧匹配上的面观测点数（std_msgs/UInt32）。掉到几十以下 = 几何退化
     #     （正对单面墙/空旷），平移方向开始不可观；
-    #   * max_frame_jump_*：同一代内单帧跳变超阈值就打 ERROR（20 Hz 下 1.0 m/帧 = 20 m/s，
-    #     0.5 rad/帧 = 10 rad/s，都远高于本车物理极限，撞到就是发散）；
+    #   * max_frame_jump_*：同一代内单帧跳变超阈值就打 ERROR。标称 20 Hz 下
+    #     1.0 m/帧 = 20 m/s，0.5 rad/帧 = 10 rad/s。仿真偶尔有空点云，按实际有效帧间隔
+    #     放宽阈值，最多放宽到两个标称周期。
     #   * reject_implausible_jump：默认 False（只报不拦）。打开后超阈值的帧会被丢弃，
     #     姿态"卡住"而不是"飞走" —— 更安全但会掩盖真实问题，只在演示/比赛保命时打开。
     matches_topic: "zlio_bridge/matches"
     min_matches_warn: 30
     max_frame_jump_pos: 1.0
     max_frame_jump_yaw: 0.5
+    frame_jump_reference_period: 0.05
     reject_implausible_jump: False
     # 事件流（diagnostic_msgs/DiagnosticArray）：把 few_matches / update_rejected /
     # frame_jump / epoch / drop 的**确切时刻**发出来，示波工具画成竖线。

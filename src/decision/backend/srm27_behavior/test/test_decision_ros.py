@@ -21,7 +21,7 @@ from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalRespons
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
-from rcl_interfaces.srv import SetParametersAtomically
+from rcl_interfaces.srv import SetParameters, SetParametersAtomically
 from ament_index_python.packages import get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
 from action_msgs.srv import CancelGoal
@@ -55,7 +55,7 @@ def wait_for(predicate, message, timeout=7):
 
 
 class Arena:
-    def __init__(self, league, scenario="match", navigation="fake", overrides=None):
+    def __init__(self, league, scenario="match", navigation="fake", overrides=None, delay_first_guard=False):
         self.league = league
         self.out = OUT / f"{league}-{scenario}"
         self.events = []
@@ -75,6 +75,8 @@ class Arena:
         self.accept_delay = 0.
         self.feedback_period = .03
         self.reject_cancel = False
+        self.finish_on_cancel = False
+        self.finishing_goal = None
         self.closing = False
         self.abort = False
         self.succeed = False
@@ -91,6 +93,14 @@ class Arena:
         self.x, self.y, self.frame = -2., 0., "map"
         self.node = rclpy.create_node("decision_arena")
         self.group = ReentrantCallbackGroup()
+        self.guard_requests = 0
+        guard_remap = []
+        if delay_first_guard:
+            self.guard_client = self.node.create_client(
+                SetParameters, "srm_cmd_mux/set_parameters", callback_group=self.group)
+            self.guard_service = self.node.create_service(
+                SetParameters, "test/guard", self.forward_guard, callback_group=self.group)
+            guard_remap = ["-r", "srm_cmd_mux/set_parameters:=test/guard"]
         self.servers = []
         for kind, action, name in ([] if navigation != "fake" else [("point", NavigateToPose, "navigate_to_pose"),
                                    ("route", NavigateThroughPoses, "navigate_through_poses")]):
@@ -98,7 +108,7 @@ class Arena:
                 self.node, action, name,
                 execute_callback=lambda h, k=kind, a=action: self.execute(h, k, a),
                 goal_callback=self.accept_goal,
-                cancel_callback=lambda h: CancelResponse.REJECT if self.reject_cancel else CancelResponse.ACCEPT,
+                cancel_callback=self.cancel,
                 callback_group=self.group))
         self.pubs = {}
         for key, msg, topic in [
@@ -136,7 +146,7 @@ class Arena:
             overrides.setdefault("waypoints_file", Path(__file__).resolve().with_name("ul_waypoints.yaml"))
         self.spawn("server", ["ros2", "run", "srm27_behavior", "srm27_behavior_server", "--ros-args",
                               "--params-file", str(params_dir / "sentry_behavior.yaml"), "-r", "__node:=srm27_behavior_server",
-                              "-p", "use_sim_time:=false", "-p", "status_topic:=test/referee_identity",
+                              *guard_remap, "-p", "use_sim_time:=false", "-p", "status_topic:=test/referee_identity",
                               "-p", "dry_run:=false", "-p", "waypoints_calibrated:=true"] +
                    [part for key, value in overrides.items() for part in ("-p", f"{key}:={value}")])
         self.client = ActionClient(self.node, ExecuteTree, "srm27_behavior")
@@ -150,6 +160,12 @@ class Arena:
         self.logs.append(log)
         self.processes.append(subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                                 start_new_session=True))
+
+    def forward_guard(self, request, _response):
+        self.guard_requests += 1
+        if self.guard_requests == 1:
+            time.sleep(2.5)
+        return self.future(self.guard_client.call_async(request))
 
     def publish_referee(self):
         for key, publisher in self.pubs.items():
@@ -183,6 +199,13 @@ class Arena:
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
+    def cancel(self, handle):
+        if self.finish_on_cancel:
+            self.finish_on_cancel = False
+            self.finishing_goal = bytes(handle.goal_id.uuid)
+            return CancelResponse.REJECT
+        return CancelResponse.REJECT if self.reject_cancel else CancelResponse.ACCEPT
+
     def execute(self, handle, kind, action):
         self.sequence += 1
         seq = self.sequence
@@ -192,6 +215,12 @@ class Arena:
         while rclpy.ok():
             if self.closing:
                 handle.abort()
+                return action.Result()
+            if bytes(handle.goal_id.uuid) == self.finishing_goal:
+                handle.succeed()
+                # Deliver the terminal result after the negative cancel response.
+                time.sleep(0.15)
+                self.events.append({"event": "succeeded", "seq": seq})
                 return action.Result()
             if handle.is_cancel_requested:
                 self.nav_pub.publish(Twist())
@@ -494,6 +523,37 @@ def test_match_lifecycle_and_strategies(arena):
         elif event["seq"] == active:
             active = None
     a.check("cancel_before_send_across_action_types")
+
+
+def test_guard_requires_acknowledgment_and_retries():
+    init_test_ros()
+    arena = None
+    try:
+        arena = Arena("ul", "guard-retry", delay_first_guard=True)
+        arena.game.game_progress = 4
+        wait_for(lambda: arena.guard_requests == 1, "first mux request not observed")
+        assert not arena.accepted()
+        wait_for(lambda: arena.guard_requests >= 2, "decision did not retry mux confirmation", timeout=2.25)
+        arena.goal(4.5, -3.2)
+        assert arena.reports[-1]["guard_ready"]
+    finally:
+        if arena:
+            arena.close()
+        rclpy.shutdown()
+
+
+def test_goal_finishing_during_preemption_allows_next_branch(arena):
+    a = arena
+    a.game.game_progress = 4
+    target = (4.5, -3.2) if a.league == "ul" else (3.5, 0.)
+    a.goal(*target)
+    a.finish_on_cancel = True
+    a.status.current_hp = 100
+    a.goal(0., 0., after=1)
+    finished = next(i for i, e in enumerate(a.events) if e["event"] == "succeeded" and e["seq"] == 1)
+    next_goal = next(i for i, e in enumerate(a.events) if e["event"] == "accepted" and e["seq"] == 2)
+    assert finished < next_goal
+    assert not a.tree.get_result_async().done()
 
 
 def test_navigation_failure_paths(arena):
