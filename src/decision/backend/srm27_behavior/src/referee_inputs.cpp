@@ -215,7 +215,9 @@ void SentryBehaviorServer::initRefereeInputs()
     "global_costmap/costmap", "nav_globalCostmap", costmap_qos);
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node()->get_clock());
-  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  // Use the server's namespace and TF remaps from the start. The implicit
+  // listener node can miss the map frame during the first short sim goal.
+  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node(), true);
   map_pose_timer_ = node()->create_wall_timer(
     std::chrono::milliseconds(100), [this]() {
       if (!tf_buffer_->canTransform(map_frame_, robot_base_frame_, tf2::TimePointZero)) {

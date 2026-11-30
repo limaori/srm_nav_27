@@ -152,6 +152,7 @@
   <xacro:arg name="lidar_roll"        default="-0.523598776"/>
   <xacro:arg name="lidar_pitch"       default="0"/>
   <xacro:arg name="lidar_yaw"         default="1.099557429"/>
+  <xacro:arg name="lidar_scan_offset_z" default="0.0"/>
   <xacro:arg name="lidar_radius"      default="0.014"/>
   <xacro:arg name="lidar_post_length" default="0.0783"/>
   <xacro:arg name="use_yaw"           default="true"/>
@@ -585,4 +586,12 @@
     </collision>
   </link>
 
+  <xacro:if value="${float('$(arg lidar_scan_offset_z)') != 0.0}">
+    <link name="${lidar_link}_scan"/>
+    <joint name="${lidar_link}_to_scan" type="fixed">
+      <parent link="${lidar_link}"/>
+      <child link="${lidar_link}_scan"/>
+      <origin xyz="0 0 $(arg lidar_scan_offset_z)" rpy="0 0 0"/>
+    </joint>
+  </xacro:if>
 </robot>

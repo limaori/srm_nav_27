@@ -421,6 +421,7 @@ def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
         "lidar_roll": repr(float(lidar["rpy"][0])),
         "lidar_pitch": repr(float(lidar["rpy"][1])),
         "lidar_yaw": repr(float(lidar["rpy"][2])),
+        "lidar_scan_offset_z": repr(float(lidar.get("scan_offset_z", 0.03))),
         "lidar_mass": repr(float(lidar["mass"])),
         "lidar_radius": repr(float(visual.get("radius", 0.014))),
         "lidar_post_length": repr(bracket_length),
@@ -685,8 +686,8 @@ def build_sdf(
         <visualize>true</visualize>
       </sensor>
       <sensor name="{lidar['link_name']}_lidar" type="gpu_lidar">
-        <ignition_frame_id>{lidar['link_name']}</ignition_frame_id>
-        <pose>0 0 0.03 0 0 0</pose>
+        <ignition_frame_id>{lidar['link_name']}_scan</ignition_frame_id>
+        <pose>0 0 {float(lidar.get('scan_offset_z', 0.03))!r} 0 0 0</pose>
         <always_on>true</always_on>
         <visualize>true</visualize>
         <update_rate>{lidar['update_rate']!r}</update_rate>
