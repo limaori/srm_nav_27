@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import json
-import math
 from pathlib import Path
 import struct
 
@@ -24,12 +23,15 @@ from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
+from scipy.spatial import ConvexHull
 import yaml
 
 
 DESCRIPTION = Path(__file__).resolve().parents[2] / "src/simulation/srm27_robot_description"
 # STEP +Y points down. The chassis front in this assembly is -Z.
 CAD_TO_ROS = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
+# The STEP tire cylinders have radius 64 mm and axle height 63.655 mm.
+GROUND_SHIFT_M = np.array([0, 0, 0.000345])
 MAX_TRIANGLES = 120_000
 MAX_BYTES = 15_000_000
 DECIMATION_TARGETS = {"chassis": 36_000, "gimbal_yaw": 30_000}
@@ -119,48 +121,30 @@ def placement(location):
     return rotation, np.asarray(trsf.TranslationPart().Coord())
 
 
-def wheel_mesh(tire, hub, location, angle, wheel):
-    rotation, origin = placement(location)
-    axis = CAD_TO_ROS @ rotation[:, 2]
-    target = np.array([math.cos(angle), math.sin(angle), 0])
-    up = np.array([0, 0, 1])
-    source_frame = np.column_stack((axis, np.cross(up, axis), up))
-    # Shift the tire midpoint onto the existing spinning joint, and match its contact radius.
-    tire_local = ((tire - origin) @ CAD_TO_ROS.T) @ source_frame
-    axial_min, axial_max = tire_local[:, :, 0].min(), tire_local[:, :, 0].max()
-    points = ((np.concatenate((tire, hub)) - origin) @ CAD_TO_ROS.T) @ source_frame
-    points[:, :, 0] -= (axial_min + axial_max) / 2
-    points *= [wheel["width"] / (axial_max - axial_min), wheel["radius"] / 64, wheel["radius"] / 64]
-    if axis @ target < 0:
-        target = -target
-    target_frame = np.column_stack((target, np.cross(up, target), up))
-    return points @ target_frame.T
+def in_base_frame(points):
+    return (points @ CAD_TO_ROS.T) / 1000 + GROUND_SHIFT_M
 
 
-def geometry_meshes(parts, specs, geometry, deflection):
+def geometry_meshes(parts, specs, wheel_paths, geometry, deflection):
     tessellated = {path: tessellate(shape, deflection) for path, (shape, _, _) in parts.items()}
     meshes = {}
-    wheel = geometry["wheel"]
-    xy_scale = abs(wheel["positions"]["front_left"][0]) / 0.20775
-    chassis = geometry["chassis"]
-    gimbal_base_z = chassis["center_z"] + chassis["length"] / 2
+    yaw_origin = np.array(geometry["yaw_envelope"]["origin_xyz"])
     sensor_rotation, sensor_origin = placement(parts[specs["lidar"][0]][1])
 
     for name, paths in specs.items():
         points = np.concatenate([tessellated[path] for path in paths])
         if name in ("chassis", "gimbal_yaw"):
-            points = (points @ CAD_TO_ROS.T) * [xy_scale / 1000, xy_scale / 1000, 0.001]
-            # Preserve the CAD deck join while the existing yaw pivot remains in its TF frame.
-            points[:, :, 2] += 0.000345
+            points = in_base_frame(points)
             if name == "gimbal_yaw":
-                points[:, :, 2] -= gimbal_base_z
+                points -= yaw_origin
         else:
-            # The CAD sensor is flat. Express its housing and support in the calibrated sensor frame,
-            # with the aperture below the existing Gazebo ray origin (+30 mm).
+            # The STEP housing uses Z as forward, X as left and Y as up.
             points = ((points - sensor_origin) @ sensor_rotation)[:, :, [2, 0, 1]] / 1000
-            points[:, :, 2] -= 0.010
         meshes[name] = points
-    return meshes, tessellated
+    for name, (tire, hub) in wheel_paths.items():
+        points = in_base_frame(np.concatenate((tessellated[tire], tessellated[hub])))
+        meshes[f"wheel_{name}"] = points - geometry["wheel"]["positions"][name]
+    return meshes
 
 
 def stl_data(name, triangles):
@@ -186,17 +170,31 @@ def stl_data(name, triangles):
     return header.ljust(80, b"\0") + struct.pack("<I", len(records)) + records.tobytes(), triangles
 
 
+def chassis_collision_mesh(triangles, chassis):
+    points = np.unique(triangles[:, :, :2].reshape(-1, 2).round(6), axis=0)
+    perimeter = points[ConvexHull(points).vertices]
+    z = chassis["center_z"] + np.array([-0.5, 0.5]) * chassis["length"]
+    lower, upper = [np.column_stack((perimeter, np.full(len(perimeter), height))) for height in z]
+    facets = []
+    for i in range(1, len(perimeter) - 1):
+        facets.extend((lower[[0, i + 1, i]], upper[[0, i, i + 1]]))
+    for i in range(len(perimeter)):
+        j = (i + 1) % len(perimeter)
+        facets.extend(((lower[i], lower[j], upper[j]), (lower[i], upper[j], upper[i])))
+    return np.asarray(facets)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", type=Path)
-    parser.add_argument("--output", type=Path, default=DESCRIPTION / "meshes/sentry")
+    parser.add_argument("--output", type=Path, default=DESCRIPTION / "meshes/sentry/cos")
     args = parser.parse_args()
     specs = yaml.safe_load(Path(__file__).with_name("sentry_mesh_parts.yaml").read_text())
     wheels = specs.pop("wheels")
     specs = {name: [tuple(path) for path in paths] for name, paths in specs.items()}
-    wheel_paths = {name: [(1, tag, 2, 1, i) for i in (5, 9)] for name, (tag, _) in wheels.items()}
+    wheel_paths = {name: [(1, tag, 2, 1, i) for i in (5, 9)] for name, tag in wheels.items()}
     selections = {path for paths in (*specs.values(), *wheel_paths.values()) for path in paths}
-    geometry = yaml.safe_load((DESCRIPTION / "config/srm27_sentry_geometry.yaml").read_text())
+    geometry = yaml.safe_load((DESCRIPTION / "config/srm27_sentry_cos_geometry.yaml").read_text())
     print(f"Reading {args.step.name} with OpenCASCADE", flush=True)
     document, parts = selected_shapes(args.step, selections)
     for paths in wheel_paths.values():
@@ -204,12 +202,8 @@ def main():
             raise ValueError("wheel occurrence does not contain the expected tire and hub")
 
     deflection = 0.6
-    meshes, tessellated = geometry_meshes(parts, specs, geometry, deflection)
-    for name, (tire, hub) in wheel_paths.items():
-        meshes[f"wheel_{name}"] = wheel_mesh(
-            tessellated[tire], tessellated[hub], parts[tire][1],
-            math.radians(wheels[name][1]), geometry["wheel"],
-        )
+    meshes = geometry_meshes(parts, specs, wheel_paths, geometry, deflection)
+    meshes["chassis_collision"] = chassis_collision_mesh(meshes["chassis"], geometry["chassis"])
     exported = {name: stl_data(name, triangles) for name, triangles in meshes.items()}
     total_triangles = sum(len(triangles) for _, triangles in exported.values())
     total_bytes = sum(len(data) for data, _ in exported.values())
@@ -222,6 +216,7 @@ def main():
             digest.update(block)
     manifest = {
         "source_sha256": digest.hexdigest(), "source_root": "soyo",
+        "length_scale_m_per_step_mm": 0.001, "ground_translation_m": GROUND_SHIFT_M.tolist(),
         "retained_leaf_occurrences": len(parts), "tessellation_deflection_mm": deflection,
         "triangles": total_triangles, "bytes": total_bytes, "meshes": {},
     }
@@ -233,6 +228,7 @@ def main():
             "triangles_before_cleanup": len(meshes[name]),
             "min_xyz_m": triangles.min(axis=(0, 1)).round(6).tolist(),
             "max_xyz_m": triangles.max(axis=(0, 1)).round(6).tolist(),
+            "max_radius_xy_before_cleanup_m": float(np.linalg.norm(meshes[name][:, :, :2], axis=2).max()),
         }
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(f"{len(exported)} meshes, {total_triangles} triangles, {total_bytes} bytes")

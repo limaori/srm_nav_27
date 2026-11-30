@@ -111,6 +111,32 @@ def test_inverted_tree_puts_gimbal_yaw_at_the_root():
             f"反转树里 livox_scan 必须挂在 gimbal_yaw（雷达就在云台上）: {scan}")
 
 
+def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
+    from srm27_robot_description import get_geometry_file, load_geometry
+    from srm27_robot_description.model_builder import build_sdf, build_urdf
+
+    geometry = load_geometry()
+    assert Path(get_geometry_file()).name == "srm27_sentry_cos_geometry.yaml"
+    urdf = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1.0))
+    sdf = ET.fromstring(build_sdf()).find("model")
+    for name, position in geometry["wheel"]["positions"].items():
+        query = f"joint[@name='wheel_{name}_joint']"
+        sdf_pose = sdf.find(f"{query}/pose").text.split()
+        urdf_pose = urdf.find(f"{query}/origin").get("xyz").split()
+        assert list(map(float, sdf_pose[:3])) == list(map(float, urdf_pose)) == position
+    yaw_height = float(sdf.find("joint[@name='gimbal_yaw_joint']/pose").text.split()[2])
+    assert yaw_height == 0.07335
+    assert float(urdf.find("joint[@name='gimbal_yaw_joint']/origin").get("xyz").split()[2]) == -yaw_height
+    sensor = sdf.find("link[@name='front_mid360']/sensor[@type='gpu_lidar']")
+    scan = urdf.find("joint[@name='front_mid360_to_scan']/origin")
+    assert sensor.findtext("ignition_frame_id") == "front_mid360_scan"
+    assert float(sensor.findtext("pose").split()[2]) == float(scan.get("xyz").split()[2]) == 0.03
+    collider = sdf.find("link[@name='gimbal_yaw']/collision")
+    upper_z = yaw_height + float(collider.findtext("pose").split()[2]) + (
+        float(collider.findtext("geometry/box/size").split()[2]) / 2)
+    assert abs(upper_z - geometry["collision"]["overall_height"]) < 1e-6
+
+
 def test_launch_string_flags_are_parsed_as_booleans():
     """launch 传进来的是**字符串**：`"false"` 不能被当成真值（2026-11-09 建图事故）。
 

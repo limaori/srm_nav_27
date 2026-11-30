@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""由 config/srm27_sentry_geometry.yaml 生成 SRM 的 URDF 与 SDF。
+"""由所选几何 YAML 生成 SRM 的 URDF 与 SDF。
 
 设计约定：
 
@@ -22,7 +22,7 @@
   （实车 : 轮子与云台 fixed；仿真 : 轮子 continuous，关节名与 SDF 一致）。
 * SDF 仍由本文件的 ``build_sdf()`` 生成（Gazebo 需要插件、传感器、摩擦等 SDF 专属内容），
   几何数值同样只来自那份 YAML；URDF 与 YAML 的数值一致性由测试强制保证。
-* 底盘、四轮、云台和 MID360 默认使用 CAD 外观，碰撞、质量和惯量仍采用原来的简模。
+* 底盘、四轮、云台和 MID360 默认使用 cos CAD 外观，碰撞体使用配置中的几何包络。
 * ``base_link`` 是与实际底盘刚性固定的根坐标系，随底盘自转，原点在地面；
   导航速度参考系和 ``odom -> base_link`` 都使用它，模型里没有 ``base_footprint``、
   ``gimbal_yaw_fake`` 这些中间坐标系。
@@ -146,8 +146,8 @@ def _sdf_material(color, transparency=None):
     return text + "          </material>"
 
 
-def _cad_visual_sdf(part, color):
-    path = Path(get_share_directory()) / "meshes" / "sentry" / f"{part}.stl"
+def _cad_visual_sdf(part, color, directory):
+    path = Path(get_share_directory()) / "meshes" / directory / f"{part}.stl"
     if not path.is_file():
         raise FileNotFoundError(f"missing Sentry visual mesh: {path}")
     return f"""      <visual name="{part}_cad">
@@ -205,13 +205,14 @@ def _rotation_marks_sdf(prefix, radius, length, base_z, style, color, tick_in, t
       </visual>"""
 
 
-def _lidar_visual_sdf(lidar, cad_visuals):
+def _lidar_visual_sdf(lidar, mesh_directory):
     """SDF 雷达外观。CAD 支架和外壳都使用标定后的雷达局部坐标。"""
     spec = lidar.get("visual") or {}
-    if cad_visuals:
+    if mesh_directory:
         return "\n".join((
-            _cad_visual_sdf("lidar", [0.15, 0.17, 0.20, 1.0]),
-            _cad_visual_sdf("sensor_mount", spec.get("bracket_color", [0.72, 0.70, 0.78, 1.0])),
+            _cad_visual_sdf("lidar", [0.15, 0.17, 0.20, 1.0], mesh_directory),
+            _cad_visual_sdf("sensor_mount", spec.get("bracket_color", [0.72, 0.70, 0.78, 1.0]),
+                            mesh_directory),
         ))
     if spec.get("mode", "sphere") == "mesh":
         return f"""      <visual name="{lidar['link_name']}_mesh">
@@ -258,11 +259,11 @@ def yaw_link_name(config):
     return (config.get("yaw_envelope") or {}).get("link_name", "gimbal_yaw")
 
 
-def yaw_top_z(config, base_link):
-    """云台基座面高度 = 底盘顶面（云台与底盘同轴、端面贴合）。"""
+def yaw_origin(config):
+    """云台 yaw 轴在底盘坐标系的原点。旧模型用简化底盘顶面。"""
     chassis = config["chassis"]
-    del base_link
-    return float(chassis["center_z"]) + float(chassis["length"]) / 2.0
+    return (config.get("yaw_envelope") or {}).get("origin_xyz", [
+        0.0, 0.0, float(chassis["center_z"]) + float(chassis["length"]) / 2.0])
 
 
 def yaw_is_movable(config):
@@ -270,23 +271,23 @@ def yaw_is_movable(config):
     return bool((config.get("yaw_envelope") or {}).get("movable", True))
 
 
-def _yaw_visual_sdf(config, base_link, cad_visuals):
+def _yaw_visual_sdf(config, base_link, mesh_directory):
     """SDF 版云台：joint + link **始终生成**（雷达是它的子节点）。
 
     movable=True 时建成"能一直转"的关节（SDF 侧 revolute + ±DBL_MAX 限位，
     因为 SDFormat 没有 continuous 类型）+ 建惯性，由 gz 的
     JointController 按速度驱动，于是云台与它上面的雷达会真的转（点云跟着转，
     与实车同构）；movable=False 时退回旧行为（fixed 固定件、无惯性）。
-    示意圆柱只在 yaw_envelope.enabled 时画，始终不建 collision。"""
+    collision_box 用于按 CAD 高度核对横梁碰撞。"""
     yaw = config.get("yaw_envelope") or {}
-    top_z = yaw_top_z(config, base_link)
+    origin = format_vector(yaw_origin(config))
     name = yaw_link_name(config)
     joint_name = f"{name}_joint"
     movable = yaw_is_movable(config)
     if not yaw.get("enabled"):
         visual = ""
-    elif cad_visuals:
-        visual = "\n" + _cad_visual_sdf("gimbal_yaw", yaw["color"])
+    elif mesh_directory:
+        visual = "\n" + _cad_visual_sdf("gimbal_yaw", yaw["color"], mesh_directory)
     else:
         length = float(yaw["length"])
         radius = float(yaw["radius"])
@@ -330,7 +331,7 @@ def _yaw_visual_sdf(config, base_link, cad_visuals):
     <joint name="{joint_name}" type="revolute">
       <parent>{base_link}</parent>
       <child>{name}</child>
-      <pose relative_to="{base_link}">0 0 {top_z!r} 0 0 0</pose>
+      <pose relative_to="{base_link}">{origin} 0 0 0</pose>
       <axis>
         <xyz>0 0 1</xyz>
         <limit>
@@ -358,13 +359,21 @@ def _yaw_visual_sdf(config, base_link, cad_visuals):
     <joint name="{joint_name}" type="fixed">
       <parent>{base_link}</parent>
       <child>{name}</child>
-      <pose relative_to="{base_link}">0 0 {top_z!r} 0 0 0</pose>
+      <pose relative_to="{base_link}">{origin} 0 0 0</pose>
     </joint>"""
         inertial_block = ""
 
+    collision = ""
+    if "collision_box" in yaw:
+        box = yaw["collision_box"]
+        collision = f"""
+      <collision name="gimbal_collision">
+        <pose>{format_vector(box['center_xyz'])} 0 0 0</pose>
+        <geometry><box><size>{format_vector(box['size_xyz'])}</size></box></geometry>
+      </collision>"""
     return joint_block + f"""
     <link name="{name}">
-      <pose relative_to="{joint_name}">0 0 0 0 0 0</pose>{inertial_block}{visual}
+      <pose relative_to="{joint_name}">0 0 0 0 0 0</pose>{inertial_block}{visual}{collision}
     </link>"""
 
 
@@ -384,8 +393,9 @@ def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
     lidar = config["lidar"]
     yaw = config.get("yaw_envelope") or {}
     visual = lidar.get("visual") or {}
-    front_left = wheel["positions"]["front_left"]
     bracket_length = float(visual.get("bracket_length", 0.0) or 0.0)
+    wheel_names = ("front_left", "rear_left", "front_right", "rear_right")
+    wheel_axes = wheel.get("axle_yaw", {})
 
     return {
         # 坐标系契约
@@ -407,14 +417,20 @@ def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
         "wheel_mass": repr(float(wheel["mass"])),
         "wheel_effort": repr(float(wheel["joint_effort"])),
         "wheel_velocity": repr(float(wheel["joint_velocity"])),
-        "wheel_x": repr(abs(float(front_left[0]))),
-        "wheel_y": repr(abs(float(front_left[1]))),
-        "wheel_z": repr(float(front_left[2])),
+        "wheel_positions": format_vector([v for name in wheel_names for v in wheel["positions"][name]]),
+        "wheel_axle_yaws": format_vector([wheel_axes[name] for name in wheel_names]) if wheel_axes else "",
+        "chassis_collision_mesh": chassis.get("collision_mesh", ""),
         # 云台示意包络
         "use_yaw": "true" if yaw.get("enabled") else "false",
         "use_cad_visuals": str(config.get("cad_visuals", False)).lower(),
+        "cad_mesh_directory": config.get("cad_mesh_directory", "sentry/cos"),
+        "yaw_origin_xyz": format_vector(yaw_origin(config)),
         "yaw_radius": repr(float(yaw.get("radius", 0.150))),
         "yaw_length": repr(float(yaw.get("length", 0.110))),
+        **({"yaw_mass": repr(float(yaw["mass"])),
+            "yaw_box_size": format_vector(yaw["collision_box"]["size_xyz"]),
+            "yaw_box_center": format_vector(yaw["collision_box"]["center_xyz"])}
+           if "collision_box" in yaw else {}),
         # 雷达（简模下的 visual.mode: mesh 仅影响 SDF）
         "lidar_link_name": lidar["link_name"],
         "lidar_xyz": format_vector(lidar["xyz"]),
@@ -489,6 +505,7 @@ def build_sdf(
     lidar = config["lidar"]
     imu = config["imu"]
     cad_visuals = config.get("cad_visuals", False)
+    mesh_directory = config.get("cad_mesh_directory", "sentry/cos") if cad_visuals else None
 
     chassis_inertia = _cylinder_inertia(chassis["mass"], chassis["radius"], chassis["length"], "z")
     wheel_inertia = _cylinder_inertia(wheel["mass"], wheel["radius"], wheel["width"], "y")
@@ -496,8 +513,8 @@ def build_sdf(
     # 外观与实车链路 xacro 对齐（见几何 YAML 的 color / visual / yaw_envelope）。
     chassis_color = chassis.get("color", [0.75, 0.77, 0.80, 1.0])
     wheel_color = wheel.get("color", [0.05, 0.05, 0.05, 1.0])
-    lidar_visual = _lidar_visual_sdf(lidar, cad_visuals)
-    yaw_visual = _yaw_visual_sdf(config, base_link, cad_visuals)
+    lidar_visual = _lidar_visual_sdf(lidar, mesh_directory)
+    yaw_visual = _yaw_visual_sdf(config, base_link, mesh_directory)
     sdf_version = "1.9" if cad_visuals else "1.7"
     lidar_visibility = (
         f"<visibility_mask>{LIDAR_VISIBILITY_MASK}</visibility_mask>" if cad_visuals else ""
@@ -557,13 +574,11 @@ def build_sdf(
     # 零位下与"相对 base_link"完全等价，云台一转传感器就跟着转。
     yaw_link = yaw_link_name(config)
     lidar_pose_rel_yaw = "{xyz} {rpy}".format(
-        xyz=format_vector(
-            [lidar["xyz"][0], lidar["xyz"][1], float(lidar["xyz"][2]) - yaw_top_z(config, base_link)]
-        ),
+        xyz=format_vector([value - pivot for value, pivot in zip(lidar["xyz"], yaw_origin(config))]),
         rpy=format_vector(lidar["rpy"]),
     )
 
-    chassis_visual = _cad_visual_sdf("chassis", chassis_color) if cad_visuals else f"""      <visual name="chassis_visual">
+    chassis_visual = _cad_visual_sdf("chassis", chassis_color, mesh_directory) if cad_visuals else f"""      <visual name="chassis_visual">
         <pose>0 0 {chassis['center_z']!r} 0 0 0</pose>
         <geometry>
           <cylinder>
@@ -573,6 +588,13 @@ def build_sdf(
         </geometry>
 {_sdf_material(chassis_color)}
       </visual>"""
+    if "collision_mesh" in chassis:
+        uri = Path(get_share_directory()) / "meshes" / chassis["collision_mesh"]
+        chassis_collision = f"<mesh><uri>{escape(str(uri))}</uri></mesh>"
+        chassis_collision_z = 0.0
+    else:
+        chassis_collision = f"<cylinder><radius>{chassis['radius']!r}</radius><length>{chassis['length']!r}</length></cylinder>"
+        chassis_collision_z = chassis["center_z"]
 
     wheel_blocks = []
     for name, position in wheel["positions"].items():
@@ -581,9 +603,12 @@ def build_sdf(
         # 那几个 link 就永远没有 TF。
         # 轴向也按 CAD 的对角布局摆放（X 型全向轮），与 URDF 一致。
         axis_yaw, rpy_yaw = WHEEL_MOUNTING[name]
+        if name in wheel.get("axle_yaw", {}):
+            axis_yaw = float(wheel["axle_yaw"][name])
+            rpy_yaw = axis_yaw - math.pi / 2.0
         joint_name = f"wheel_{name}_joint"
         link_name = f"wheel_{name}"
-        wheel_visual = _cad_visual_sdf(link_name, wheel_color) if cad_visuals else f"""        <visual name="{link_name}_visual">
+        wheel_visual = _cad_visual_sdf(link_name, wheel_color, mesh_directory) if cad_visuals else f"""        <visual name="{link_name}_visual">
           <pose>0 0 0 -1.5707963267948966 0 {rpy_yaw!r}</pose>
           <geometry>
             <cylinder>
@@ -649,13 +674,8 @@ def build_sdf(
       </inertial>
 {chassis_visual}
       <collision name="chassis_collision">
-        <pose>0 0 {chassis['center_z']!r} 0 0 0</pose>
-        <geometry>
-          <cylinder>
-            <radius>{chassis['radius']!r}</radius>
-            <length>{chassis['length']!r}</length>
-          </cylinder>
-        </geometry>
+        <pose>0 0 {chassis_collision_z!r} 0 0 0</pose>
+        <geometry>{chassis_collision}</geometry>
       </collision>
 {chassis_marks}
       <sensor name="{imu['sensor_name']}" type="imu">

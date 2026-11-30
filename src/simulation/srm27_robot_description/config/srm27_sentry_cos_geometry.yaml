@@ -1,0 +1,111 @@
+# cos 哨兵的仿真几何与理论安装外参，单位 m、rad、kg。
+# base_link 使用 x 前、y 左、z 上；轮底为 z=0。STEP 的 (-Z, X, -Y) 转成米，
+# 再沿 z 加 0.000345 m 使 CAD 轮底落地。四轮轴角对应 STEP 装配零位。
+robot:
+  name: srm_sentry
+  base_link: base_link
+
+cad_visuals: true
+cad_mesh_directory: sentry/cos
+
+chassis:
+  # 【来源：cos哨.STEP 1:1 实测】含固定护板与导轮的底盘外廓、离地中心和外接半径。
+  size_xy: [0.595477591, 0.595477591]
+  length: 0.220591862
+  center_z: 0.134645931
+  radius: 0.386754
+  collision_mesh: sentry/cos/chassis_collision.stl
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】底盘质量；惯量按新尺寸与此质量近似。
+  mass: 8.7
+  color: [0.75, 0.77, 0.80, 1.0]
+
+wheel:
+  # 【来源：cos哨.STEP 1:1 实测】胎面圆柱半径、轴向全宽、四个胎面中点与轴向。
+  radius: 0.064
+  width: 0.036
+  positions:
+    front_left: [0.207952098, 0.207713559, 0.064]
+    front_right: [0.207713559, -0.207952098, 0.064]
+    rear_left: [-0.207713559, 0.207952098, 0.064]
+    rear_right: [-0.207952098, -0.207713559, 0.064]
+  axle_yaw:
+    front_left: 0.441303814
+    front_right: -1.129492513
+    rear_left: 2.012100141
+    rear_right: -2.700288839
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】单轮质量、地面摩擦、关节限幅。
+  # SDF 车轮沿用关节默认阻尼与摩擦 0；URDF 显示关节沿用 0.1 / 0.05。
+  mass: 0.26
+  mu: 0.2
+  joint_effort: 1.0e+10
+  joint_velocity: 1.0e+10
+  color: [0.08, 0.08, 0.10, 1.0]
+
+lidar:
+  link_name: front_mid360
+  # 【来源：cos哨.STEP 1:1 实测】MID-360 装配原点、理论朝向和支架有效落差。
+  # 外壳上轴在 CAD 中垂直于地面；yaw 按 STEP 外壳前向标记取约 +79.23°。
+  xyz: [0.124085485, 0.106882179, 0.208768]
+  rpy: [0.0, 0.0, 1.382876654]
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】STEP 无光学中心或 IMU 基准点，
+  # 仿真扫描原点仍沿外壳局部 +Z 30 mm。装机后采静止 IMU 反推 roll/pitch 安装误差。
+  scan_offset_z: 0.03
+  visual:
+    mode: sphere
+    radius: 0.014
+    color: [0.0, 0.0, 0.0, 1.0]
+    bracket_radius: 0.018
+    bracket_length: 0.084418
+    bracket_color: [0.72, 0.70, 0.78, 1.0]
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】雷达质量、扫频、扫描角与线数、量程和噪声。
+  mass: 0.25
+  update_rate: 20
+  samples: 600
+  horizontal_min_angle: 0.0
+  horizontal_max_angle: 6.2831852
+  vertical_samples: 32
+  vertical_min_angle: -0.12217304764
+  vertical_max_angle: 0.90757121104
+  range_min: 0.1
+  range_max: 40.0
+  noise_stddev: 0.01
+
+imu:
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】底盘 IMU 帧名与采样率。
+  sensor_name: chassis_imu
+  update_rate: 200
+
+yaw_envelope:
+  enabled: true
+  link_name: gimbal_yaw
+  # 【来源：cos哨.STEP 1:1 实测】大 yaw 轴承中面与装配包络，碰撞盒中心相对 yaw 轴。
+  origin_xyz: [0.0, 0.0, 0.07335]
+  radius: 0.312
+  length: 0.230066566
+  collision_box:
+    center_xyz: [0.007863295, -0.000002148, 0.116118589]
+    size_xyz: [0.437912568, 0.426132438, 0.227895954]
+  movable: true
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】云台质量、关节阻尼、静摩擦与限速。
+  mass: 0.30
+  damping: 0.05
+  friction: 0.02
+  max_velocity: 8.0
+  color: [0.95, 0.80, 0.25, 1.0]
+  transparency: 0.55
+
+collision:
+  # 【来源：cos哨.STEP 1:1 实测】整车最高点及放圆至毫米后的绕转包络，含网格近似余量。
+  overall_height: 0.303416566
+  envelope_radius: 0.388
+  # 现有双图投影按 0.390 m 验证，保留该高度带用于坡面、横梁与老配置回退。
+  terrain_vehicle_height: 0.390
+
+control:
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】仿真和当前实车指令执行延迟（秒）。
+  sim_actuation_delay: 0.05
+  real_actuation_delay: 0.05
+  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】仿真反应窗口与制动减速度。
+  # 实车参数按现有入口沿用，装机后必须重测制动减速度才能替换仿真或实车整定值。
+  sim_reaction_latency: 0.15
+  sim_braking_deceleration: 4.949

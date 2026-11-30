@@ -69,37 +69,15 @@ def load_lidar_extrinsic():
     """从 srm27_robot_description 的几何 YAML 读取 base_link -> 雷达外参。
 
     外参只在几何 YAML 里定义一次，避免这里再写一份硬编码数值与模型漂移。
-    读取失败时回退到 SRM 的当前安装值，并打印告警。
-
-    同时返回云台基座面相对地面的高度（``chassis_top``）：云台系导航时
+    同时返回云台 yaw 轴相对地面的高度：云台系导航时
     ``base_frame`` 是 ``gimbal_yaw``，odom 原点要落在地面而不是云台平面，
     这个高度就是补偿量。
     """
-    fallback = {
-        "link_name": "front_mid360",
-        "xyz": [0.12081, -0.056721, 0.346388],
-        "rpy": [0.523598776, 0.0, 1.099557429],
-        "chassis_top": 0.26805,
-    }
-    try:
-        from srm27_robot_description import load_geometry
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.model_builder import yaw_origin
 
-        geometry = load_geometry()
-        lidar = geometry["lidar"]
-        chassis = geometry["chassis"]
-        return {
-            "link_name": lidar["link_name"],
-            "xyz": [float(value) for value in lidar["xyz"]],
-            "rpy": [float(value) for value in lidar["rpy"]],
-            "chassis_top": float(chassis["center_z"]) + float(chassis["length"]) / 2.0,
-        }
-    except Exception as error:  # noqa: BLE001 - 回退必须给出可见原因
-        print(
-            "[warning] 无法从 srm27_robot_description 读取雷达外参"
-            f"（{error}），使用内置 SRM 默认值。",
-            flush=True,
-        )
-        return fallback
+    geometry = load_geometry()
+    return {**geometry["lidar"], "yaw_origin": yaw_origin(geometry)}
 
 
 class SimulationGroundTruthOdometry(Node):
@@ -114,12 +92,12 @@ class SimulationGroundTruthOdometry(Node):
         ).value
         # 云台相对地面（云台基座面）的高度。云台系导航时 odom 原点必须仍在地面：
         # 真值里程计给的是云台位姿，直接用会把 odom 的 z=0 抬到云台平面，地面变成
-        # z=-0.268，代价地图的绝对 z 阈值随之整体偏移（实车链用 ground_frame 解决）。
-        # -1 = 自动：base_frame 是云台时取几何 YAML 的 chassis_top，否则 0。
+        # z=-base_height，代价地图的绝对 z 阈值随之整体偏移（实车链用 ground_frame 解决）。
+        # -1 = 自动：base_frame 是云台时取几何 YAML 的 yaw 轴高度，否则 0。
         self.base_height = float(self.declare_parameter("base_height", -1.0).value)
         if self.base_height < 0.0:
             self.base_height = (
-                float(lidar_extrinsic["chassis_top"])
+                float(lidar_extrinsic["yaw_origin"][2])
                 if self.base_frame != "base_link"
                 else 0.0
             )
@@ -130,11 +108,8 @@ class SimulationGroundTruthOdometry(Node):
         # 底盘顶面以上的那段高度扣掉（激光装在云台上，gimbal_yaw -> 雷达 不含它）。
         fallback_xyz = tuple(lidar_extrinsic["xyz"])
         if self.base_frame != "base_link":
-            fallback_xyz = (
-                fallback_xyz[0],
-                fallback_xyz[1],
-                fallback_xyz[2] - float(lidar_extrinsic["chassis_top"]),
-            )
+            fallback_xyz = tuple(value - pivot for value, pivot in
+                                 zip(fallback_xyz, lidar_extrinsic["yaw_origin"]))
         self.fallback_base_to_lidar = (
             fallback_xyz,
             rpy_to_quaternion(*lidar_extrinsic["rpy"]),
@@ -226,7 +201,7 @@ class SimulationGroundTruthOdometry(Node):
             # 里程计原点 = 出生位置 + 出生航向；roll/pitch 不进入原点定义，因此 odom 系
             # 始终重力对齐（z 轴竖直）。
             # 云台系（base_frame=gimbal_yaw）时，消息里的位姿是云台，原点仍要落在地面：
-            # 把云台高度 base_height 从 z 里扣掉，否则地面会变成 z=-0.268，代价地图的
+            # 把云台高度 base_height 从 z 里扣掉，否则地面会变成 z=-base_height，代价地图的
             # 绝对 z 阈值整体偏移（实车链用 loam_interface 的 ground_frame 做同一件事）。
             origin_position = (
                 world_position[0],

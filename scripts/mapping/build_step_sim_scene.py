@@ -46,8 +46,8 @@ SCENES = {
 # UC definitions with high-detail imported fixtures. Ramps, floor, arch
 # openings and plain wall definitions retain their explicit triangulation.
 UC_DETAIL = {7, 8, 9, 16, 17, 27, 31, 32, 55, 56, 64, 65}
-# The installed CAD lidar reaches 0.3723 m at +30° roll. Reserve ~18 mm
-# for pitch and tessellation when the robot drives on the UC grade.
+# Allow both cos (0.3034 m) and the legacy model (0.3723 m), with margin
+# for pitch on the UC grade. Horizontal robot width is applied by Nav2.
 STANDING_HEIGHT = 0.39
 MAX_SLOPE = 22.0
 MAX_CELL_RISE = 0.033

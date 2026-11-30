@@ -1,0 +1,160 @@
+{
+  "bytes": 4641456,
+  "ground_translation_m": [
+    0.0,
+    0.0,
+    0.000345
+  ],
+  "length_scale_m_per_step_mm": 0.001,
+  "meshes": {
+    "chassis.stl": {
+      "bytes": 1837884,
+      "max_radius_xy_before_cleanup_m": 0.38675369284984873,
+      "max_xyz_m": [
+        0.295,
+        0.295,
+        0.245345
+      ],
+      "min_xyz_m": [
+        -0.300112,
+        -0.300112,
+        0.028518
+      ],
+      "triangles": 36756,
+      "triangles_before_cleanup": 297663
+    },
+    "chassis_collision.stl": {
+      "bytes": 7884,
+      "max_radius_xy_before_cleanup_m": 0.38675342449291905,
+      "max_xyz_m": [
+        0.297739,
+        0.297739,
+        0.244942
+      ],
+      "min_xyz_m": [
+        -0.297739,
+        -0.297739,
+        0.02435
+      ],
+      "triangles": 156,
+      "triangles_before_cleanup": 156
+    },
+    "gimbal_yaw.stl": {
+      "bytes": 1500084,
+      "max_radius_xy_before_cleanup_m": 0.21412062002753723,
+      "max_xyz_m": [
+        0.173995,
+        0.213064,
+        0.214183
+      ],
+      "min_xyz_m": [
+        -0.211093,
+        -0.213068,
+        0.01
+      ],
+      "triangles": 30000,
+      "triangles_before_cleanup": 34150
+    },
+    "lidar.stl": {
+      "bytes": 399884,
+      "max_radius_xy_before_cleanup_m": 0.04400959692682179,
+      "max_xyz_m": [
+        0.032527,
+        0.035378,
+        0.034246
+      ],
+      "min_xyz_m": [
+        -0.032437,
+        -0.032482,
+        -0.025917
+      ],
+      "triangles": 7996,
+      "triangles_before_cleanup": 57415
+    },
+    "sensor_mount.stl": {
+      "bytes": 330584,
+      "max_radius_xy_before_cleanup_m": 0.09249965221964328,
+      "max_xyz_m": [
+        0.032393,
+        0.090442,
+        -0.017817
+      ],
+      "min_xyz_m": [
+        -0.032393,
+        -0.032393,
+        -0.084418
+      ],
+      "triangles": 6610,
+      "triangles_before_cleanup": 6618
+    },
+    "wheel_front_left.stl": {
+      "bytes": 141284,
+      "max_radius_xy_before_cleanup_m": 0.06648286036517925,
+      "max_xyz_m": [
+        0.043611,
+        0.065556,
+        0.063743
+      ],
+      "min_xyz_m": [
+        -0.043611,
+        -0.065556,
+        -0.063743
+      ],
+      "triangles": 2824,
+      "triangles_before_cleanup": 2824
+    },
+    "wheel_front_right.stl": {
+      "bytes": 141284,
+      "max_radius_xy_before_cleanup_m": 0.06648286036517327,
+      "max_xyz_m": [
+        0.065556,
+        0.043611,
+        0.063743
+      ],
+      "min_xyz_m": [
+        -0.065556,
+        -0.043611,
+        -0.063743
+      ],
+      "triangles": 2824,
+      "triangles_before_cleanup": 2824
+    },
+    "wheel_rear_left.stl": {
+      "bytes": 141284,
+      "max_radius_xy_before_cleanup_m": 0.06648286036517165,
+      "max_xyz_m": [
+        0.065556,
+        0.043611,
+        0.063743
+      ],
+      "min_xyz_m": [
+        -0.065556,
+        -0.043611,
+        -0.063743
+      ],
+      "triangles": 2824,
+      "triangles_before_cleanup": 2824
+    },
+    "wheel_rear_right.stl": {
+      "bytes": 141284,
+      "max_radius_xy_before_cleanup_m": 0.0664828603651725,
+      "max_xyz_m": [
+        0.043611,
+        0.065556,
+        0.063743
+      ],
+      "min_xyz_m": [
+        -0.043611,
+        -0.065556,
+        -0.063743
+      ],
+      "triangles": 2824,
+      "triangles_before_cleanup": 2824
+    }
+  },
+  "retained_leaf_occurrences": 83,
+  "source_root": "soyo",
+  "source_sha256": "ae26061b3e34089115ae8796f8c5bf35f3a4d39d4901bf4c5d066ea620d29755",
+  "tessellation_deflection_mm": 0.6,
+  "triangles": 92814
+}

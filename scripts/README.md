@@ -53,8 +53,9 @@ CAD 导出需要 Python 3.12、`cadquery-ocp-novtk==7.9.3.1.1`、
 python scripts/modeling/export_sentry_meshes.py '/path/to/完整版v1（cos哨.STEP'
 ```
 
-`scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件，
-`meshes/sentry/manifest.json` 记录 STEP 哈希、网格面数、字节数与包围盒。
+`scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件。
+默认导出到机器人描述包的 `meshes/sentry/cos/`，其中的 `manifest.json` 记录
+STEP 哈希、网格面数、字节数与包围盒。
 网格单位为米，直接使用对应的 link 局部坐标。需要看简模时，实车 Xacro 可传
 `use_cad_visuals:=false`，仿真几何 YAML 可设 `cad_visuals: false`。
 

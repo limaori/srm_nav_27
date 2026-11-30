@@ -141,6 +141,12 @@
   <xacro:arg name="wheel_x"           default="0.166688"/>  <!-- 轮心 |x| -->
   <xacro:arg name="wheel_y"           default="0.166553"/>  <!-- 轮心 |y| -->
   <xacro:arg name="wheel_z"           default="0.076936"/>  <!-- 轮心离地高 -->
+  <xacro:arg name="wheel_positions"   default=""/>
+  <xacro:arg name="wheel_axle_yaws"   default=""/>
+  <xacro:arg name="chassis_collision_mesh" default=""/>
+  <xacro:arg name="yaw_origin_xyz"    default=""/>
+  <xacro:arg name="yaw_box_size"      default=""/>
+  <xacro:arg name="yaw_box_center"    default="0 0 0"/>
   <xacro:arg name="yaw_radius"        default="0.150"/>
   <xacro:arg name="yaw_length"        default="0.110"/>
   <xacro:arg name="yaw_mass"          default="2.0"/>
@@ -157,6 +163,7 @@
   <xacro:arg name="lidar_post_length" default="0.0783"/>
   <xacro:arg name="use_yaw"           default="true"/>
   <xacro:arg name="use_cad_visuals"   default="false"/>
+  <xacro:arg name="cad_mesh_directory" default="sentry/cos"/>
   <!-- 底盘/云台圆柱上的不对称旋转标记（侧壁竖条 + 顶面刻线 + 顶面小球）。
        两个圆柱都是旋转体，没有标记就看不出转没转，见文件头的说明。 -->
   <xacro:arg name="show_rotation_marks" default="true"/>
@@ -181,6 +188,10 @@
   <xacro:property name="yaw_radius"       value="${float('$(arg yaw_radius)')}"/>
   <xacro:property name="yaw_length"       value="${float('$(arg yaw_length)')}"/>
   <xacro:property name="chassis_top"      value="${chassis_centre_z + chassis_length/2}"/> <!-- 0.26805 -->
+  <!-- 直接实车入口保留原外参，仿真由所选几何 YAML 显式传入。 -->
+  <xacro:property name="yaw_origin" value="${[float(v) for v in '$(arg yaw_origin_xyz)'.split()] or [0, 0, chassis_top]}"/>
+  <xacro:property name="wheel_positions" value="${[float(v) for v in '$(arg wheel_positions)'.split()] or [wx,wy,wz,-wx,wy,wz,wx,-wy,wz,-wx,-wy,wz]}"/>
+  <xacro:property name="wheel_axle_yaws" value="${[float(v) for v in '$(arg wheel_axle_yaws)'.split()]}"/>
 
   <xacro:property name="chassis_mass" value="${float('$(arg chassis_mass)')}"/>
   <xacro:property name="wheel_mass"   value="${float('$(arg wheel_mass)')}"/>
@@ -215,12 +226,12 @@
   <!-- 雷达安装位姿：xyz 按"地面=0"传入，再折算到当前根坐标系 -->
   <xacro:property name="lidar_xyz_parts"
                   value="${[float(value) for value in '$(arg lidar_xyz)'.split()]}"/>
-  <xacro:property name="lidar_x" value="${lidar_xyz_parts[0]}"/>
-  <xacro:property name="lidar_y" value="${lidar_xyz_parts[1]}"/>
+  <xacro:property name="lidar_x" value="${lidar_xyz_parts[0] - yaw_origin[0]}"/>
+  <xacro:property name="lidar_y" value="${lidar_xyz_parts[1] - yaw_origin[1]}"/>
   <xacro:property name="lidar_z" value="${lidar_xyz_parts[2] + z_shift}"/>
   <!-- 雷达相对云台基座面的高度（= 底盘顶面到雷达中心）。z_shift 在两边同时出现，
        相减自动抵消，所以 root_frame=base_footprint 时也成立。 -->
-  <xacro:property name="lidar_z_rel" value="${lidar_xyz_parts[2] - chassis_top}"/>
+  <xacro:property name="lidar_z_rel" value="${lidar_xyz_parts[2] - yaw_origin[2]}"/>
   <xacro:property name="lidar_link" value="$(arg lidar_link_name)"/>
   <xacro:property name="lidar_post_len" value="${float('$(arg lidar_post_length)')}"/>
   <xacro:property name="lidar_post_radius" value="0.018"/>
@@ -241,7 +252,7 @@
     <visual name="${part}_cad">
       <origin xyz="0 0 ${z}" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="package://srm27_robot_description/meshes/sentry/${part}.stl"/>
+        <mesh filename="package://srm27_robot_description/meshes/$(arg cad_mesh_directory)/${part}.stl"/>
       </geometry>
       <material name="${part}_cad_material"><color rgba="${color}"/></material>
     </visual>
@@ -347,9 +358,15 @@
       </visual>
     </xacro:unless>
     <collision>
-      <origin xyz="0 0 ${chassis_centre_z + z_shift}" rpy="0 0 0"/>
+      <xacro:property name="use_chassis_collision_mesh" value="${bool('$(arg chassis_collision_mesh)')}"/>
+      <origin xyz="0 0 ${z_shift if use_chassis_collision_mesh else chassis_centre_z + z_shift}" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="${chassis_radius}" length="${chassis_length}"/>
+        <xacro:if value="${use_chassis_collision_mesh}">
+          <mesh filename="package://srm27_robot_description/meshes/$(arg chassis_collision_mesh)"/>
+        </xacro:if>
+        <xacro:unless value="${use_chassis_collision_mesh}">
+          <cylinder radius="${chassis_radius}" length="${chassis_length}"/>
+        </xacro:unless>
       </geometry>
     </collision>
     <!-- 旋转标记不在这里，见下面单独的 chassis_mark link（RViz 的一条 link 只认一种材质） -->
@@ -390,7 +407,12 @@
     rpy_yaw 只影响**外观**；关节轴由 axis_yaw 算出的 (cos, sin, 0) 给出，与 SDF 里
     同名关节的轴向完全一致（仿真按 SDF 的关节名发 /joint_states）。
   -->
-  <xacro:macro name="omni_wheel" params="name x y axis_yaw rpy_yaw">
+  <xacro:macro name="omni_wheel" params="name index legacy_axis_yaw legacy_rpy_yaw">
+    <xacro:property name="axis_yaw" value="${wheel_axle_yaws[index] if wheel_axle_yaws else legacy_axis_yaw}"/>
+    <xacro:property name="rpy_yaw" value="${axis_yaw - PI/2 if wheel_axle_yaws else legacy_rpy_yaw}"/>
+    <xacro:property name="x" value="${wheel_positions[3*index]}"/>
+    <xacro:property name="y" value="${wheel_positions[3*index+1]}"/>
+    <xacro:property name="z" value="${wheel_positions[3*index+2] + z_shift}"/>
     <link name="${name}">
       <inertial>
         <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -422,7 +444,7 @@
       <joint name="${name}_joint" type="continuous">
         <parent link="base_link"/>
         <child link="${name}"/>
-        <origin xyz="${x} ${y} ${wz + z_shift}" rpy="0 0 0"/>
+        <origin xyz="${x} ${y} ${z}" rpy="0 0 0"/>
         <axis xyz="${cos(axis_yaw)} ${sin(axis_yaw)} 0"/>
         <limit lower="-1.7976931348623157e+308" upper="1.7976931348623157e+308"
                effort="${wheel_joint_effort}" velocity="${wheel_joint_velocity}"/>
@@ -433,7 +455,7 @@
       <joint name="${name}_joint" type="fixed">
         <parent link="base_link"/>
         <child link="${name}"/>
-        <origin xyz="${x} ${y} ${wz + z_shift}" rpy="0 0 0"/>
+        <origin xyz="${x} ${y} ${z}" rpy="0 0 0"/>
       </joint>
     </xacro:unless>
 
@@ -445,14 +467,10 @@
     </gazebo>
   </xacro:macro>
 
-  <xacro:omni_wheel name="wheel_front_left"  x="${ wx}" y="${ wy}"
-                    axis_yaw="${ PI/4}" rpy_yaw="${-PI/4}"/>
-  <xacro:omni_wheel name="wheel_rear_left"   x="${-wx}" y="${ wy}"
-                    axis_yaw="${3*PI/4}" rpy_yaw="${ PI/4}"/>
-  <xacro:omni_wheel name="wheel_front_right" x="${ wx}" y="${-wy}"
-                    axis_yaw="${-PI/4}" rpy_yaw="${-3*PI/4}"/>
-  <xacro:omni_wheel name="wheel_rear_right"  x="${-wx}" y="${-wy}"
-                    axis_yaw="${ PI/4}" rpy_yaw="${3*PI/4}"/>
+  <xacro:omni_wheel name="wheel_front_left"  index="0" legacy_axis_yaw="${ PI/4}" legacy_rpy_yaw="${-PI/4}"/>
+  <xacro:omni_wheel name="wheel_rear_left"   index="1" legacy_axis_yaw="${3*PI/4}" legacy_rpy_yaw="${ PI/4}"/>
+  <xacro:omni_wheel name="wheel_front_right" index="2" legacy_axis_yaw="${-PI/4}" legacy_rpy_yaw="${-3*PI/4}"/>
+  <xacro:omni_wheel name="wheel_rear_right"  index="3" legacy_axis_yaw="${ PI/4}" legacy_rpy_yaw="${3*PI/4}"/>
 
   <!-- ============================ 云台示意包络 ============================ -->
   <!-- link 始终存在（保证 TF 稳定、名字可被引用），use_yaw=false 时只是不画。
@@ -463,14 +481,13 @@
                   value="${'gimbal_yaw' if gimbal_root else 'base_link'}"/>
   <xacro:property name="gimbal_joint_child"
                   value="${'base_link' if gimbal_root else 'gimbal_yaw'}"/>
-  <!-- 根反过来时 base_link 在云台基座面下方 `chassis_top + z_shift` 处（原点仍在地面）。 -->
-  <xacro:property name="gimbal_joint_z"
-                  value="${-(chassis_top + z_shift) if gimbal_root else (chassis_top + z_shift)}"/>
+  <xacro:property name="gimbal_sign" value="${-1 if gimbal_root else 1}"/>
+  <xacro:property name="gimbal_joint_xyz" value="${[gimbal_sign*yaw_origin[0], gimbal_sign*yaw_origin[1], gimbal_sign*(yaw_origin[2]+z_shift)]}"/>
   <xacro:if value="${gimbal_moves}">
     <joint name="gimbal_yaw_joint" type="revolute">
       <parent link="${gimbal_joint_parent}"/>
       <child link="${gimbal_joint_child}"/>
-      <origin xyz="0 0 ${gimbal_joint_z}" rpy="0 0 0"/>
+      <origin xyz="${gimbal_joint_xyz[0]} ${gimbal_joint_xyz[1]} ${gimbal_joint_xyz[2]}" rpy="0 0 0"/>
       <axis xyz="0 0 $(arg gimbal_axis_sign)"/>
       <limit lower="${-PI}" upper="${PI}" effort="30" velocity="10"/>
       <dynamics damping="0.2" friction="0.1"/>
@@ -481,7 +498,7 @@
       <parent link="${gimbal_joint_parent}"/>
       <child link="${gimbal_joint_child}"/>
       <!-- rpy 只为调试：把云台摆到 gimbal_fixed_yaw（正式运行时保持 0） -->
-      <origin xyz="0 0 ${gimbal_joint_z}" rpy="0 0 ${float('$(arg gimbal_fixed_yaw)')}"/>
+      <origin xyz="${gimbal_joint_xyz[0]} ${gimbal_joint_xyz[1]} ${gimbal_joint_xyz[2]}" rpy="0 0 ${float('$(arg gimbal_fixed_yaw)')}"/>
     </joint>
   </xacro:unless>
 
@@ -504,12 +521,18 @@
           <material name="yaw_yellow"><color rgba="0.95 0.80 0.25 0.45"/></material>
         </visual>
       </xacro:unless>
-      <collision>
-        <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
-        <geometry>
-          <cylinder radius="${yaw_radius}" length="${yaw_length}"/>
-        </geometry>
-      </collision>
+      <xacro:if value="${bool('$(arg yaw_box_size)')}">
+        <collision>
+          <origin xyz="$(arg yaw_box_center)" rpy="0 0 0"/>
+          <geometry><box size="$(arg yaw_box_size)"/></geometry>
+        </collision>
+      </xacro:if>
+      <xacro:unless value="${bool('$(arg yaw_box_size)')}">
+        <collision>
+          <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
+          <geometry><cylinder radius="${yaw_radius}" length="${yaw_length}"/></geometry>
+        </collision>
+      </xacro:unless>
       <!-- 旋转标记不在这里，见下面单独的 gimbal_mark link（同 chassis_mark 的理由） -->
     </xacro:if>
   </link>

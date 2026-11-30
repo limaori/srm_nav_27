@@ -27,8 +27,24 @@ chassis:
   - [1, 45]
   - [1, 51]
   - [1, 52]
+  - [1, 63]
+  - [1, 64]
+  - [1, 65]
+  - [1, 66]
+  - [1, 67]
+  - [1, 68]
+  - [1, 69]
+  - [1, 70]
   - [1, 76]
   - [1, 81]
+  - [1, 82]
+  - [1, 87]
+  - [1, 88]
+  - [1, 89]
+  - [1, 90]
+  - [1, 103]
+  - [1, 104]
+  - [1, 105]
   - [1, 106]
   - [1, 107]
   - [1, 108]
@@ -61,9 +77,9 @@ gimbal_yaw:
 sensor_mount: [[2, 62, 3]]
 lidar: [[2, 62, 1], [2, 62, 2]]
 # Each wheel occurrence contains the tire and hub at 2/1/{5,9}; the other
-# subassembly stays fixed to the chassis. Axis angles match the existing URDF.
+# subassembly stays fixed to the chassis. The occurrence supplies the axle.
 wheels:
-  front_left: [120, 45]
-  front_right: [123, -45]
-  rear_left: [121, 135]
-  rear_right: [122, 45]
+  front_left: 120
+  front_right: 123
+  rear_left: 121
+  rear_right: 122

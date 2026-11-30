@@ -36,7 +36,9 @@ def get_share_directory():
 
 def get_geometry_file():
     """返回几何参数 YAML 的完整路径。"""
-    return os.path.join(get_share_directory(), "config", "srm27_sentry_geometry.yaml")
+    override = os.getenv("SRM27_SENTRY_GEOMETRY")
+    return override or os.path.join(
+        get_share_directory(), "config", "srm27_sentry_cos_geometry.yaml")
 
 
 def load_geometry(path=None):

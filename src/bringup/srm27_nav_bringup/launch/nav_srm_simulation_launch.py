@@ -51,6 +51,7 @@
     params_file:=.../nav2_params_srm_fakeyaw.yaml
 """
 
+import math
 import os
 import sys
 
@@ -73,6 +74,7 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
+from srm27_robot_description import load_geometry
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -262,11 +264,7 @@ MINISNAP_SMOOTHER_OVERRIDE = {
 
 
 class SimPlannerSmootherParams(RewrittenYaml):
-    """按开关注入 YAstar / MinimumSnap 两段配置。
-
-    `use_yastar_planner` 与 `use_minisnap_smoother` 都为 False 时原样返回
-    RewrittenYaml 的结果，链路与默认仿真完全一致。
-    """
+    """同步车体几何与导航感知配置，并按开关注入规划插件。"""
 
     def perform(self, context):
         path = super().perform(context)
@@ -280,19 +278,47 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if scene_file:
             with open(scene_file, encoding="utf-8") as stream:
                 terrain_height = yaml.safe_load(stream).get("terrain_vehicle_height")
-        if not (use_yastar or use_minisnap or trajectory_source or terrain_height is not None):
-            return path
-
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
 
+        geometry = load_geometry()
+        lidar = geometry["lidar"]
+        if "point_lio" in config:
+            mapping = config["point_lio"]["ros__parameters"]["mapping"]
+            roll, pitch, _ = lidar["rpy"]
+            g = float(mapping.get("acc_norm", 9.81))
+            gravity = [g * math.sin(pitch), -g * math.cos(pitch) * math.sin(roll),
+                       -g * math.cos(pitch) * math.cos(roll)]
+            mapping.update(gravity=gravity, gravity_init=list(gravity),
+                           extrinsic_T=[0.0, 0.0, lidar.get("scan_offset_z", 0.03)])
+
+        collision = geometry["collision"]
+        follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
+        if "safety" in follow:
+            safety = follow["safety"]
+            safety["robot_radius"] = collision["envelope_radius"]
+            radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
+            if "recovery" in follow:
+                follow["recovery"].update(stuck_clearance=radius,
+                                          escaped_clearance=round(radius + 0.10, 6))
+            for name in ("local_costmap", "global_costmap"):
+                if name in config:
+                    costmap = config[name][name]["ros__parameters"]
+                    costmap["robot_radius"] = radius
+                    if "inflation_layer" in costmap:
+                        inflation = costmap["inflation_layer"]
+                        inflation["inflation_radius"] = max(radius, inflation.get("inflation_radius", 0.55))
+
         if trajectory_source:
-            follow = config["controller_server"]["ros__parameters"]["FollowPath"]
             follow["trajectory_source"] = trajectory_source
 
+        if terrain_height is None:
+            terrain_height = collision.get("terrain_vehicle_height")
         if terrain_height is not None:
             if not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0:
                 raise ValueError("terrain_vehicle_height must be in metres, between 0 and 2")
+            if terrain_height < collision.get("overall_height", 0.0):
+                raise ValueError("terrain_vehicle_height is below the robot's collision envelope")
             for name in ("terrain_analysis", "terrain_analysis_ext"):
                 if name in config:
                     config[name]["ros__parameters"]["vehicleHeight"] = terrain_height

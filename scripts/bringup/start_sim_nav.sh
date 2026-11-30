@@ -78,6 +78,8 @@
 #   ./scripts/bringup/start_sim_nav.sh --gicp --prior-pcd /abs/prior.pcd \
 #       --init-pose "0,0,0,0,0,0.5236"                          # 手动给 map->odom 初值
 #   DRY_RUN=1 ./scripts/bringup/start_sim_nav.sh                         # 只打印将执行的命令
+#   SRM27_SENTRY_GEOMETRY=/abs/srm27_sentry_geometry.yaml ./scripts/bringup/start_sim_nav.sh
+#                             Gazebo、RViz 和导航同时切回旧几何配置。
 #
 # 参数:
 #   -w, --world   <name>      rmuc_2025 / rmuc_2024 / rmul_2024 / rmul_2025 / srm_empty
