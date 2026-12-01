@@ -472,6 +472,8 @@ def build_sdf(
     gimbal_driver="system",
     command_in_gimbal_frame=False,
     odom_link="",
+    speed_response_time=None,
+    max_drive_acceleration=None,
 ):
     """生成供 Gazebo Fortress 加载的完整 SRM 模型 SDF 文本。
 
@@ -497,6 +499,13 @@ def build_sdf(
     ``odom_link``：真值里程计输出哪个 link 的位姿/速度。留空 = 底盘；
     云台系导航填 ``gimbal_yaw``，使 ``odom -> gimbal_yaw`` 与导航参考系一致。
     """
+    planar_drive_params = "".join(
+        f"\n      <{key}>{float(value)!r}</{key}>"
+        for key, value in (("speed_response_time", speed_response_time),
+                           ("max_drive_acceleration", max_drive_acceleration))
+        if value is not None
+    )
+
     config = geometry or load_geometry()
     model_name = config["robot"]["name"]
     base_link = config["robot"]["base_link"]
@@ -746,7 +755,7 @@ def build_sdf(
       <command_topic>{velocity_topic}</command_topic>
       <odom_topic>{odometry_topic}</odom_topic>
       <odom_publish_frequency>50</odom_publish_frequency>
-      <command_timeout>{command_timeout!r}</command_timeout>{yaw_driver_plugin}{frame_plugin_params}
+      <command_timeout>{command_timeout!r}</command_timeout>{yaw_driver_plugin}{frame_plugin_params}{planar_drive_params}
     </plugin>
   </model>
 </sdf>

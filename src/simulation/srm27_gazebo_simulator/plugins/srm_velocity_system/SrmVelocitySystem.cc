@@ -25,6 +25,7 @@
 #include <ignition/gazebo/Model.hh>
 #include <ignition/gazebo/Util.hh>
 #include <ignition/gazebo/components/AngularVelocity.hh>
+#include <ignition/gazebo/components/Inertial.hh>
 #include <ignition/gazebo/components/JointPosition.hh>
 #include <ignition/gazebo/components/JointVelocity.hh>
 #include <ignition/gazebo/components/JointVelocityCmd.hh>
@@ -97,6 +98,15 @@ class SrmVelocitySystemPrivate
 
   /// \brief 命令超时（秒），<= 0 表示不启用超时清零。
   public: double commandTimeout{0.1};
+
+  /// \brief 参与平移的整车质量，含车轮与云台。
+  public: double driveMass{0.0};
+
+  /// \brief 平移速度的一阶响应时间（秒），可由 SDF 的 speed_response_time 覆盖。
+  public: double speedResponseTime{0.025};
+
+  /// \brief 驱动力除以整车质量的上限（m/s²），可由 max_drive_acceleration 覆盖。
+  public: double maxDriveAcceleration{12.0};
 
   /// \brief 真值里程计发布频率（Hz）。
   public: double odomPublishFrequency{50.0};
@@ -189,6 +199,21 @@ void SrmVelocitySystem::Configure(
     return;
   }
 
+  for (const auto link : model.Links(_ecm))
+  {
+    const auto *inertial = _ecm.Component<ignition::gazebo::components::Inertial>(link);
+    if (inertial)
+    {
+      this->dataPtr->driveMass += inertial->Data().MassMatrix().Mass();
+    }
+  }
+  if (!std::isfinite(this->dataPtr->driveMass) || this->dataPtr->driveMass <= 0.0)
+  {
+    ignerr << "SrmVelocitySystem 无法取得有效整车质量，速度插件停用。" << std::endl;
+    this->dataPtr->chassisLink = ignition::gazebo::kNullEntity;
+    return;
+  }
+
   auto commandTopic = std::string("cmd_vel");
   if (_sdf && _sdf->HasElement("command_topic"))
   {
@@ -203,6 +228,26 @@ void SrmVelocitySystem::Configure(
   {
     this->dataPtr->commandTimeout = _sdf->Get<double>("command_timeout");
   }
+  // 非法动力学参数回退到已验证的插件默认值。
+  const auto configurePositive = [&](const char *name, double &value)
+  {
+    if (!_sdf || !_sdf->HasElement(name))
+    {
+      return;
+    }
+    const double configured = _sdf->Get<double>(name);
+    if (std::isfinite(configured) && configured > 0.0)
+    {
+      value = configured;
+    }
+    else
+    {
+      ignwarn << "SrmVelocitySystem: " << name << " 必须为正有限数，使用默认值 "
+              << value << std::endl;
+    }
+  };
+  configurePositive("speed_response_time", this->dataPtr->speedResponseTime);
+  configurePositive("max_drive_acceleration", this->dataPtr->maxDriveAcceleration);
   if (_sdf && _sdf->HasElement("odom_publish_frequency"))
   {
     this->dataPtr->odomPublishFrequency =
@@ -438,8 +483,7 @@ void SrmVelocitySystem::PreUpdate(
       _ecm.Component<ignition::gazebo::components::AngularVelocity>(
           this->dataPtr->chassisLink)->Data();
 
-  // 【2026-11-09】翻车自动复位：车平面驱动爬坡/碰撞会翻倒，翻倒后
-  // SetLinearVelocity 被接触约束完全压制（twist 恒 0，导航必死）。
+  // 爬坡或碰撞翻倒后，车体接触会阻挡平移。
   // 倾角 >25° 持续 2 sim 秒则扶正：保留 xy 与 yaw，roll/pitch 归零，
   // 抬回安全高度并清空残余速度。
   const auto wpComp =
@@ -497,8 +541,7 @@ void SrmVelocitySystem::PreUpdate(
     this->dataPtr->flipping = false;
   }
 
-  // Gazebo 的 SetLinearVelocity / SetAngularVelocity 接受的就是 Link 坐标系
-  // （车体系）速度，因此合成指令不需要再做世界系转换；转换只能做一次。
+  // 指令与测得的速度均在底盘 link 坐标系，最终只把施加的力转换到世界系。
   // 唯一可能发生的旋转是"云台系 -> 底盘系"（command_in_gimbal_frame），它模拟
   // 实车下位机按云台的"前"执行 vx/vy；wz 始终是底盘角速度，不参与旋转。
   const double vx = std::isfinite(targetVel.linear().x())
@@ -536,8 +579,23 @@ void SrmVelocitySystem::PreUpdate(
     }
   }
 
-  chassisLink.SetLinearVelocity(
-      _ecm, ignition::math::Vector3d(vxBody, vyBody, linearVel.Z()));
+  if (wpComp)
+  {
+    // 直接覆盖速度时，物理引擎的加速度漏掉驱动分量，IMU 可能只测到反向摩擦。
+    // 用有限推力跟踪速度，让加减速经过物理积分并进入原生 IMU。
+    const double speedResponseTime = this->dataPtr->speedResponseTime;
+    const double maxDriveAcceleration = this->dataPtr->maxDriveAcceleration;
+    ignition::math::Vector3d acceleration(
+        (vxBody - linearVel.X()) / speedResponseTime,
+        (vyBody - linearVel.Y()) / speedResponseTime, 0.0);
+    const double norm = acceleration.Length();
+    if (norm > maxDriveAcceleration)
+    {
+      acceleration *= maxDriveAcceleration / norm;
+    }
+    chassisLink.AddWorldForce(_ecm,
+        wpComp->Data().Rot().RotateVector(acceleration) * this->dataPtr->driveMass);
+  }
   chassisLink.SetAngularVelocity(
       _ecm, ignition::math::Vector3d(
           angularVel.X(), angularVel.Y(), wz));
@@ -647,8 +705,7 @@ void SrmVelocitySystemPrivate::UpdateOdometry(
   auto linearVel = linearVelComp->Data();
   if (this->odomPublishInitialized && elapsed > std::chrono::steady_clock::duration::zero())
   {
-    // DART can retain a stale linear velocity even while the sampled pose is
-    // stationary. Compute it from the same pose/time pair in the odometry frame.
+    // DART 在位姿静止时仍可能保留旧线速度，使用同一组里程计位姿和时间差分。
     const auto worldVelocity = (chassisPose.Pos() - this->lastOdomPosition) /
         std::chrono::duration<double>(elapsed).count();
     linearVel = chassisPose.Rot().RotateVectorReverse(worldVelocity);
