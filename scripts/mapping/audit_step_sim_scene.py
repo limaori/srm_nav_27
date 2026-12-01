@@ -36,22 +36,25 @@ def xyz(path):
     return np.column_stack([cloud[name] for name in "xyz"])
 
 
-def ul_tunnel(mesh, scene):
-    """核验 UL 横梁真实碰撞表面及其正下方中点的导航通行判定。"""
-    starts = np.array([[3.4, 7.75, 0.16], [3.4, 7.75, 0.26], [3.8, 7.75, -0.03]])
+def tunnel_geometry(mesh, scene, roof):
+    """核验横梁真实碰撞表面及其正下方中点的通行判定。"""
+    x, y = roof["center_xy_m"]
+    x_min, x_max = roof["probe_x_range_m"]
+    lower, upper, floor = roof["probe_z_m"]
+    starts = np.array([[x_min, y, lower], [x_min, y, upper], [x, y, floor]])
     directions = np.array([[1, 0, 0], [1, 0, 0], [0, 0, 1]])
     points, ids, _ = mesh.ray.intersects_location(starts, directions)
-    in_roof = (points[:, 0] > 3.40) & (points[:, 0] < 4.20)
+    in_roof = (points[:, 0] > x_min) & (points[:, 0] < x_max)
     lower_hits = int(((ids == 0) & in_roof).sum())
     upper_hits = sorted(points[(ids == 1) & in_roof, 0].tolist())
     levels = sorted(points[ids == 2, 2].tolist())
     nav = yaml.safe_load((scene / "navigation.yaml").read_text())
-    xy = np.array([3.8, 7.75])
+    xy = np.array([x, y])
     col, row = np.floor((xy - nav["origin"][:2]) / nav["resolution"]).astype(int)
     with Image.open(scene / nav["image"]) as grid:
         center_blocked = grid.getpixel((col, grid.height - 1 - row)) == 0
     if lower_hits or len(upper_hits) != 2 or len(levels) != 3 or not center_blocked:
-        raise ValueError("UL tunnel has lost the open lower aisle, solid roof or driving exclusion")
+        raise ValueError("横梁通道的实体、下方空腔或通行图禁行状态不符合场地标定")
     return {"lower_horizontal_ray_hits": lower_hits, "roof_face_x_m": upper_hits,
             "surface_levels_m": levels, "geometric_headroom_m": levels[1] - levels[0],
             "sentry_grid_blocked": center_blocked}
@@ -61,11 +64,11 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("scene", type=Path)
     cli.add_argument("pcd_dir", type=Path)
-    cli.add_argument("--scan", type=Path, help="map-frame sensor_scan.npy from check_step_field.py")
-    cli.add_argument("--ul-feature-scan", type=Path, help="UL beam probe with truth on gimbal_yaw")
+    cli.add_argument("--scan", type=Path, help="check_step_field.py 采集的 map 坐标系 sensor_scan.npy")
+    cli.add_argument("--ul-feature-scan", type=Path, help="横梁探针输出目录，真值基准为 gimbal_yaw")
     cli.add_argument("--robot-geometry", type=Path, default=Path(__file__).resolve().parents[2] /
                      "src/simulation/srm27_robot_description/config/srm27_sentry_cos_geometry.yaml",
-                     help="geometry YAML used when recording the UL beam probe")
+                     help="录制横梁探针时的机器人几何 YAML")
     args = cli.parse_args()
     config = yaml.safe_load((args.scene / "sim.yaml").read_text())
     name = config["world"]
@@ -73,10 +76,12 @@ def main():
     rng = np.random.default_rng(2027)
     cloud_paths = sorted(args.pcd_dir.glob(f"{name}*_mapframe.pcd"))
     if not cloud_paths:
-        cli.error(f"no PCD files for {name} under {args.pcd_dir}")
+        cli.error(f"在 {args.pcd_dir} 找不到 {name} 对应的 PCD")
     report = {"map": name, "pcd_to_collision": {}}
-    if name == "rmul_2027":
-        report["ul_tunnel_geometry"] = ul_tunnel(mesh, args.scene)
+    manifest = json.loads((args.scene / "scene_manifest.json").read_text())
+    roof = manifest.get("audit", {}).get("roof")
+    if roof:
+        report["ul_tunnel_geometry"] = tunnel_geometry(mesh, args.scene, roof)
     for path in cloud_paths:
         points = xyz(path)
         sample = points[rng.choice(len(points), min(len(points), 10_000), replace=False)]
@@ -87,8 +92,8 @@ def main():
         full = xyz(args.pcd_dir / f"{name}_full_mapframe.pcd")
         report["lidar_to_prior_cloud"] = residual(cKDTree(full).query(scan)[0])
     if args.ul_feature_scan:
-        if name != "rmul_2027":
-            cli.error("--ul-feature-scan applies to the UL steel roof")
+        if not roof:
+            cli.error("--ul-feature-scan 需要场地清单中记录横梁标定")
         probes = args.ul_feature_scan
         geometry = yaml.safe_load(args.robot_geometry.read_text())
         lidar = geometry["lidar"]
@@ -102,8 +107,7 @@ def main():
         local += np.asarray(lidar["xyz"]) - yaw_origin
         field = robot_rotation.apply(local) + robot_at
         # 钢板沿 X 向宽 350 mm，横跨在 800 mm 宽的通道上方。
-        bounds_min = np.array([3.615, 7.36, 0.245])
-        bounds_max = np.array([3.985, 8.16, 0.276])
+        bounds_min, bounds_max = np.asarray(roof["beam_bounds_m"])
         beam = field[((field >= bounds_min) & (field <= bounds_max)).all(axis=1)]
         report["ul_beam_return"] = {
             "world_bounding_box_m": [bounds_min.tolist(), bounds_max.tolist()],

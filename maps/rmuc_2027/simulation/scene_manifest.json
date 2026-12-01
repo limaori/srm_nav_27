@@ -253,8 +253,6 @@
     "geometry_file": "srm27_sentry_cos_geometry.yaml",
     "geometry_sha256": "1c9648dc023fbf42b84910ef8a54ab9e7a7af1dea31f45684f4154b3436ce3be",
     "goal_clearance_m": 1.153131093341144,
-    "legacy_free_now_occupied": 2451,
-    "legacy_occupied_now_free": 42400,
     "max_cell_rise_m": 0.033,
     "max_slope_deg": 25.0,
     "overrides": {},

@@ -1,0 +1,27 @@
+sha256: a5ad3ede3b7674fc98f2e73b71717216383cb2b4b5dcdbe900c2038918bea8e0
+rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+translation_m: [13.999989, 6.377222, 1.850921]
+deflection_mm: 3.0
+grid:
+  size_cells: [580, 340]
+  resolution: 0.05
+  origin: [-0.5, -0.5, 0.0]
+  mode: trinary
+  negate: 0
+  occupied_thresh: 0.65
+  free_thresh: 0.196
+# 位于规则 4.2.1 的己方基地东侧六边形启动区。
+spawn: [3.825, 8.025]
+additional_driving_seeds: [[23.325, 7.925]]
+goal: [8.025, 4.925]
+waypoints:
+  highland_side_approach: [12.075, 14.925]
+# 小型装饰/器件使用面数预算，平台结构保留更多细节。
+mesh:
+  simplifications:
+    - definitions: [7, 8, 9, 16, 17, 27, 31, 32, 55, 56, 64, 65]
+      visual_faces: 3500
+      collision_faces: 1400
+    - definitions: [54]
+      visual_faces: 18000
+      collision_faces: 18000

@@ -15,7 +15,9 @@ velocity:
   command_timeout: 2.0
   publish_rate: 200.0
 navigation_map: navigation.yaml
+trajectory_source: topic
 map_to_odom:
   x: 1.275
   y: 4.425
   yaw: 0.0
+terrain_max_ground_slope_deg: 25.0

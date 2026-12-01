@@ -6,6 +6,7 @@ from collections import Counter
 import hashlib
 import json
 import math
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -26,29 +27,11 @@ from step_field_navigation import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SIMULATOR = ROOT / "src/simulation/srm27_gazebo_simulator"
-SCENES = {
-    "rmuc_2027": {
-        "sha256": "a5ad3ede3b7674fc98f2e73b71717216383cb2b4b5dcdbe900c2038918bea8e0",
-        "rotation": np.eye(3),
-        "translation_m": [13.999989, 6.377222, 1.850921],
-        "deflection_mm": 3.0,
-        # 位于 4.2.1 规则规定的基地东侧六边形启动区内。
-        "spawn": [3.825, 8.025],
-        "additional_driving_seeds": [[23.325, 7.925]],
-        "slope_aware_terrain": True,
-        "goal": [8.025, 4.925],
-    },
-    "rmul_2027": {
-        "sha256": "7d47c1b6a6a0253a732e46cb122bb84410b11d5134bcb5658104299db4a48ca4",
-        "rotation": np.array([[-1, 0, 0], [0, 0, -1], [0, -1, 0]]),
-        "translation_m": [6.3, 4.3, 0.0],
-        "deflection_mm": 0.5,
-        "spawn": [1.275, 4.425],
-        "goal": [6.825, 2.825],
-    },
-}
-# UC 中包含高精度外购件/装饰件的零件定义编号；坡道、地面、拱门通道及纯墙体保留原始三角化精度。
-UC_DETAIL = {7, 8, 9, 16, 17, 27, 31, 32, 55, 56, 64, 65}
+def load_field(map_dir):
+    path = map_dir / "step_scene.yaml"
+    scene = yaml.safe_load(path.read_text(encoding="utf-8"))
+    scene["rotation"] = np.asarray(scene["rotation"], dtype=float)
+    return scene
 
 
 def projection_parameters(args):
@@ -124,19 +107,20 @@ def compact_detail(triangles, budget):
     return centers[merged].astype(np.float32)
 
 
-def prepare_meshes(map_name, definitions):
+def prepare_meshes(definitions, settings):
+    budgets = {number: (rule["visual_faces"], rule["collision_faces"])
+               for rule in settings.get("simplifications", []) for number in rule["definitions"]}
+    flipped = set(settings.get("flip_definitions", []))
     meshes = {}
     for key, (_, source) in definitions.items():
         number = int(key.rsplit(":", 1)[1])
-        if map_name == "rmuc_2027" and number in UC_DETAIL:
-            visual = compact_detail(source, 3500)
-            collision = compact_detail(source, 1400)
-        elif map_name == "rmuc_2027" and number == 54:
-            # 该结构件构成可行驶角落平台，需保留明显高于内部器件的网格分辨率。
-            visual = collision = compact_detail(source, 18000)
-        elif map_name == "rmul_2027" and number == 3:
-            # 该源零件中单独的外围封盖壳体法向朝反，翻转绕序。
-            visual = collision = source[:, [0, 2, 1]]
+        if number in flipped:
+            source = source[:, [0, 2, 1]]
+        if number in budgets:
+            visual_limit, collision_limit = budgets[number]
+            visual = compact_detail(source, visual_limit)
+            collision = (visual if collision_limit == visual_limit
+                         else compact_detail(source, collision_limit))
         else:
             visual = collision = source
         meshes[key] = (visual * 0.001, collision * 0.001)
@@ -158,7 +142,7 @@ def add_mesh(link, kind, name, uri, pose=None):
         ET.SubElement(friction, "mu2").text = "0.8"
 
 
-def field_assets(map_name, output, meshes, instances, scene):
+def field_assets(output, meshes, instances, scene):
     world = ET.parse(SIMULATOR / "worlds/srm_empty.sdf").getroot()
     arena = world.find("world")
     arena.remove(arena.find("model[@name='ground_plane']"))
@@ -188,11 +172,11 @@ def field_assets(map_name, output, meshes, instances, scene):
     add_mesh(link, "visual", "fixed_parts", "field_visual.stl")
     placed, _ = triangles_and_normals(np.concatenate(collision))
     collision_audit = {}
-    if map_name == "rmul_2027":
-        # 源模型在 z=0 连续底板上叠加了 7–11 mm 厚的游离地面装饰壳，其侧面在 Fortress 中会绊住车轮；
-        # 保留装饰壳用于视觉展示，物理碰撞交由下方连续底板承担。
+    band = scene.get("mesh", {}).get("floor_overlay_band_m")
+    if band:
+        lower, upper = band
         z = placed[:, :, 2]
-        overlay = (z.min(axis=1) >= 0.0065) & (z.max(axis=1) <= 0.012)
+        overlay = (z.min(axis=1) >= lower) & (z.max(axis=1) <= upper)
         collision_audit["removed_floor_overlay_triangles"] = int(overlay.sum())
         placed = placed[~overlay]
     collision_faces = write_stl(output / "field_collision.stl", placed)
@@ -209,26 +193,24 @@ def field_assets(map_name, output, meshes, instances, scene):
     }
 
 
-def import_scene(map_name, source, output, definitions, instances, projection, audit_grid=None):
-    scene = SCENES[map_name]
+def import_scene(map_name, source, output, definitions, instances, scene, projection, audit_grid=None):
     output.mkdir(parents=True, exist_ok=True)
     placed, mesh_counts = field_assets(
-        map_name, output, prepare_meshes(map_name, definitions), instances, scene)
-    map_dir = ROOT / "maps" / map_name
-    config = yaml.safe_load((map_dir / f"{map_name}.yaml").read_text())
+        output, prepare_meshes(definitions, scene.get("mesh", {})), instances, scene)
+    config = dict(scene["grid"])
+    columns, rows = config.pop("size_cells")
+    shape = (rows, columns)
     resolution = float(config["resolution"])
     ox, oy, yaw = config["origin"]
     if yaw != 0:
-        raise ValueError("the calibrated field maps require axis-aligned grid yaw")
-    with Image.open(map_dir / config["image"]) as image:
-        original = np.asarray(image.convert("L"))[::-1].copy()
+        raise ValueError("官方场地投影要求栅格与坐标轴平行")
     xy_origin = np.array([ox, oy])
-    hits = vertical_hits(placed, original.shape, xy_origin, resolution)
+    hits = vertical_hits(placed, shape, xy_origin, resolution)
     height = projection["vehicle_height_m"]
     max_slope = projection["max_slope_deg"]
     max_rise = projection["max_cell_rise_m"]
     radius = projection["clearance_radius_m"]
-    elevation, overhead = supported_surface(hits, original.shape, height, max_slope)
+    elevation, overhead = supported_surface(hits, shape, height, max_slope)
 
     def cell(xy):
         return tuple(np.floor((xy - xy_origin) / resolution).astype(int)[::-1])
@@ -240,27 +222,31 @@ def import_scene(map_name, source, output, definitions, instances, projection, a
     clearance = grid_clearance(free, resolution)
     if audit_grid:
         np.savez_compressed(audit_grid, elevation=elevation, overhead=overhead,
-                            free=free, clearance=clearance, original=original)
+                            free=free, clearance=clearance)
     if min(clearance[start], clearance[target]) < radius:
         raise ValueError(f"default spawn or goal has insufficient clearance: "
                          f"{clearance[start]:.3f} m, {clearance[target]:.3f} m")
 
     Image.fromarray(np.where(free[::-1], 254, 0).astype(np.uint8)).save(output / "navigation.pgm")
-    config["image"] = "navigation.pgm"
-    (output / "navigation.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    write_map_yaml(output / "navigation.yaml", "navigation.pgm", config)
     spawn, goal = (dict(x=x, y=y, yaw=0.0) for x, y in (scene["spawn"], scene["goal"]))
+    goals = {"frame_id": "map", "spawn": spawn, "goal": goal}
+    if waypoints := scene.get("waypoints"):
+        for name, xy in waypoints.items():
+            if clearance[cell(xy)] < radius:
+                raise ValueError(f"waypoint {name} has insufficient clearance")
+            x, y = xy
+            goals[name] = dict(x=x, y=y, yaw=0.0)
     sim = yaml.safe_load((SIMULATOR / "config/srm_sim.yaml").read_text())
+    sim.pop("legacy_world", None)
     sim.update(world=map_name, world_sdf="world.sdf", navigation_map="navigation.yaml",
+               trajectory_source=scene.get("trajectory_source", "topic"),
                map_to_odom=spawn, **projection["overrides"])
-    if scene.get("slope_aware_terrain"):
-        sim["terrain_max_ground_slope_deg"] = max_slope
+    sim["terrain_max_ground_slope_deg"] = max_slope
     sim["robot"].update(**spawn, z=round(float(elevation[start]) + 0.002, 6))
     (output / "sim.yaml").write_text(yaml.safe_dump(sim, sort_keys=False))
-    (output / "goals.json").write_text(json.dumps(
-        {"frame_id": "map", "spawn": spawn, "goal": goal}, indent=2, sort_keys=True) + "\n")
+    (output / "goals.json").write_text(json.dumps(goals, indent=2, sort_keys=True) + "\n")
     vertices = placed.reshape(-1, 3)
-    solid = (255.0 - original) / 255.0 > config["occupied_thresh"]
-    known_free = (255.0 - original) / 255.0 < config["free_thresh"]
     manifest = {
         "source": source.name, "source_sha256": scene["sha256"],
         "map_image": "navigation.pgm",
@@ -278,47 +264,67 @@ def import_scene(map_name, source, output, definitions, instances, projection, a
             "resolution_m": resolution, **projection,
             "free_cells": int(free.sum()),
             "wall_projection_cells": int(walls.sum()),
-            "legacy_occupied_now_free": int((solid & free).sum()),
-            "legacy_free_now_occupied": int((known_free & ~free).sum()),
             "spawn_clearance_m": float(clearance[start]), "goal_clearance_m": float(clearance[target]),
             "spawn_floor_z_m": float(elevation[start]),
             "additional_driving_seeds": scene.get("additional_driving_seeds", []),
             "reachable_elevation_range_m": [float(elevation[free].min()), float(elevation[free].max())],
         },
     }
+    if scene.get("audit"):
+        manifest["audit"] = scene["audit"]
     (output / "scene_manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
+def write_map_yaml(path, image, metadata):
+    path.write_text(yaml.safe_dump({"image": image, **metadata}, sort_keys=False), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("map", choices=SCENES)
+    parser.add_argument("map", choices=sorted(path.parent.name for path in (ROOT / "maps").glob("*/step_scene.yaml")))
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--audit-grid", type=Path)
-    parser.add_argument("--geometry", type=Path, help="robot geometry YAML, defaults to SRM27_SENTRY_GEOMETRY or COS")
-    parser.add_argument("--vehicle-height", type=float, help="override the projected headroom in metres")
-    parser.add_argument("--clearance-radius", type=float, help="override the required spawn/goal radius in metres")
-    parser.add_argument("--max-slope-deg", type=float, help="override the maximum ground inclination in degrees")
-    parser.add_argument("--max-cell-rise", type=float, help="override the maximum adjacent-cell rise in metres")
+    parser.add_argument("--geometry", type=Path, help="车模几何 YAML，默认取 SRM27_SENTRY_GEOMETRY 或 COS")
+    parser.add_argument("--vehicle-height", type=float, help="覆盖投影净高（米）")
+    parser.add_argument("--clearance-radius", type=float, help="覆盖出生点与目标点所需半径（米）")
+    parser.add_argument("--max-slope-deg", type=float, help="覆盖最大地面坡度（度）")
+    parser.add_argument("--max-cell-rise", type=float, help="覆盖最大相邻栅格高差（米）")
     args = parser.parse_args()
+    map_dir = ROOT / "maps" / args.map
     try:
+        scene = load_field(map_dir)
         projection = projection_parameters(args)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
     with args.source.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != SCENES[args.map]["sha256"]:
-            parser.error("STEP revision differs from the audited field assembly")
-    output = args.output or ROOT / "maps" / args.map / "simulation"
-    definitions, instances = read_assembly(args.source, SCENES[args.map]["deflection_mm"])
+        if hashlib.file_digest(stream, "sha256").hexdigest() != scene["sha256"]:
+            parser.error("STEP 文件与已审计场地版本的哈希不符")
+    canonical = map_dir / "simulation"
+    output = (args.output or canonical).resolve()
+    definitions, instances = read_assembly(args.source, scene["deflection_mm"])
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".step-field-", dir=output.parent) as work:
         candidate = Path(work)
-        import_scene(args.map, args.source, candidate, definitions, instances, projection, args.audit_grid)
+        import_scene(args.map, args.source, candidate, definitions, instances, scene,
+                     projection, args.audit_grid)
+        baseline = candidate / "baseline"
+        if output == canonical:
+            baseline.mkdir()
+            image = f"{args.map}.pgm"
+            shutil.copyfile(candidate / "navigation.pgm", baseline / image)
+            metadata = yaml.safe_load((candidate / "navigation.yaml").read_text())
+            metadata.pop("image")
+            write_map_yaml(baseline / f"{args.map}.yaml", image, metadata)
         output.mkdir(exist_ok=True)
         # 导入失败时不覆盖现有场地的 world 与资源文件。
         for path in candidate.iterdir():
-            path.replace(output / path.name)
+            if path != baseline:
+                path.replace(output / path.name)
+        if baseline.is_dir():
+            for path in baseline.iterdir():
+                path.replace(map_dir / path.name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,25 @@
+sha256: 7d47c1b6a6a0253a732e46cb122bb84410b11d5134bcb5658104299db4a48ca4
+rotation: [[-1, 0, 0], [0, 0, -1], [0, -1, 0]]
+translation_m: [6.3, 4.3, 0.0]
+deflection_mm: 0.5
+grid:
+  size_cells: [272, 192]
+  resolution: 0.05
+  origin: [-0.5, -0.5, 0.0]
+  mode: trinary
+  negate: 0
+  occupied_thresh: 0.65
+  free_thresh: 0.196
+spawn: [1.275, 4.425]
+goal: [6.825, 2.825]
+mesh:
+  # 独立外围封盖的源法向朝反。
+  flip_definitions: [3]
+  # 保留地面装饰的视觉，碰撞交给其下方的连续底板。
+  floor_overlay_band_m: [0.0065, 0.012]
+audit:
+  roof:
+    center_xy_m: [3.8, 7.75]
+    probe_x_range_m: [3.4, 4.2]
+    probe_z_m: [0.16, 0.26, -0.03]
+    beam_bounds_m: [[3.615, 7.36, 0.245], [3.985, 8.16, 0.276]]

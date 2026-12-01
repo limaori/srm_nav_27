@@ -1,19 +1,48 @@
 {
+  "audit": {
+    "roof": {
+      "beam_bounds_m": [
+        [
+          3.615,
+          7.36,
+          0.245
+        ],
+        [
+          3.985,
+          8.16,
+          0.276
+        ]
+      ],
+      "center_xy_m": [
+        3.8,
+        7.75
+      ],
+      "probe_x_range_m": [
+        3.4,
+        4.2
+      ],
+      "probe_z_m": [
+        0.16,
+        0.26,
+        -0.03
+      ]
+    }
+  },
   "cad_rotation": [
     [
-      -1,
-      0,
-      0
+      -1.0,
+      0.0,
+      0.0
     ],
     [
-      0,
-      0,
-      -1
+      0.0,
+      0.0,
+      -1.0
     ],
     [
-      0,
-      -1,
-      0
+      0.0,
+      -1.0,
+      0.0
     ]
   ],
   "cad_translation_m": [
@@ -58,8 +87,6 @@
     "geometry_file": "srm27_sentry_cos_geometry.yaml",
     "geometry_sha256": "1c9648dc023fbf42b84910ef8a54ab9e7a7af1dea31f45684f4154b3436ce3be",
     "goal_clearance_m": 0.9159595404626949,
-    "legacy_free_now_occupied": 0,
-    "legacy_occupied_now_free": 64,
     "max_cell_rise_m": 0.033,
     "max_slope_deg": 25.0,
     "overrides": {},
