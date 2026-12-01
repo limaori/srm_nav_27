@@ -13,7 +13,7 @@ if(BUILD_TESTING)
   foreach(test_name test_fakeyaw_launch_wiring test_fakeyaw_real_wiring
                     test_cli_parity test_lio_frontend_wiring
                     test_localization_backend_wiring test_zlocalization_cli
-                    test_gimbal_tree_direction test_frame_contract)
+                    test_gimbal_tree_direction test_frame_contract test_simulation_scene)
     ament_add_test(${test_name}
       GENERATE_RESULT_FOR_RETURN_CODE_ZERO
       COMMAND ${SRM27_PYTHON3_EXECUTABLE}

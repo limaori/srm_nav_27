@@ -28,21 +28,25 @@
 
 ## 2027 地图仿真与 CAD 外观
 
-`start_sim_nav.sh` 会随 `-m rmuc_2027` 或 `-m rmul_2027` 加载同目录的
-`simulation/sim.yaml`。Gazebo 使用 STEP 生成的碰撞和可视网格，Nav2 加载配套的
-`simulation/navigation.yaml`，出生点与真值里程计的 `map → odom` 对齐。默认 YAstar 入口
-使用外部 MINCO 轨迹。编译后可在隔离的 ROS 环境
-运行以下命令，并在另一个终端发送验收目标。
+`start_sim_nav.sh` 默认启动 `rmuc_2027`。指定 `-m rmul_2027` 切换 UL，指定
+`-m 219_1121` 自动加载实验室地图和配套仿真。2024／2025 兼容地图仍可按名字显式选择。
+直接运行 `ros2 launch` 时也按同样规则读取场景。默认场地配置位于
+`srm27_gazebo_simulator/config/srm_sim.yaml`。
 
 ```bash
-OPEN_MODE=direct PREKILL=0 ./scripts/bringup/start_sim_nav.sh -m rmuc_2027 --no-gui --no-rviz --no-behavior
-# 另一个终端，使用同一工作区和 ROS_DOMAIN_ID
+./scripts/bringup/start_sim_nav.sh --gui --rviz --lio --no-behavior
+./scripts/bringup/start_sim_nav.sh -m rmul_2027 --gui --rviz --lio --no-behavior
+./scripts/bringup/start_sim_nav.sh -m 219_1121 --gui --rviz --lio --no-behavior
+```
+
+带 `simulation/sim.yaml` 的地图按目录自动配对，场景声明世界 SDF、通行图、出生点和
+`map → odom`。默认直接在 RViz 用 **Nav2 Goal** 发点。可从第二个已加载同一工作区和
+`ROS_DOMAIN_ID` 的终端运行下列检查，它读取场景目标并检查导航结果、外部轨迹与停稳。
+
+```bash
 source install/setup.bash
 python3 tests/simulation/check_grid_navigation.py maps/rmuc_2027/simulation --check-lidar
 ```
-
-两条命令的 `rmuc_2027` 可同时换成 `rmul_2027`。测试从场景读取目标并检查实际
-Action 结果、外部轨迹版本、MPC 预测、Gazebo 真值停稳和起点雷达回波。
 
 场地的生成命令和依赖见 [2027 UC／UL STEP 场地仿真](../docs/records/2026-11-30-2027-official-step-fields.md)。
 

@@ -91,8 +91,7 @@ class SimulationGroundTruthOdometry(Node):
             "lidar_frame", lidar_extrinsic["link_name"]
         ).value
         # 云台相对地面（云台基座面）的高度。云台系导航时 odom 原点必须仍在地面：
-        # 真值里程计给的是云台位姿，直接用会把 odom 的 z=0 抬到云台平面，地面变成
-        # z=-base_height，代价地图的绝对 z 阈值随之整体偏移（实车链用 ground_frame 解决）。
+        # 真值里程计给的是云台位姿，扣除云台高度使原点和实车 ground_frame 对齐。
         # -1 = 自动：base_frame 是云台时取几何 YAML 的 yaw 轴高度，否则 0。
         self.base_height = float(self.declare_parameter("base_height", -1.0).value)
         if self.base_height < 0.0:
@@ -201,8 +200,7 @@ class SimulationGroundTruthOdometry(Node):
             # 里程计原点 = 出生位置 + 出生航向；roll/pitch 不进入原点定义，因此 odom 系
             # 始终重力对齐（z 轴竖直）。
             # 云台系（base_frame=gimbal_yaw）时，消息里的位姿是云台，原点仍要落在地面：
-            # 把云台高度 base_height 从 z 里扣掉，否则地面会变成 z=-base_height，代价地图的
-            # 绝对 z 阈值整体偏移（实车链用 loam_interface 的 ground_frame 做同一件事）。
+            # 扣除云台高度，与实车 loam_interface 的 ground_frame 定义一致。
             origin_position = (
                 world_position[0],
                 world_position[1],

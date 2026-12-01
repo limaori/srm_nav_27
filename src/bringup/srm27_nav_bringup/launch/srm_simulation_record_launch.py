@@ -23,7 +23,7 @@
 
 用法：
   ros2 launch srm27_nav_bringup srm_simulation_record_launch.py \\
-    namespace:=red_standard_robot1 world:=rmuc_2025 case:=nav_plain
+    namespace:=red_standard_robot1 world:=rmuc_2027 case:=nav_plain
 
   # 只记录速度链路相关话题（点云以原始话题记录，体积较小的情况）
   ros2 launch srm27_nav_bringup srm_simulation_record_launch.py record_clouds:=False
@@ -32,10 +32,11 @@
 import datetime
 import os
 
+from srm27_gazebo_simulator.scene import select_scene
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
-from ament_index_python.packages import get_package_prefix
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 
 
 def _topic_list(namespace, record_clouds):
@@ -73,8 +74,14 @@ def _topic_list(namespace, record_clouds):
 
 def _launch_setup(context):
     namespace = LaunchConfiguration("namespace").perform(context)
-    world = LaunchConfiguration("world").perform(context)
-    map_file = LaunchConfiguration("map").perform(context)
+    share = get_package_share_directory("srm27_gazebo_simulator")
+    bringup = get_package_share_directory("srm27_nav_bringup")
+    selection = select_scene(
+        share, os.path.join(share, "maps"), os.path.join(bringup, "map/simulation"),
+        world=LaunchConfiguration("world").perform(context),
+        map_value=LaunchConfiguration("map").perform(context),
+        config_file=LaunchConfiguration("sim_config_file").perform(context), require_map=False)
+    world, map_file = selection.world, str(selection.map_file or "")
     params_file = LaunchConfiguration("params_file").perform(context)
     case = LaunchConfiguration("case").perform(context)
     note = LaunchConfiguration("note").perform(context)
@@ -138,7 +145,8 @@ def generate_launch_description():
                 default_value="red_standard_robot1",
                 description="机器人命名空间",
             ),
-            DeclareLaunchArgument("world", default_value="rmuc_2025"),
+            DeclareLaunchArgument("world", default_value=""),
+            DeclareLaunchArgument("sim_config_file", default_value=""),
             DeclareLaunchArgument("map", default_value=""),
             DeclareLaunchArgument("params_file", default_value=""),
             DeclareLaunchArgument(

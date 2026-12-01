@@ -58,8 +58,8 @@
 #     出生点有偏移, 用 --init-pose 直接给 map->odom 初值 (方案 §5 的 T_M_O_init)。
 #
 # 用法:
-#   ./scripts/bringup/start_sim_nav.sh                                  # rmuc_2025 + 隧道地图(默认)
-#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 换成普通场地地图
+#   ./scripts/bringup/start_sim_nav.sh                                  # 默认 2027 UC 官图和配套世界
+#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 显式选择 2025 UC 兼容场景
 #   ./scripts/bringup/start_sim_nav.sh -m rmuc_2027                     # 使用同目录的 2027 配套场景（rmul_2027 同理）
 #   ./scripts/bringup/start_sim_nav.sh -w srm_empty                     # 空场 (Gazebo 起来自动开始运行)
 #   ./scripts/bringup/start_sim_nav.sh                                  # 默认: 云台系导航, 底盘与云台都不转
@@ -82,7 +82,7 @@
 #                             Gazebo、RViz 和导航同时切回旧几何配置。
 #
 # 参数:
-#   -w, --world   <name>      rmuc_2025 / rmuc_2024 / rmul_2024 / rmul_2025 / srm_empty
+#   -w, --world   <name>      rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
 #   -m, --map     <名字|绝对路径>  地图名(自动补 .yaml)或 YAML 绝对路径
 #   -p, --params  <绝对路径>  Nav2 参数文件; 不给时固定用
 #                             config/simulation/nav2_params_srm_fakeyaw.yaml
@@ -639,181 +639,44 @@ if [ -z "$PARAMS_FILE" ]; then
   fi
 fi
 
-# Gazebo 世界与 SRM 初始位姿由 srm27_gazebo_simulator/config/srm_sim.yaml 给出。
-SIM_CONFIG="$SIM_SRC/config/srm_sim.yaml"
-if [ ! -f "$SIM_CONFIG" ]; then
-  SIM_CONFIG="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator/config/srm_sim.yaml"
+# 场景发现与直接 ros2 launch 共用同一套解析规则。
+SIM_SHARE="$SIM_SRC"
+if [ ! -f "$SIM_SHARE/config/srm_sim.yaml" ]; then
+  SIM_SHARE="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator"
 fi
-read_world() {
-  local name
-  [ -f "$1" ] || return 0
-  name="$(sed -n 's/^world:[[:space:]]*//p' "$1" | head -n 1)"
-  name="${name%\"}"; name="${name#\"}"
-  name="${name%\'}"; name="${name#\'}"
-  printf '%s' "$name"
-}
-
-SIM_CONFIG="${SIM_CONFIG_OVERRIDE:-$SIM_CONFIG}"
-GZ_WORLD="$(read_world "$SIM_CONFIG")"
-read_spawn() {
-  python3 - "$SIM_CONFIG" "${1:-x}" <<'PYEOF'
-import sys
-import yaml
-cfg = yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))
-print(cfg.get("robot", {}).get(sys.argv[2], ""))
-PYEOF
-}
-
-
-WORLD="${WORLD_FROM_USER:-${GZ_WORLD:-rmuc_2025}}"
-
-# 地图候选文件: map/simulation/*.yaml、maps/*.yaml、maps/<名字>/<名字>.yaml。
-# 最后一种布局只认"目录名与 yaml 同名"的那份, 否则 rosbag 之类的
-# maps/<bag>/metadata.yaml 会被误当成地图。
-list_map_candidates() {
-  local f
-  for f in "$MAP_DIR"/*.yaml "$MAPS_DIR"/*.yaml "$MAPS_DIR"/*/*.yaml; do
-    [ -f "$f" ] || continue
-    case "$f" in
-      "$MAPS_DIR"/*/*)
-        [ "$(basename "$(dirname "$f")")" = "$(basename "$f" .yaml)" ] || continue
-        ;;
-    esac
-    printf '%s\n' "$f"
-  done
-}
-
-list_maps() {
-  echo "[提示] 可用的地图 (左侧名称即为 -m 的取值, 右侧为实际会加载的文件):" >&2
-  local f name seen="" found=0
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    name="$(basename "$f" .yaml)"
-    case " $seen " in *" $name "*) continue ;; esac
-    seen="$seen $name"
-    printf '  - %-22s %s\n' "$name" "$f" >&2
-    found=1
-  done < <(list_map_candidates)
-  if [ "$found" = "0" ]; then
-    echo "  (未找到任何 .yaml 地图)" >&2
-  fi
-  echo "[提示] 搜索目录: $MAP_DIR" >&2
-  if [ -d "$MAPS_DIR" ]; then
-    echo "[提示]           $MAPS_DIR  (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml)" >&2
-  fi
-}
-
-# 地图名 -> 绝对路径; 也接受绝对路径。
-# 搜索顺序: 包内 map/simulation/<名字>.yaml, 再 maps/<名字>/<名字>.yaml、maps/<名字>.yaml。
-resolve_map() {
-  local value="$1" name cand
-  if [ -z "$value" ]; then
-    return 1
-  fi
-  if [ "${value#/}" != "$value" ]; then
-    if [ -f "$value" ]; then
-      printf '%s\n' "$value"
-      return 0
-    fi
-    echo "[错误] 地图文件不存在: $value" >&2
-    return 1
-  fi
-  if [ "${value#*/}" != "$value" ]; then
-    echo "[错误] 相对路径地图不受支持, 请用绝对路径: $value" >&2
-    return 1
-  fi
-  name="$value"
-  case "$name" in
-    *.yaml) ;;
-    *) name="${name}.yaml" ;;
-  esac
-  for cand in \
-    "$MAP_DIR/$name" \
-    "$MAPS_DIR/${name%.yaml}/${name}" \
-    "$MAPS_DIR/$name"; do
-    if [ -f "$cand" ]; then
-      printf '%s\n' "$cand"
-      return 0
-    fi
-  done
-  echo "[错误] 未找到地图: $name" >&2
-  list_maps
-  return 1
-}
-
-if [ -z "$MAP_FILE" ]; then
-  if [ -z "$MAP_NAME" ] && [ -z "$WORLD_FROM_USER" ] && [ -z "$SIM_CONFIG_OVERRIDE" ]; then
-    case "$BEHAVIOR_TREE" in
-      rmuc_2027|rmul_2027) MAP_NAME="$BEHAVIOR_TREE" ;;
-    esac
-  fi
-  if [ -z "$MAP_NAME" ]; then
-    for candidate in "${WORLD}_tunnel" "$WORLD"; do
-      if resolve_map "$candidate" >/dev/null 2>&1; then
-        MAP_NAME="$candidate"
-        break
-      fi
-    done
-  fi
-  if [ -z "$MAP_NAME" ]; then
-    echo "[错误] 无法为世界 $WORLD 推断默认地图, 请用 -m 指定。" >&2
-    list_maps
-    exit 1
-  fi
-  MAP_FILE="$MAP_NAME"
+SCENE_RESOLVER="$SIM_SRC/srm27_gazebo_simulator/scene.py"
+if [ ! -f "$SCENE_RESOLVER" ]; then
+  SCENE_RESOLVER="$(bash -c "source '$WS_DIR/install/setup.bash'; python3 -c 'import srm27_gazebo_simulator.scene as scene; print(scene.__file__)'")"
 fi
-
-MAP_FILE="$(resolve_map "$MAP_FILE")" || exit 1
+SCENE_SELECTION="$(python3 "$SCENE_RESOLVER" "$SIM_SHARE" "$MAPS_DIR" "$MAP_DIR" \
+  --world "$WORLD_FROM_USER" --map "${MAP_FILE:-$MAP_NAME}" \
+  --config "$SIM_CONFIG_OVERRIDE" --behavior "$BEHAVIOR_TREE")" || exit 2
+declare -A SCENE_FIELDS
+while IFS='=' read -r key value; do
+  SCENE_FIELDS["$key"]="$value"
+done <<< "$SCENE_SELECTION"
+WORLD="${SCENE_FIELDS[world]}"
+GZ_WORLD="${SCENE_FIELDS[config_world]}"
+SIM_CONFIG_OVERRIDE="${SCENE_FIELDS[config]}"
+MAP_FILE="${SCENE_FIELDS[map]}"
+SCENE_FIXED_ODOM_ORIGIN="${SCENE_FIELDS[paired]}"
 SCENE_TRAJECTORY_OVERRIDE=""
-SCENE_FIXED_ODOM_ORIGIN=False
-MAP_STEM="$(basename "$MAP_FILE" .yaml)"
-case "$MAP_STEM" in
-  rmuc_2027|rmul_2027)
-    PAIRED_SIM_CONFIG="$(dirname "$MAP_FILE")/simulation/sim.yaml"
-    if [[ -z "$SIM_CONFIG_OVERRIDE" && -f "$PAIRED_SIM_CONFIG" &&
-          ( -z "$WORLD_FROM_USER" || "$WORLD_FROM_USER" = "$MAP_STEM" ) ]]; then
-      SIM_CONFIG_OVERRIDE="$PAIRED_SIM_CONFIG"
-      SIM_CONFIG="$SIM_CONFIG_OVERRIDE"
-      GZ_WORLD="$(read_world "$SIM_CONFIG")"
-      WORLD="${WORLD_FROM_USER:-$GZ_WORLD}"
-    fi
-    ;;
-esac
-if [[ -n "$SIM_CONFIG_OVERRIDE" && "$WORLD" = "$GZ_WORLD" ]]; then
-  # 使用当前场景配套的通行投影图（包括通过 --sim-config 传入的重生成配置）；
-  # 若用户另外显式指定了不相关的地图，则以显式地图为准。
-  SCENE_NAV_MAP="$(python3 - "$SIM_CONFIG_OVERRIDE" <<'PYEOF'
-from pathlib import Path
-import sys
-import yaml
-
-config = Path(sys.argv[1])
-data = yaml.safe_load(config.read_text(encoding="utf-8"))
-if nav_map := data.get("navigation_map"):
-    path = (config.parent / nav_map).resolve(strict=True)
-    if not path.is_file():
-        sys.exit(f"场景通行地图不是文件: {path}")
-    print(path)
-PYEOF
-)" || exit 2
-  if [[ -n "$SCENE_NAV_MAP" &&
-        ( "$MAP_STEM" = "$GZ_WORLD" || "$MAP_FILE" -ef "$SCENE_NAV_MAP" ) ]]; then
-    SCENE_FIXED_ODOM_ORIGIN=True
-    if [[ "$PARAMS_FILE_GIVEN" = "0" && "$USE_YASTAR_PLANNER" = "True" ]]; then
-      SCENE_TRAJECTORY_OVERRIDE="topic"
-    fi
-    echo "[场景] 使用场地配套通行图: $SCENE_NAV_MAP"
-    MAP_FILE="$SCENE_NAV_MAP"
-  fi
+if [ "$PARAMS_FILE_GIVEN" = "0" ] && [ "$USE_YASTAR_PLANNER" = "True" ]; then
+  SCENE_TRAJECTORY_OVERRIDE="${SCENE_FIELDS[trajectory_source]}"
 fi
-if [ "$(basename "$MAP_FILE")" = "219_1121.yaml" ] && [ -z "$SIM_CONFIG_OVERRIDE" ]; then
-  echo "[错误] 219_1121 地图需要配套场景：--sim-config $MAPS_DIR/219_1121/simulation/sim.yaml" >&2
-  exit 2
+read -r MAP2ODOM_X MAP2ODOM_Y MAP2ODOM_YAW <<< "${SCENE_FIELDS[map_to_odom]}"
+SPAWN_X="${SCENE_FIELDS[spawn_x]}"
+SPAWN_Y="${SCENE_FIELDS[spawn_y]}"
+SPAWN_YAW="${SCENE_FIELDS[spawn_yaw]}"
+if [ "$SCENE_FIXED_ODOM_ORIGIN" = "True" ]; then
+  echo "[场景] 使用场地配套通行图: $MAP_FILE"
 fi
 
+# 赛制树自带航点仅适用于其同名场地，实验地图需提供自己的航点和语义区。
 if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
-   [[ "$BEHAVIOR_TREE" == rm?*_2027 && "$(basename "$MAP_FILE")" == 219_1121.yaml ]]; then
-  echo "[错误] 219_1121 的赛制决策需要 --behavior-params 指向为该地图配置的航点和语义区。" >&2
+   [ -n "$BEHAVIOR_TREE" ] && [ -f "$MAPS_DIR/$BEHAVIOR_TREE/simulation/sim.yaml" ] &&
+   [ "$WORLD" != "$BEHAVIOR_TREE" ]; then
+  echo "[错误] $BEHAVIOR_TREE 在 $WORLD 场景需要通过 --behavior-params 提供航点和语义区。" >&2
   exit 2
 fi
 
@@ -925,24 +788,6 @@ if [ "$USE_ZLOC" = "true" ]; then
     exit 2
   fi
 fi
-# 地图对齐由场景清单声明；默认场景的 map 与 odom 同原点。
-SCENE_MAP_TO_ODOM="0 0 0"
-if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
-  SCENE_MAP_TO_ODOM="$(python3 - "$SIM_CONFIG" <<'PYEOF'
-import math
-import sys
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    pose = yaml.safe_load(stream).get("map_to_odom", {})
-values = [float(pose.get(key, 0.0)) for key in ("x", "y", "yaw")]
-if not all(math.isfinite(value) for value in values):
-    sys.exit("map_to_odom 必须是三个有限数值")
-print(*values)
-PYEOF
-)" || exit 2
-fi
-read -r MAP2ODOM_X MAP2ODOM_Y MAP2ODOM_YAW <<< "$SCENE_MAP_TO_ODOM"
 if [ "$USE_GICP" = "true" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && [ "$LIO_CLI_GIVEN" = "1" ]; then
   echo "[错误] --gicp 与 --lio 互斥: --gicp 本身就用 LIO + 先验点云重定位。" >&2
   echo "       想要纯 LIO 就只给 --lio; 想要重定位就只给 --gicp --prior-pcd <pcd>。" >&2
@@ -1119,7 +964,6 @@ fi
 # odom 与地图在出生点同原点, 因此建图起点 == 出生点 时上面结果就是恒等矩阵;
 # 两者不同原点时, 这个式子正好给出让机器人出现在正确位置所需的初值。
 if [ "$USE_GICP" = "true" ]; then
-  SPAWN_X="$(read_spawn x)"; SPAWN_Y="$(read_spawn y)"; SPAWN_YAW="$(read_spawn yaw)"
 
   if [ -n "$PRIOR_PCD_MANIFEST" ] && [ -f "$PRIOR_PCD_MANIFEST" ]; then
     if [ -z "$INIT_POSE" ]; then
@@ -1464,8 +1308,8 @@ fi
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
 NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
-if [ -n "$SCENE_TRAJECTORY_OVERRIDE" ]; then
-  NAV_CMD="$NAV_CMD trajectory_source:=$SCENE_TRAJECTORY_OVERRIDE"
+if [ -n "$TRAJECTORY_SOURCE" ]; then
+  NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
 fi
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   NAV_CMD="$NAV_CMD sim_config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"

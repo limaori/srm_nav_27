@@ -33,7 +33,7 @@ from launch.actions import (
     LogInfo,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, TextSubstitution
+from launch.substitutions import LaunchConfiguration
 
 _FORWARDED_ARGUMENTS = (
     "namespace",
@@ -55,6 +55,7 @@ _FORWARDED_ARGUMENTS = (
     "map_to_odom_x",
     "map_to_odom_y",
     "map_to_odom_yaw",
+    "sim_config_file",
 )
 
 
@@ -66,7 +67,7 @@ def generate_launch_description():
         LogInfo(
             msg=(
                 "[已弃用] nav_simulation_launch.py 已转发到 nav_srm_simulation_launch.py。"
-                " 请直接使用 SRM 入口；参数文件默认改为 config/simulation/nav2_params_srm.yaml。"
+                " 请直接使用 SRM 入口；参数文件默认改为 config/simulation/nav2_params_srm_fakeyaw.yaml。"
             )
         )
     )
@@ -74,35 +75,14 @@ def generate_launch_description():
     # 沿用旧参数的默认值，转发时逐个传下去。
     ld.add_action(DeclareLaunchArgument("namespace", default_value="red_standard_robot1"))
     ld.add_action(DeclareLaunchArgument("slam", default_value="False"))
-    ld.add_action(DeclareLaunchArgument("world", default_value="rmuc_2025"))
-    ld.add_action(
-        DeclareLaunchArgument(
-            "map",
-            default_value=[
-                TextSubstitution(
-                    text=os.path.join(
-                        bringup_dir, "map", "simulation", "rmuc_2025_tunnel.yaml"
-                    )
-                )
-            ],
-        )
-    )
-    ld.add_action(
-        DeclareLaunchArgument(
-            "prior_pcd_file",
-            default_value=[
-                TextSubstitution(text=os.path.join(bringup_dir, "pcd", "simulation", "")),
-                LaunchConfiguration("world"),
-                TextSubstitution(text=".pcd"),
-            ],
-        )
-    )
+    for name in ("world", "map", "prior_pcd_file", "sim_config_file"):
+        ld.add_action(DeclareLaunchArgument(name, default_value=""))
     ld.add_action(DeclareLaunchArgument("use_sim_time", default_value="True"))
     ld.add_action(
         DeclareLaunchArgument(
             "params_file",
             default_value=os.path.join(
-                bringup_dir, "config", "simulation", "nav2_params_srm.yaml"
+                bringup_dir, "config", "simulation", "nav2_params_srm_fakeyaw.yaml"
             ),
         )
     )
@@ -119,9 +99,9 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("use_pcd_localization", default_value="False"))
     ld.add_action(DeclareLaunchArgument("use_lio_odometry", default_value="False"))
     ld.add_action(DeclareLaunchArgument("odometry_frontend", default_value="zlio"))
-    ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value="0.0"))
-    ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value="0.0"))
-    ld.add_action(DeclareLaunchArgument("map_to_odom_yaw", default_value="0.0"))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value=""))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value=""))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_yaw", default_value=""))
 
     forwarded = {
         name: LaunchConfiguration(name) for name in _FORWARDED_ARGUMENTS

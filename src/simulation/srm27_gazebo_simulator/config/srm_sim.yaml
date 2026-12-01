@@ -6,7 +6,9 @@
 # 场地世界名。先在 srm27_gazebo_simulator/worlds/<world>.sdf 里找，
 # 找不到再到本包 resource/worlds/<world>_world.sdf 找。
 # 可选：rmuc_2025 / rmuc_2024 / rmul_2024 / rmul_2025 / srm_empty / empty
-world: "rmuc_2025"
+world: rmuc_2027
+# 显式选择未配对的地图时，沿用旧版仿真底图。
+legacy_world: rmuc_2025
 
 # 世界 SDF 绝对路径。留空表示按上面的规则自动解析。
 world_sdf: ""

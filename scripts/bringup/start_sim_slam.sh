@@ -11,7 +11,7 @@
 #                          slam_toolbox ──► 2D 栅格 map（另存 pgm/yaml）
 #
 # 用法:
-#   ./scripts/bringup/start_sim_slam.sh                        # 默认 rmuc_2025 世界, 底盘与云台都不转
+#   ./scripts/bringup/start_sim_slam.sh                        # 默认 2027 UC 世界，底盘和云台静止
 #   ./scripts/bringup/start_sim_slam.sh -w rmuc_2025           # 指定世界
 #   ./scripts/bringup/start_sim_slam.sh -w rmuc_2025 --no-gui  # 关掉 Gazebo GUI，省一大半 GPU
 #   ./scripts/bringup/start_sim_slam.sh --no-clean             # 不清理上次残留
@@ -66,7 +66,7 @@ PCD_DATA_DIR="$DATA_DIR/generated_pcd/point_lio"
 export SRM27_PCD_DIR="$PCD_DATA_DIR"
 mkdir -p "$PCD_DATA_DIR"
 
-WORLD="${WORLD:-rmuc_2025}"
+WORLD="${WORLD:-}"
 USE_GUI="${USE_GUI:-false}"
 USE_RVIZ="${USE_RVIZ:-True}"
 PARAMS_FILE="${PARAMS_FILE:-}"
@@ -296,7 +296,7 @@ if [ "$DRY_RUN" != "1" ] && [ -f "$PCD_SRC" ]; then
 fi
 
 log ""
-log "========== SRM27 仿真 SLAM 建图 (世界: $WORLD) =========="
+log "========== SRM27 仿真 SLAM 建图 (世界: ${WORLD:-默认场地}) =========="
 log "工作空间  : $WS_DIR"
 log "参数文件  : $PARAMS_FILE"
 log "Gazebo GUI: $USE_GUI      RViz: $USE_RVIZ"
@@ -314,10 +314,10 @@ fi
 log ""
 
 # 云台转速必须传给这里：Gazebo 是单独一条命令拉起的，漏了就一直用 launch 默认值。
-GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
+GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
 RVIZ_ARG=""
 [ "$USE_RVIZ" = "False" ] && RVIZ_ARG=" rviz:=false"
-SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py namespace:=${ROBOT_NS} world:=${WORLD} params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
+SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
 
 log "[1/4] Gazebo 世界 + 车 + 传感器桥..."
 open_term "SRM27 建图-Gazebo" "$GAZEBO_CMD"
