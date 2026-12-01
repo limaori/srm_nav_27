@@ -215,8 +215,7 @@ void SentryBehaviorServer::initRefereeInputs()
     "global_costmap/costmap", "nav_globalCostmap", costmap_qos);
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node()->get_clock());
-  // Use the server's namespace and TF remaps from the start. The implicit
-  // listener node can miss the map frame during the first short sim goal.
+  // 从一开始就复用服务端的命名空间和 TF 重映射；隐式监听节点在仿真首个短目标期间容易漏掉 map 帧。
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node(), true);
   map_pose_timer_ = node()->create_wall_timer(
     std::chrono::milliseconds(100), [this]() {

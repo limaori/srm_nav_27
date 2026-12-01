@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one stress scenario against the normal SRM27 Gazebo and Nav2 launch."""
+"""针对标准 SRM27 Gazebo 与 Nav2 启动链路执行单项压测场景。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -439,7 +439,7 @@ def finish_goal(trace, flight, points, timeout=34, park_seconds=0.8):
                        if len(positions) else None for p in points]
     visited = 0
     if len(points) > 1:
-        # Match the route-aware BT's 1 m approach radius at the intermediate points.
+        # 与路线感知行为树在中间航点采用相同的 1 m 接近判定半径。
         for xy in positions:
             if visited < len(points) - 1 and np.linalg.norm(xy - points[visited][:2]) <= 1.0:
                 visited += 1
@@ -461,7 +461,7 @@ def navigate(trace, client, kind, points, **kwargs):
 
 def waypoint_test(trace, to_pose, through, routes, result):
     result["continuous"] = navigate(trace, through, NavigateThroughPoses, routes["patrol"], timeout=45)
-    # Reverse the route and interrupt it while the base is translating.
+    # 反转巡逻路线并在底盘平动过程中触发取消打断。
     points = list(reversed(routes["patrol"][:-1]))
     handle, future, feedback, start = begin_goal(trace, through, NavigateThroughPoses, points)
     trace.wait(lambda: trace.speed >= 2.0 or future.done(), 25, "cruise speed")
@@ -494,7 +494,7 @@ def waypoint_test(trace, to_pose, through, routes, result):
         for a, b in zip(transition, transition[1:]) if b[0] - a[0] >= 0.015
     ])
     if trace.tf_buffer is not None:
-        # Sending the next NavigateToPose is how RViz preempts an active click goal.
+        # RViz 点击发送新的 NavigateToPose 也是通过直接发新目标来抢占当前点击目标。
         _, old, _, _ = begin_goal(trace, to_pose, NavigateToPose, [routes["patrol"][0]])
         trace.wait(lambda: trace.speed >= 1.0 or old.done(), 25, "moving before replacement goal")
         if old.done():
@@ -540,7 +540,7 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
     xy = np.array(scene["center"])
     dims = np.array(scene["size"])
     if detour:
-        # Leave enough corridor width for the full COS envelope beside the wall.
+        # 挡墙旁保留足够通道宽度，以容纳完整的 COS 车体包络。
         dims[0] = 0.42
     trace.watch_costmap = (xy, dims + 0.20, np.array(spawn))
     trace.elapsed(0.5)
@@ -615,8 +615,7 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
         geometry = load_geometry()
         collision = geometry["collision"]
         half = np.asarray(geometry["chassis"]["size_xy"]) / 2
-        # These fixtures keep the gimbal locked. Project the chassis bounds, padded
-        # for roll/pitch, onto the wall axes so the spinning radius is not mistaken for contact.
+        # 这些工装场景锁定云台；按当前航向把底盘边界（加俯仰/横滚余量）投影到墙体坐标轴，避免把小陀螺包络半径误算成碰撞。
         clearance = []
         for row in window:
             a = abs(cos(row[4]))
@@ -629,7 +628,7 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
         result["obstacle"]["min_footprint_separation_m"] = min(clearance, default=None)
     if detour:
         return
-    # Also exercise the configured BackUpFreeSpace plugin itself through its Action server.
+    # 同时直接通过 Action 服务端测试配置好的 BackUpFreeSpace 插件本身。
     start = trace.now
     start_xy = trace.xy
     goal = BackUp.Goal()

@@ -296,7 +296,7 @@ def test_frame_jump_limits_account_for_a_single_missing_frame():
     profile = SimpleNamespace(max_frame_jump_pos=1.0, max_frame_jump_yaw=0.5,
                               frame_jump_reference_period=0.05)
     assert ZlioBridge._frame_jump_limits(profile, 0.05) == (1.0, 0.5)
-    # Reproduce the accepted-pose intervals observed during UL motion and evasion.
+    # 复现 UL 运动与避障过程中实测到的合法位姿时间间隔。
     for dt, yaw in ((0.09, 0.540), (0.094, 0.578)):
         _, limit = ZlioBridge._frame_jump_limits(profile, dt)
         assert 0.5 < yaw < limit

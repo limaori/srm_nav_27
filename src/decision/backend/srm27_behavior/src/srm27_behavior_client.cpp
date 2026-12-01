@@ -45,7 +45,7 @@ SentryBehaviorClient::SentryBehaviorClient(const rclcpp::NodeOptions & options)
                  rclcpp::Time(status.goal_info.stamp).nanoseconds() >= startup_stamp_ns_);
         }))
       {
-        timer_->cancel();  // A status confirms delivery even if the goal response was lost.
+        timer_->cancel();  // 即使目标响应丢包，收到状态更新也足以确认目标已送达。
       }
     });
 }

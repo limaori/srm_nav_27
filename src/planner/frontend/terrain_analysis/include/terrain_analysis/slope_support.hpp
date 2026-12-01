@@ -9,9 +9,8 @@
 namespace terrain_analysis
 {
 
-// Upper bound on local ground elevation from lower, nearby returns.
-// A continuous ramp can reach this bound. A vertical face beside a lower
-// return still leaves a positive obstacle height, even on sloped ground.
+// 基于邻近更低地面回波推算局部允许的地面高程上限。
+// 连续斜坡的点云会落在此上限附近；垂直台阶旁的低点旁侧仍会留下正的障碍高度（即使处在坡地上）。
 class SlopeSupport
 {
 public:
@@ -65,8 +64,7 @@ public:
         }
         const double rise = slope_ * distance;
         const double height_difference = z - cell.z;
-        // A plausible height bound alone is not evidence of a ramp. Require
-        // intermediate returns along a grade, even when the step foot is occluded.
+        // 仅有符合坡度上限的高度差还不足以认定为斜坡；即使台阶脚部被遮挡，也必须存在沿坡面分布的中间支撑点。
         if (distance <= 2.5 * cell_size_ &&
             height_difference >= 0.025 && height_difference <= rise + 0.015)
         {

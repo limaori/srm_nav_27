@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure point-to-triangle residuals in the existing 2027 map frame."""
+"""在现有 2027 地图坐标系下测量点云到三角网格的表面残差。"""
 
 import argparse
 import json
@@ -37,7 +37,7 @@ def xyz(path):
 
 
 def ul_tunnel(mesh, scene):
-    """Audit the actual collision surface and the navigation decision at its midpoint."""
+    """核验 UL 横梁真实碰撞表面及其正下方中点的导航通行判定。"""
     starts = np.array([[3.4, 7.75, 0.16], [3.4, 7.75, 0.26], [3.8, 7.75, -0.03]])
     directions = np.array([[1, 0, 0], [1, 0, 0], [0, 0, 1]])
     points, ids, _ = mesh.ray.intersects_location(starts, directions)
@@ -101,7 +101,7 @@ def main():
         local = Rotation.from_euler("xyz", lidar["rpy"]).apply(source + [0, 0, lidar["scan_offset_z"]])
         local += np.asarray(lidar["xyz"]) - yaw_origin
         field = robot_rotation.apply(local) + robot_at
-        # Steel plate extends 350 mm along X, over an 800 mm open aisle.
+        # 钢板沿 X 向宽 350 mm，横跨在 800 mm 宽的通道上方。
         bounds_min = np.array([3.615, 7.36, 0.245])
         bounds_max = np.array([3.985, 8.16, 0.276])
         beam = field[((field >= bounds_min) & (field <= bounds_max)).all(axis=1)]

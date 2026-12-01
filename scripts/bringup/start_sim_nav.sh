@@ -780,8 +780,8 @@ case "$MAP_STEM" in
     ;;
 esac
 if [[ -n "$SIM_CONFIG_OVERRIDE" && "$WORLD" = "$GZ_WORLD" ]]; then
-  # Use the projection paired with this scene, including a regenerated
-  # profile passed through --sim-config. An unrelated explicit map wins.
+  # 使用当前场景配套的通行投影图（包括通过 --sim-config 传入的重生成配置）；
+  # 若用户另外显式指定了不相关的地图，则以显式地图为准。
   SCENE_NAV_MAP="$(python3 - "$SIM_CONFIG_OVERRIDE" <<'PYEOF'
 from pathlib import Path
 import sys
@@ -1478,8 +1478,7 @@ else
 fi
 start_once "SRM27 导航 + 速度出口 + RViz" "$NAV_PATTERN" "$NAV_CMD"
 
-# Action discovery and rotation_cmd subscriptions are available before Nav2
-# activation. LIO also needs a stationary robot until its TF is usable.
+# Nav2 激活前动作发现和 rotation_cmd 订阅即可用；在 LIO TF 可用前也需要保持车体静止。
 BT_NAV_NODE="$(printf '%q' "/${ROBOT_NS}/bt_navigator")"
 NAV_ACTIVE_CHECK="timeout 3 ros2 lifecycle get $BT_NAV_NODE 2>/dev/null | grep -Fqx 'active [3]'"
 if [ -n "$BEHAVIOR_TREE" ]; then

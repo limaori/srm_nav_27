@@ -210,9 +210,7 @@ class SimulationGroundTruthOdometry(Node):
             )
             origin_yaw = yaw
             if self.scene_origin is not None:
-                # The gimbal can already be spinning on the first nonzero sample.
-                # These scenes share the world coordinate system, including
-                # vertical datum. A raised spawn must not shift lidar heights.
+                # 在首个非零采样到来时云台可能已经开始旋转；此外这些场景共用同一套世界坐标系与高程基准，抬高的出生点不应偏移雷达高度。
                 x, y, origin_yaw = self.scene_origin
                 origin_position = (x, y, 0.0)
             self.initial_pose = (origin_position, rpy_to_quaternion(0.0, 0.0, origin_yaw))

@@ -793,8 +793,7 @@ class ZlioBridge(Node):
         self._publish(msg, pose_pub, stamp, cloud_pose=cloud_pose)
 
     def _frame_jump_limits(self, dt):
-        # An isolated empty-cloud frame can double the interval between usable poses.
-        # Bound the allowance at two periods so a longer gap cannot mask an arbitrary jump.
+        # 偶发单帧空点云会让相邻可用位姿时间间隔翻倍；将放宽上限卡在两倍周期，防止长间隔掩盖异常跳变。
         period = self.frame_jump_reference_period
         scale = min(2.0, max(1.0, dt / period)) if period > 0.0 else 1.0
         return self.max_frame_jump_pos * scale, self.max_frame_jump_yaw * scale

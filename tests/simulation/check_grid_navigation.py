@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a running simulation scene via Nav2 and Gazebo truth odometry."""
+"""通过 Nav2 与 Gazebo 真值里程计联合检查正在运行的仿真场景。"""
 
 import argparse
 import json
@@ -165,7 +165,7 @@ def main():
             wait(lambda: len(spawn_scan_ranges) >= 5, 15, "five settled lidar scans")
             ranges = np.concatenate(spawn_scan_ranges)
             spawn_scan_ranges = None
-            # The spawn clearances and the ground height put world hits beyond this range.
+            # 出生点周围净空与地面高度已经把场地撞击点挡在该距离之外。
             near = int(np.count_nonzero(ranges < 0.45))
             result["spawn_lidar"] = {
                 "finite_returns": len(ranges), "near_returns_below_0_45_m": near,

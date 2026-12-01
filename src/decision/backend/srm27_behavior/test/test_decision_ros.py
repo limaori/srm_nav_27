@@ -218,7 +218,7 @@ class Arena:
                 return action.Result()
             if bytes(handle.goal_id.uuid) == self.finishing_goal:
                 handle.succeed()
-                # Deliver the terminal result after the negative cancel response.
+                # 等待拒绝取消的响应发出后再返回终态结果。
                 time.sleep(0.15)
                 self.events.append({"event": "succeeded", "seq": seq})
                 return action.Result()

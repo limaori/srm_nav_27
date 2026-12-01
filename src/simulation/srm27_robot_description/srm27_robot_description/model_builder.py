@@ -45,7 +45,7 @@ __all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path"]
 DEFAULT_PLUGIN_LIBRARY = "libsrm_velocity_system.so"
 DEFAULT_PLUGIN_NAME = "srm27::gazebo::systems::SrmVelocitySystem"
 
-# Environment geometry is visible to the lidar. The GUI still renders robot visuals.
+# 环境几何对激光雷达可见（visibility_flags=1），GUI 中仍正常渲染机器人外观（visibility_flags=2）。
 LIDAR_VISIBILITY_MASK = 1
 ROBOT_VISIBILITY_FLAGS = 2
 

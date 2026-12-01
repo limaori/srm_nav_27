@@ -1,4 +1,4 @@
-"""Project a single, spawn-connected driving surface from the CAD triangles."""
+"""从 CAD 三角网格投影出单层且与出生点连通的可行驶表面。"""
 
 from collections import deque
 import math
@@ -10,7 +10,7 @@ from step_field_mesh import triangles_and_normals
 
 
 def vertical_hits(triangles, shape, origin, resolution):
-    """Intersect one vertical ray per map cell, retaining the surface orientation."""
+    """对每个地图栅格发射一条垂直射线求交，保留表面法向 Z 分量。"""
     triangles, normals = triangles_and_normals(triangles)
     hits = []
     upper = np.asarray(shape[::-1]) - 1
@@ -40,7 +40,7 @@ def vertical_hits(triangles, shape, origin, resolution):
 
 
 def supported_surface(hits, shape, vehicle_height, slope_deg, coating=0.016):
-    """Select the lowest surface with a clear, signed vertical interval above it."""
+    """选择上方具有足够净空（由有向表面交点界定）的最低可支撑地面。"""
     cell = hits[:, 0].astype(int)
     elevations = np.full(math.prod(shape), np.nan)
     overhead = np.full_like(elevations, np.nan)
@@ -50,7 +50,7 @@ def supported_surface(hits, shape, vehicle_height, slope_deg, coating=0.016):
         _, z, nz = hits[low:high].T
         index = cell[low]
         for i in np.flatnonzero(nz >= minimum_normal):
-            # Combine near-coplanar finishes, keeping the highest reachable top.
+            # 合并近似共面的表层装饰（如贴地涂层），取其中最高的有效支撑顶面。
             j = np.searchsorted(z, z[i] + coating, side="right")
             ground = z[i:j][nz[i:j] >= minimum_normal].max()
             if j == len(z):
@@ -58,8 +58,7 @@ def supported_surface(hits, shape, vehicle_height, slope_deg, coating=0.016):
                 break
             following = nz[j:np.searchsorted(z, z[j] + 0.001, side="right")]
             if (following < 0).any():
-                # A downward surface is the underside of a real roof. An
-                # upward-only crossing is the top of a solid beneath it.
+                # 法向朝下的面才是真正顶棚的下表面；只有朝上的面则属于下方实体顶面。
                 gap = z[j] - ground
                 if not np.isfinite(overhead[index]):
                     overhead[index] = gap
@@ -70,7 +69,7 @@ def supported_surface(hits, shape, vehicle_height, slope_deg, coating=0.016):
 
 
 def block_wall_cells(triangles, elevation, origin, resolution, height, step):
-    """Cover near-vertical panels whose horizontal projection can miss every ray."""
+    """补齐仅靠格心垂直射线可能漏检的近垂直薄壁或侧板。"""
     tris, normals = triangles_and_normals(triangles)
     candidates = (abs(normals[:, 2]) < 0.12) & (np.ptp(tris[:, :, 2], axis=1) > step)
     blocked = np.zeros(elevation.shape, dtype=bool)
@@ -108,8 +107,7 @@ def block_wall_cells(triangles, elevation, origin, resolution, height, step):
             hi = np.minimum(1.0, projection + reach)
             low = a[2] + lo * (b[2] - a[2])
             high = a[2] + hi * (b[2] - a[2])
-            # Ground contact uses the edge's height inside the cell, not a
-            # triangle endpoint elsewhere on a long inclined seam.
+            # 接地高度判定取该边落在当前栅格内的真实插值高度，避免长斜边另一端的高点误判。
             blocked[y, x] |= (reach2 >= 0) & (lo <= hi) & (
                 np.maximum(low, high) > ground + step) & (
                 np.minimum(low, high) < ground + height - 0.002)
@@ -132,8 +130,7 @@ def reachable_surface(elevation, starts, step_limit):
                     and abs(elevation[j, i] - height) <= step_limit):
                 free[j, i] = True
                 queue.append((j, i))
-    # A 2D planner cannot distinguish two adjacent reachable tiers. Keep the
-    # lip of a drop blocked even when both tiers connect by a ramp elsewhere.
+    # 二维规划器无法区分相邻的两个不同高度层；即使两者通过别处斜坡相连，落差边缘也必须保持封堵。
     blocked = np.zeros_like(free)
     delta = elevation[1:, :] - elevation[:-1, :]
     blocked[1:, :] |= free[:-1, :] & (delta > step_limit)

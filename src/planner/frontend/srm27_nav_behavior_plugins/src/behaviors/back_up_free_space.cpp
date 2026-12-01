@@ -335,8 +335,7 @@ bool BackUpFreeSpace::isCollisionFree(
     predicted.x += vx * dt;
     predicted.y += vy * dt;
     if (escaping_margin) {
-      // The padded footprint already overlaps. Every step must increase or
-      // maintain raw obstacle clearance, and the first step must move away.
+      // 膨胀足迹已经与障碍重叠；后续每一步都必须保持或增大原始障碍净空，且第一步必须向外远离。
       const auto next = field.query(predicted.x, predicted.y);
       if (!next.valid || next.distance + 1.0e-6 < last_distance ||
         (i == 1 && next.distance <= last_distance + 1.0e-6))

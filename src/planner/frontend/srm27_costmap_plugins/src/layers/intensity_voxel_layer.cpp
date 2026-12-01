@@ -45,7 +45,7 @@ void IntensityVoxelLayer::onInitialize()
   max_obstacle_height_ = node->get_parameter(name_ + ".max_obstacle_height").as_double();
   combination_method_ = node->get_parameter(name_ + ".combination_method").as_int();
 
-  // A lifecycle cleanup recreates the layer but keeps parameters on the costmap node.
+  // 生命周期 cleanup 会重建图层实例，但参数仍保留在代价地图节点上，需复用已声明参数。
   const auto read_parameter = [this, &node](const std::string & name, auto value) {
       declareParameter(name, rclcpp::ParameterValue(value));
       node->get_parameter(getFullName(name), value);

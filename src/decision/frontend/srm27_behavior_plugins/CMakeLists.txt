@@ -70,8 +70,7 @@ foreach(plugin_lib ${SRM27_BEHAVIOR_PLUGIN_LIBS})
   target_compile_definitions(${plugin_lib} PRIVATE BT_PLUGIN_EXPORT)
 endforeach()
 
-# Keep the PoseStamped port converters local to the two plugins that define
-# them. A previously loaded plugin can otherwise interpose a generic converter.
+# 将 PoseStamped 端口转换器限制在定义它们的两个插件内部，避免先加载的插件介入通用转换器。
 set_target_properties(pub_nav2_goal send_nav2_goal PROPERTIES VISIBILITY_INLINES_HIDDEN ON)
 
 # 决策服务端的 plugins 参数按 share/<包>/bt_plugins 目录枚举并 dlopen。

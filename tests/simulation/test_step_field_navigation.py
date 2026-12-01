@@ -1,4 +1,4 @@
-"""Regression tests for official STEP navigation projection."""
+"""官方 STEP 导航通行面投影回归测试。"""
 
 from argparse import Namespace
 import hashlib

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the official 2027 field STEP into Fortress geometry and a driving grid."""
+"""将官方 2027 场地 STEP 转换为 Gazebo Fortress 三维模型与二维通行栅格。"""
 
 import argparse
 from collections import Counter
@@ -32,7 +32,7 @@ SCENES = {
         "rotation": np.eye(3),
         "translation_m": [13.999989, 6.377222, 1.850921],
         "deflection_mm": 3.0,
-        # Inside the 4.2.1 starting hexagon, east of the base pedestal.
+        # 位于 4.2.1 规则规定的基地东侧六边形启动区内。
         "spawn": [3.825, 8.025],
         "additional_driving_seeds": [[23.325, 7.925]],
         "slope_aware_terrain": True,
@@ -47,13 +47,12 @@ SCENES = {
         "goal": [6.825, 2.825],
     },
 }
-# UC definitions with high-detail imported fixtures. Ramps, floor, arch
-# openings and plain wall definitions retain their explicit triangulation.
+# UC 中包含高精度外购件/装饰件的零件定义编号；坡道、地面、拱门通道及纯墙体保留原始三角化精度。
 UC_DETAIL = {7, 8, 9, 16, 17, 27, 31, 32, 55, 56, 64, 65}
 
 
 def projection_parameters(args):
-    # The offline converter also runs without a sourced ROS environment.
+    # 离线转换工具在未 source ROS 环境的 Python 中也能直接运行。
     sys.path.insert(0, str(ROOT / "src/simulation/srm27_robot_description"))
     from srm27_robot_description import get_geometry_file, load_geometry
 
@@ -85,8 +84,7 @@ def projection_parameters(args):
 
 
 def compact_detail(triangles, budget):
-    # Weld at a sub-millimetre grid for connected pieces. Keep broad, thin
-    # panels as well as closed bodies and drop only tiny detached islands.
+    # 对连通部分在亚毫米网格上焊接顶点，保留宽大薄板和封闭实体，只丢弃极小的游离碎片。
     vertices, indices = np.unique(
         np.round(triangles.reshape(-1, 3), 2), axis=0, return_inverse=True)
     faces = indices.reshape(-1, 3).astype(np.int32)
@@ -104,8 +102,7 @@ def compact_detail(triangles, budget):
     points, reduced = simplify(vertices.astype(np.float64), faces, target_count=budget)
     if len(reduced) <= budget:
         return points[reduced].astype(np.float32)
-    # QEM preserves every disconnected sheet, including imported engraving
-    # and hardware surfaces. Cluster the remaining detail in metric cells.
+    # QEM 会保留每一块不连通的薄片（含导入的刻字与五金面）；再按毫米体素聚类剩余细节。
     vertices, used = np.unique(reduced, return_inverse=True)
     points = points[vertices]
     reduced = used.reshape(-1, 3)
@@ -123,7 +120,7 @@ def compact_detail(triangles, budget):
         merged = faces[keep][index]
         if len(merged) <= budget:
             return centers[merged].astype(np.float32)
-    # Do not coarsen above 60 mm merely to reach a per-fixture target.
+    # 不为了凑单件面数预算而将聚类尺度放大到 60 mm 以上。
     return centers[merged].astype(np.float32)
 
 
@@ -135,11 +132,10 @@ def prepare_meshes(map_name, definitions):
             visual = compact_detail(source, 3500)
             collision = compact_detail(source, 1400)
         elif map_name == "rmuc_2027" and number == 54:
-            # Keep this structural assembly at much higher resolution than
-            # internal devices because it forms the driveable corner decks.
+            # 该结构件构成可行驶角落平台，需保留明显高于内部器件的网格分辨率。
             visual = collision = compact_detail(source, 18000)
         elif map_name == "rmul_2027" and number == 3:
-            # The standalone perimeter cap shell in this source is reversed.
+            # 该源零件中单独的外围封盖壳体法向朝反，翻转绕序。
             visual = collision = source[:, [0, 2, 1]]
         else:
             visual = collision = source
@@ -166,8 +162,7 @@ def field_assets(map_name, output, meshes, instances, scene):
     world = ET.parse(SIMULATOR / "worlds/srm_empty.sdf").getroot()
     arena = world.find("world")
     arena.remove(arena.find("model[@name='ground_plane']"))
-    # Fortress exposes the directional-light marker to the GPU lidar.
-    # Its position does not affect lighting direction or intensity.
+    # Fortress 会将方向光标记暴露给 GPU 雷达，将其移到高处，且位置不影响光照方向与强度。
     arena.find("light[@type='directional']/pose").text = "0 0 100 0 0 0"
     model = ET.SubElement(arena, "model", name="official_field")
     ET.SubElement(model, "static").text = "true"
@@ -194,9 +189,8 @@ def field_assets(map_name, output, meshes, instances, scene):
     placed, _ = triangles_and_normals(np.concatenate(collision))
     collision_audit = {}
     if map_name == "rmul_2027":
-        # The source has a detached 7–11 mm graphic layer over the continuous
-        # z=0 floor. Its side faces catch rotating wheels in Fortress. Keep
-        # the graphic visible and use the underlying deck for contact.
+        # 源模型在 z=0 连续底板上叠加了 7–11 mm 厚的游离地面装饰壳，其侧面在 Fortress 中会绊住车轮；
+        # 保留装饰壳用于视觉展示，物理碰撞交由下方连续底板承担。
         z = placed[:, :, 2]
         overlay = (z.min(axis=1) >= 0.0065) & (z.max(axis=1) <= 0.012)
         collision_audit["removed_floor_overlay_triangles"] = int(overlay.sum())
@@ -322,7 +316,7 @@ def main():
         candidate = Path(work)
         import_scene(args.map, args.source, candidate, definitions, instances, projection, args.audit_grid)
         output.mkdir(exist_ok=True)
-        # A failed import leaves the existing world and resources usable.
+        # 导入失败时不覆盖现有场地的 world 与资源文件。
         for path in candidate.iterdir():
             path.replace(output / path.name)
 

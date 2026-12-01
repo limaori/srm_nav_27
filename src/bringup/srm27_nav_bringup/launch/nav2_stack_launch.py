@@ -50,7 +50,7 @@ from srm_speed_limits import AUTO, SpeedLimitParams  # noqa: E402
 
 
 class MincoPlannerParams(RewrittenYaml):
-    """Bind the planner and controller to the same active path in topic mode."""
+    """在 topic 模式下将规划器与控制器绑定到同一条激活轨迹上。"""
 
     def perform(self, context):
         path = super().perform(context)
@@ -76,7 +76,7 @@ class MincoPlannerParams(RewrittenYaml):
             grid["plugin"] = minco_plugin
             grid["yastar_plugin_name"] = "yastar"
 
-        # Copy the effective settings. Shared YAML objects would emit aliases that rcl rejects.
+        # 深拷贝生效配置；若复用共享 YAML 对象会生成 rcl 不接受的 YAML 别名。
         for key in (
             "base_frame", "odom_topic", "planning_horizon", "path_centering_max_displacement",
             "terminal_reached_radius", "goal_change_tolerance", "state_timeout",

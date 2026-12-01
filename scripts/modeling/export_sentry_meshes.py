@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export the retained exterior of the soyo STEP assembly as link-local binary STL."""
+"""从 soyo 哨兵 STEP 装配体中导出各连杆局部坐标系下的二进制 STL 网格。"""
 
 import argparse
 import hashlib
@@ -28,9 +28,9 @@ import yaml
 
 
 DESCRIPTION = Path(__file__).resolve().parents[2] / "src/simulation/srm27_robot_description"
-# STEP +Y points down. The chassis front in this assembly is -Z.
+# STEP 中 +Y 朝下，且该装配体中底盘前向为 -Z。
 CAD_TO_ROS = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
-# The STEP tire cylinders have radius 64 mm and axle height 63.655 mm.
+# STEP 轮胎圆柱半径为 64 mm，轮轴高度为 63.655 mm，上移 0.345 mm 对齐地面。
 GROUND_SHIFT_M = np.array([0, 0, 0.000345])
 MAX_TRIANGLES = 120_000
 MAX_BYTES = 15_000_000
@@ -138,7 +138,7 @@ def geometry_meshes(parts, specs, wheel_paths, geometry, deflection):
             if name == "gimbal_yaw":
                 points -= yaw_origin
         else:
-            # The STEP housing uses Z as forward, X as left and Y as up.
+            # 该零件在 STEP 中以 Z 为前向、X 为左向、Y 为上向。
             points = ((points - sensor_origin) @ sensor_rotation)[:, :, [2, 0, 1]] / 1000
         meshes[name] = points
     for name, (tire, hub) in wheel_paths.items():
@@ -150,7 +150,7 @@ def geometry_meshes(parts, specs, wheel_paths, geometry, deflection):
 def stl_data(name, triangles):
     budget = DECIMATION_TARGETS.get(name, 8_000)
     if len(triangles) > budget:
-        # Weld shared STEP-face vertices before quadric decimation.
+        # 二次误差简化（QEM）前先焊接 STEP 面之间的共享顶点。
         vertices, index = np.unique(triangles.reshape(-1, 3).round(6), axis=0, return_inverse=True)
         faces = index.reshape(-1, 3)
         faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
@@ -171,8 +171,7 @@ def stl_data(name, triangles):
 
 
 def chassis_collision_mesh(triangles):
-    # Keep the CAD height of each extremum. Extruding the XY outline down to
-    # the lowest part fills space below the bumpers and clips ramp crests.
+    # 保留原始 CAD 各极值点的真实高度；若将 XY 轮廓整体向下拉伸到最低点，会填实护杠下方空隙并剐蹭坡顶。
     points = np.unique(triangles.reshape(-1, 3).round(6), axis=0)
     hull = ConvexHull(points)
     faces = hull.simplices.copy()
@@ -231,7 +230,7 @@ def main():
         }
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(f"{len(exported)} meshes, {total_triangles} triangles, {total_bytes} bytes")
-    # Keep the XCAF document alive until all selected occurrences have been tessellated.
+    # 保持 XCAF 文档存活，直到所有选中实例都完成三角化再释放。
     del document
 
 

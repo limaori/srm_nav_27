@@ -106,7 +106,7 @@ def _launch_setup(context):
         context
     ).lower() in ("1", "true", "yes")
 
-    # GPU lidar still needs Ogre rendering when running without a display server.
+    # 在无显示服务器环境下运行无头仿真时，GPU 雷达仍需要开启 Ogre 渲染。
     gz_flags = "" if gui else " -s --headless-rendering"
     if run_immediately:
         gz_flags += " -r"

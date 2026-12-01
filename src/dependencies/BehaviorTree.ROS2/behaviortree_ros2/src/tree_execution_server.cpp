@@ -165,8 +165,7 @@ rclcpp_action::CancelResponse TreeExecutionServer::handle_cancel(
 void TreeExecutionServer::handle_accepted(
     const std::shared_ptr<GoalHandleExecuteTree> goal_handle)
 {
-  // A failed ROS goal response can prevent this callback from running. Claim
-  // execution here so failed delivery cannot leave the server permanently busy.
+  // ROS 目标响应失败可能导致后续回调不再触发；在此原子抢占执行权，防止失败投递让服务端永久处于忙碌态。
   if(p_->executing.exchange(true))
   {
     auto result = std::make_shared<ExecuteTree::Result>();

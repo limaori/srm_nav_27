@@ -1,4 +1,4 @@
-"""OCCT assembly traversal and compact, metre-based Gazebo STL output."""
+"""遍历 OCCT 装配体并导出紧凑、以米为单位的 Gazebo STL 网格。"""
 
 from collections import Counter
 
@@ -73,8 +73,7 @@ def read_assembly(source, deflection_mm):
     document = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
     if reader.ReadFile(str(source)) != IFSelect_RetDone or not reader.Transfer(document):
         raise ValueError(f"could not read STEP assembly {source}")
-    # The XCAF document owns the transferred topology. Release the STEP entity graph
-    # before meshing, especially for the 624 MiB UC assembly.
+    # 转换后的拓扑由 XCAF 文档持有，三角化前先释放 STEP 实体图，避免 624 MiB 的 UC 装配占满内存。
     del reader
     tool = XCAFDoc_DocumentTool.ShapeTool_s(document.Main())
     roots = TDF_LabelSequence()

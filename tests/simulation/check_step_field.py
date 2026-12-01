@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture real Fortress laser returns or a physical traversal of a STEP feature."""
+"""采集 Fortress 实际雷达回波，或检查车辆物理穿过指定 STEP 结构的过程。"""
 
 import argparse
 import json

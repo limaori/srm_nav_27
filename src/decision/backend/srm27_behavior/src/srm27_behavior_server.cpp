@@ -414,8 +414,7 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
         bb->set("guard_ready", response && response->results.size() == 1 && response->results[0].successful);
         guard_future_ = {};
       } else if (now >= guard_retry_at_) {
-        // Discovery can lose the first response. Keep motion disabled until
-        // the mux actually confirms the guard, and discard the expired request.
+        // 服务发现阶段可能丢失首次响应；在 mux 确认守卫开启前保持禁行，并清理超时未决请求。
         guard_client_->remove_pending_request(guard_request_id_);
         guard_future_ = {};
       }

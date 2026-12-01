@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expose a map-specific test patrol through the existing behavior-tree search path."""
+"""通过现有行为树搜索路径为指定地图暴露一条测试巡逻路线。"""
 
 import argparse
 import json

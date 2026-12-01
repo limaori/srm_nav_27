@@ -132,8 +132,7 @@ SensorScanGenerationNode::SensorScanGenerationNode(const rclcpp::NodeOptions & o
 
   laser_cloud_sub_.subscribe(this, "registered_scan", qos_profile);
   if (!external_odom_frame.empty()) {
-    // Ground truth owns odom and its TF. Wait asynchronously for the exact
-    // sensor timestamp instead of pairing the scan with a nearby odometry pose.
+    // 外部真值节点管理 odom 及其 TF；异步等待与雷达严格同时间戳的 TF，避免误配成相近时刻的里程计位姿。
     tf_buffer_->setCreateTimerInterface(std::make_shared<tf2_ros::CreateTimerROS>(
         get_node_base_interface(), get_node_timers_interface()));
     cloud_tf_filter_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::PointCloud2>>(

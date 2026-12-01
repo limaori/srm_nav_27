@@ -459,10 +459,10 @@ inline NodeStatus RosActionNode<T>::tick()
           future_goal_handle_, nodelay);
       if(ret != rclcpp::FutureReturnCode::SUCCESS)
       {
-        // Service response deadlines must survive a /clock start, jump or pause.
+        // 服务响应超时计时基于 steady_clock，避免被 /clock 启动、跳变或暂停干扰。
         if((std::chrono::steady_clock::now() - time_goal_sent_) > server_timeout_)
         {
-          // Acceptance may have reached the server even when its response is lost.
+          // 即使接受响应丢包，目标也可能已经送达服务端，解锁后发取消再报错。
           lock.unlock();
           cancelGoal();
           return CheckStatus(onFailure(SEND_GOAL_TIMEOUT));
@@ -576,8 +576,7 @@ inline void RosActionNode<T>::cancelGoal()
     throw BT::RuntimeError("Failed to cancel action server for ", action_name_);
   }
 
-  // A goal can finish before the cancel request. The terminal result and the
-  // cancel response are independent and may be taken in either order.
+  // 目标可能在取消请求前就已经结束；终态结果与取消响应彼此独立，可按任意顺序回收。
   const bool cancel_accepted = !future_cancel.get()->goals_canceling.empty();
   if(executor.spin_until_future_complete(future_result, server_timeout_) != SUCCESS ||
      future_result.get().code == rclcpp_action::ResultCode::UNKNOWN)

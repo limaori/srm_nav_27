@@ -818,8 +818,7 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: True                                  # 是否使用仿真时钟
-      # 20 Hz matches the simulated lidar. At 2.6 m/s a 10 Hz update period
-      # can leave an already visible new obstacle outside the braking check for another 0.26 m.
+      # 20 Hz 与仿真雷达频率一致；在 2.6 m/s 速度下，若采用 10 Hz 更新周期，已进入视野的新障碍会多延迟 0.26 m 才被制动校验看到。
       update_frequency: 20.0
       publish_frequency: 5.0                              # 代价地图发布频率（Hz）
       global_frame: odom                                  # 局部地图坐标系

@@ -25,8 +25,7 @@ float64[] yaw                   # 航向（rad，未做 unwrap 时可能跳变�
 float64[] vx                    # 速度 x（m/s，坐标系同 header.frame_id）
 float64[] vy                    # 速度 y（m/s）
 
-# Exact executable trajectory. Each segment uses local time and six coefficients
-# per axis in ascending order. The samples above remain available for diagnostics.
+# 精确可执行轨迹：每段采用局部时间及按升幂排列的 6 阶多项式系数；上方采样点仍保留用于诊断。
 float64[] piece_durations
 float64[] x_coefficients
 float64[] y_coefficients

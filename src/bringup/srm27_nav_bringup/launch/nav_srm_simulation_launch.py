@@ -97,7 +97,7 @@ def _as_bool(value):
 
 
 def _normalize_map_argument(context):
-    """Accept a map directory while passing map_server a YAML file."""
+    """支持传入地图目录参数，并实际向 map_server 传递对应的 YAML 文件路径。"""
     map_value = context.launch_configurations.get("map", "")
     world_value = context.launch_configurations.get("world", "rmuc_2025")
     if not map_value or not os.path.isdir(map_value):
@@ -321,8 +321,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     costmap = config[name][name]["ros__parameters"]
                     costmap["robot_radius"] = radius
                     if geometry.get("cad_visuals", True) and "intensity_voxel_layer" in costmap:
-                        # CAD lidar masks the robot. Clearing the padded planning footprint
-                        # would erase real obstacles just outside the chassis after braking.
+                        # CAD 雷达自身已经遮罩了车体区域；若再清除膨胀后的规划足迹，会在刹车后把紧贴车体外的真实障碍擦掉。
                         costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
                     if "inflation_layer" in costmap:
                         inflation = costmap["inflation_layer"]
@@ -355,7 +354,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     "GridBased planner")
             existing = planner.get("GridBased") or {}
             if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
-                pass  # Keep the selected wrapper and its nested YAstar configuration.
+                pass  # 保留已选中的 MincoPlanner 包装器及其嵌套的 YAstar 配置。
             elif existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
                 # 参数文件本身就是 YAstar（例如 maps/<图>/simulation/nav2_params_yastar.yaml）：
                 # 那份文件是调参现场，只补它没写的键，不用硬编码整段覆盖。

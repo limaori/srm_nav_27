@@ -831,8 +831,7 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
 
   if (path_request_pub_) {
     const auto & previous = path_request_.path;
-    // Nav2 refreshes stationary routes at 3 Hz. Pose timestamps and numerical
-    // jitter must not invalidate a solve still in progress for the same XY path.
+    // Nav2 会以 3 Hz 刷新静止路径；同一条 XY 路径上的位姿时间戳与数值抖动不应使进行中的求解失效。
     const bool same_route = previous.header.frame_id == _path.header.frame_id &&
       std::equal(
         previous.poses.begin(), previous.poses.end(), _path.poses.begin(), _path.poses.end(),
@@ -1635,9 +1634,7 @@ void MincoMpcController::refreshExternalTrajectory(const State2D & state, double
   const auto message = std::atomic_exchange(
     &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
   if (!message) {
-    // The external planner only publishes successful solutions. With no
-    // executable trajectory, let the existing clearance test distinguish a
-    // blocked start from an ordinary obstacle ahead, once per request period.
+    // 外部规划器仅在求解成功时发布轨迹；若尚未拿到可执行轨迹，每个请求周期按现有净空检查区分“起点被堵”与“前方普通障碍”。
     if (request_due && !std::atomic_load(&trajectory_)) {
       handlePlanningFailure(state, now_stamp);
     }

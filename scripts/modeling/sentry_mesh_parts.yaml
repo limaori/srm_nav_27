@@ -1,5 +1,4 @@
-# XCAF occurrence tags below the STEP root "soyo". Select visible skins, frame,
-# suspension covers and rolling elements. Internal electronics and fasteners are omitted.
+# STEP 根节点 "soyo" 下的 XCAF 实例路径，仅保留外壳、车架、悬挂罩与车轮；省略内部电控与紧固件。
 chassis:
   - [1, 1]
   - [1, 2]
@@ -76,8 +75,7 @@ gimbal_yaw:
   - [2, 63, 12]
 sensor_mount: [[2, 62, 3]]
 lidar: [[2, 62, 1], [2, 62, 2]]
-# Each wheel occurrence contains the tire and hub at 2/1/{5,9}; the other
-# subassembly stays fixed to the chassis. The occurrence supplies the axle.
+# 每个车轮实例在 2/1/{5,9} 处包含胎皮和轮毂；另一子装配固定在底盘上。这里的实例提供轮轴与转动部件。
 wheels:
   front_left: 120
   front_right: 123

@@ -107,8 +107,7 @@ bool NavigateThroughPosesAction::setGoal(Goal & goal)
         }
       }
       if (joined != waypoints.end()) {
-        // Continue after the occupied waypoint. Including it as the endpoint
-        // lets the controller report arrival before visiting the other points.
+        // 从被占用航点的下一个点继续；若将它留在末尾，控制器会在走完其余点前提前报抵达。
         std::rotate(waypoints.begin(), std::next(joined), waypoints.end());
         waypoints.pop_back();
       }
