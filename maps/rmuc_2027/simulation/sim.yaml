@@ -4,9 +4,9 @@ gui_config: ''
 gui: true
 robot:
   name: red_standard_robot1
-  x: 4.675
-  y: 8.075
-  z: 0.209654
+  x: 3.825
+  y: 8.025
+  z: 0.210964
   yaw: 0.0
 velocity:
   cmd_vel_topic: cmd_vel_sim
@@ -15,8 +15,8 @@ velocity:
   command_timeout: 2.0
   publish_rate: 200.0
 navigation_map: navigation.yaml
-terrain_vehicle_height: 0.39
 map_to_odom:
-  x: 4.675
-  y: 8.075
+  x: 3.825
+  y: 8.025
   yaw: 0.0
+terrain_max_ground_slope_deg: 25.0

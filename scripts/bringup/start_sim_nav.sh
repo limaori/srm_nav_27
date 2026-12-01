@@ -777,14 +777,12 @@ case "$MAP_STEM" in
       GZ_WORLD="$(read_world "$SIM_CONFIG")"
       WORLD="${WORLD_FROM_USER:-$GZ_WORLD}"
     fi
-    if [[ "$SIM_CONFIG_OVERRIDE" -ef "$PAIRED_SIM_CONFIG" ]]; then
-      SCENE_FIXED_ODOM_ORIGIN=True
-      if [[ "$PARAMS_FILE_GIVEN" = "0" && "$USE_YASTAR_PLANNER" = "True" ]]; then
-        SCENE_TRAJECTORY_OVERRIDE="topic"
-      fi
-      # The recorded grid remains the hardware map. The paired scene can
-      # supply its own height-aware driving projection in the same frame.
-      SCENE_NAV_MAP="$(python3 - "$SIM_CONFIG_OVERRIDE" <<'PYEOF'
+    ;;
+esac
+if [[ -n "$SIM_CONFIG_OVERRIDE" && "$WORLD" = "$GZ_WORLD" ]]; then
+  # Use the projection paired with this scene, including a regenerated
+  # profile passed through --sim-config. An unrelated explicit map wins.
+  SCENE_NAV_MAP="$(python3 - "$SIM_CONFIG_OVERRIDE" <<'PYEOF'
 from pathlib import Path
 import sys
 import yaml
@@ -798,13 +796,16 @@ if nav_map := data.get("navigation_map"):
     print(path)
 PYEOF
 )" || exit 2
-      if [ -n "$SCENE_NAV_MAP" ]; then
-        echo "[场景] 使用官方三维场地的通行投影: $SCENE_NAV_MAP"
-        MAP_FILE="$SCENE_NAV_MAP"
-      fi
+  if [[ -n "$SCENE_NAV_MAP" &&
+        ( "$MAP_STEM" = "$GZ_WORLD" || "$MAP_FILE" -ef "$SCENE_NAV_MAP" ) ]]; then
+    SCENE_FIXED_ODOM_ORIGIN=True
+    if [[ "$PARAMS_FILE_GIVEN" = "0" && "$USE_YASTAR_PLANNER" = "True" ]]; then
+      SCENE_TRAJECTORY_OVERRIDE="topic"
     fi
-    ;;
-esac
+    echo "[场景] 使用场地配套通行图: $SCENE_NAV_MAP"
+    MAP_FILE="$SCENE_NAV_MAP"
+  fi
+fi
 if [ "$(basename "$MAP_FILE")" = "219_1121.yaml" ] && [ -z "$SIM_CONFIG_OVERRIDE" ]; then
   echo "[错误] 219_1121 地图需要配套场景：--sim-config $MAPS_DIR/219_1121/simulation/sim.yaml" >&2
   exit 2

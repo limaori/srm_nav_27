@@ -362,7 +362,6 @@ terrain_analysis:
     noDataObstacle: False               # 是否将无数据区域视为障碍
     noDataBlockSkipNum: 0               # 无数据障碍块跳过层数
     minBlockPointNum: 10                # 地形块最少点数
-    vehicleHeight: 0.39                 # 车辆高度带（米），配套场地可覆盖
     voxelPointUpdateThre: 100           # 体素更新点数阈值
     voxelTimeUpdateThre: 1.0            # 体素更新时间阈值（秒）
     minRelZ: -1.5                       # min_rel_z 以及 max_rel_z 限制了有效点云点的Z值范围，用于对天花板和地板进行处理
@@ -377,7 +376,6 @@ terrain_analysis_ext:
     clearingDis: 20.0                    # 执行点云清理时使用的距离阈值（米）
     useSorting: true                     # 是否用分位数估计地面
     quantileZ: 0.2                       # 地面高度分位数
-    vehicleHeight: 0.39                  # 车辆高度带（米），配套场地可覆盖
     voxelPointUpdateThre: 100            # 体素更新点数阈值
     voxelTimeUpdateThre: 2.0             # 体素更新时间阈值（秒）
     lowerBoundZ: -1.5                    # 有效相对高度下限（米）

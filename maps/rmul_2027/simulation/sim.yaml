@@ -15,7 +15,6 @@ velocity:
   command_timeout: 2.0
   publish_rate: 200.0
 navigation_map: navigation.yaml
-terrain_vehicle_height: 0.39
 map_to_odom:
   x: 1.275
   y: 4.425

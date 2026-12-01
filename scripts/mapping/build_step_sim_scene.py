@@ -5,7 +5,9 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -30,8 +32,10 @@ SCENES = {
         "rotation": np.eye(3),
         "translation_m": [13.999989, 6.377222, 1.850921],
         "deflection_mm": 3.0,
-        "spawn": [4.675, 8.075],
+        # Inside the 4.2.1 starting hexagon, east of the base pedestal.
+        "spawn": [3.825, 8.025],
         "additional_driving_seeds": [[23.325, 7.925]],
+        "slope_aware_terrain": True,
         "goal": [8.025, 4.925],
     },
     "rmul_2027": {
@@ -46,11 +50,38 @@ SCENES = {
 # UC definitions with high-detail imported fixtures. Ramps, floor, arch
 # openings and plain wall definitions retain their explicit triangulation.
 UC_DETAIL = {7, 8, 9, 16, 17, 27, 31, 32, 55, 56, 64, 65}
-# Allow both cos (0.3034 m) and the legacy model (0.3723 m), with margin
-# for pitch on the UC grade. Horizontal robot width is applied by Nav2.
-STANDING_HEIGHT = 0.39
-MAX_SLOPE = 22.0
-MAX_CELL_RISE = 0.033
+
+
+def projection_parameters(args):
+    # The offline converter also runs without a sourced ROS environment.
+    sys.path.insert(0, str(ROOT / "src/simulation/srm27_robot_description"))
+    from srm27_robot_description import get_geometry_file, load_geometry
+
+    path = Path(args.geometry or get_geometry_file())
+    collision = load_geometry(path)["collision"]
+    overrides = {
+        "terrain_vehicle_height": args.vehicle_height,
+        "navigation_clearance_radius": args.clearance_radius,
+    }
+    height = args.vehicle_height
+    if height is None:
+        height = collision.get("terrain_vehicle_height", collision.get("overall_height"))
+    radius = args.clearance_radius if args.clearance_radius is not None else collision["envelope_radius"]
+    values = {
+        "vehicle_height_m": height,
+        "clearance_radius_m": radius,
+        "max_slope_deg": args.max_slope_deg if args.max_slope_deg is not None else collision.get("max_slope_deg", 25.0),
+        "max_cell_rise_m": args.max_cell_rise if args.max_cell_rise is not None else collision.get("max_cell_rise", 0.033),
+    }
+    for name, value in values.items():
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+    if values["max_slope_deg"] >= 90:
+        raise ValueError("max_slope_deg must be less than 90 degrees")
+    values["geometry_file"] = path.name
+    values["geometry_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    values["overrides"] = {k: v for k, v in overrides.items() if v is not None}
+    return values
 
 
 def compact_detail(triangles, budget):
@@ -184,7 +215,7 @@ def field_assets(map_name, output, meshes, instances, scene):
     }
 
 
-def import_scene(map_name, source, output, definitions, instances, audit_grid=None):
+def import_scene(map_name, source, output, definitions, instances, projection, audit_grid=None):
     scene = SCENES[map_name]
     output.mkdir(parents=True, exist_ok=True)
     placed, mesh_counts = field_assets(
@@ -199,20 +230,24 @@ def import_scene(map_name, source, output, definitions, instances, audit_grid=No
         original = np.asarray(image.convert("L"))[::-1].copy()
     xy_origin = np.array([ox, oy])
     hits = vertical_hits(placed, original.shape, xy_origin, resolution)
-    elevation, overhead = supported_surface(hits, original.shape, STANDING_HEIGHT, MAX_SLOPE)
+    height = projection["vehicle_height_m"]
+    max_slope = projection["max_slope_deg"]
+    max_rise = projection["max_cell_rise_m"]
+    radius = projection["clearance_radius_m"]
+    elevation, overhead = supported_surface(hits, original.shape, height, max_slope)
 
     def cell(xy):
         return tuple(np.floor((xy - xy_origin) / resolution).astype(int)[::-1])
 
     start, target = cell(scene["spawn"]), cell(scene["goal"])
     seeds = [start, *(cell(xy) for xy in scene.get("additional_driving_seeds", []))]
-    walls = block_wall_cells(placed, elevation, xy_origin, resolution, STANDING_HEIGHT, MAX_CELL_RISE)
-    free = reachable_surface(np.where(walls, np.nan, elevation), seeds, MAX_CELL_RISE)
+    walls = block_wall_cells(placed, elevation, xy_origin, resolution, height, max_rise)
+    free = reachable_surface(np.where(walls, np.nan, elevation), seeds, max_rise)
     clearance = grid_clearance(free, resolution)
     if audit_grid:
         np.savez_compressed(audit_grid, elevation=elevation, overhead=overhead,
                             free=free, clearance=clearance, original=original)
-    if min(clearance[start], clearance[target]) < 0.40:
+    if min(clearance[start], clearance[target]) < radius:
         raise ValueError(f"default spawn or goal has insufficient clearance: "
                          f"{clearance[start]:.3f} m, {clearance[target]:.3f} m")
 
@@ -222,7 +257,9 @@ def import_scene(map_name, source, output, definitions, instances, audit_grid=No
     spawn, goal = (dict(x=x, y=y, yaw=0.0) for x, y in (scene["spawn"], scene["goal"]))
     sim = yaml.safe_load((SIMULATOR / "config/srm_sim.yaml").read_text())
     sim.update(world=map_name, world_sdf="world.sdf", navigation_map="navigation.yaml",
-               terrain_vehicle_height=STANDING_HEIGHT, map_to_odom=spawn)
+               map_to_odom=spawn, **projection["overrides"])
+    if scene.get("slope_aware_terrain"):
+        sim["terrain_max_ground_slope_deg"] = max_slope
     sim["robot"].update(**spawn, z=round(float(elevation[start]) + 0.002, 6))
     (output / "sim.yaml").write_text(yaml.safe_dump(sim, sort_keys=False))
     (output / "goals.json").write_text(json.dumps(
@@ -244,8 +281,7 @@ def import_scene(map_name, source, output, definitions, instances, audit_grid=No
         "stl_bytes": sum(path.stat().st_size for path in output.glob("*.stl")),
         "definitions_audit": assembly_counts(definitions, instances), **mesh_counts,
         "navigation": {
-            "resolution_m": resolution, "vehicle_height_m": STANDING_HEIGHT,
-            "max_slope_deg": MAX_SLOPE, "max_cell_rise_m": MAX_CELL_RISE,
+            "resolution_m": resolution, **projection,
             "free_cells": int(free.sum()),
             "wall_projection_cells": int(walls.sum()),
             "legacy_occupied_now_free": int((solid & free).sum()),
@@ -266,7 +302,16 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--audit-grid", type=Path)
+    parser.add_argument("--geometry", type=Path, help="robot geometry YAML, defaults to SRM27_SENTRY_GEOMETRY or COS")
+    parser.add_argument("--vehicle-height", type=float, help="override the projected headroom in metres")
+    parser.add_argument("--clearance-radius", type=float, help="override the required spawn/goal radius in metres")
+    parser.add_argument("--max-slope-deg", type=float, help="override the maximum ground inclination in degrees")
+    parser.add_argument("--max-cell-rise", type=float, help="override the maximum adjacent-cell rise in metres")
     args = parser.parse_args()
+    try:
+        projection = projection_parameters(args)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(str(error))
     with args.source.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != SCENES[args.map]["sha256"]:
             parser.error("STEP revision differs from the audited field assembly")
@@ -275,7 +320,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".step-field-", dir=output.parent) as work:
         candidate = Path(work)
-        import_scene(args.map, args.source, candidate, definitions, instances, args.audit_grid)
+        import_scene(args.map, args.source, candidate, definitions, instances, projection, args.audit_grid)
         output.mkdir(exist_ok=True)
         # A failed import leaves the existing world and resources usable.
         for path in candidate.iterdir():

@@ -240,7 +240,7 @@
   "instances": 81,
   "linear_deflection_mm": 3.0,
   "map_image": "navigation.pgm",
-  "map_image_sha256": "32d68e713deb81c9df8150ac2089aa75ad022a1c6035986823f1606515091cc7",
+  "map_image_sha256": "5cbaf4edcb374a52ae0864e313cb142cd0c96f18297d2e7ca8388ca97a854ce8",
   "navigation": {
     "additional_driving_seeds": [
       [
@@ -248,23 +248,27 @@
         7.925
       ]
     ],
-    "free_cells": 108905,
+    "clearance_radius_m": 0.388,
+    "free_cells": 117420,
+    "geometry_file": "srm27_sentry_cos_geometry.yaml",
+    "geometry_sha256": "1c9648dc023fbf42b84910ef8a54ab9e7a7af1dea31f45684f4154b3436ce3be",
     "goal_clearance_m": 1.153131093341144,
-    "legacy_free_now_occupied": 2686,
-    "legacy_occupied_now_free": 34120,
+    "legacy_free_now_occupied": 2451,
+    "legacy_occupied_now_free": 42400,
     "max_cell_rise_m": 0.033,
-    "max_slope_deg": 22.0,
+    "max_slope_deg": 25.0,
+    "overrides": {},
     "reachable_elevation_range_m": [
       0.0007034902359825126,
       0.36057754278621784
     ],
     "resolution_m": 0.05,
-    "spawn_clearance_m": 1.3655372335528628,
-    "spawn_floor_z_m": 0.2076543492584937,
+    "spawn_clearance_m": 0.5146446609406726,
+    "spawn_floor_z_m": 0.2089636366317434,
     "vehicle_height_m": 0.39,
-    "wall_projection_cells": 7429
+    "wall_projection_cells": 4467
   },
-  "occupied_cells": 88295,
+  "occupied_cells": 79780,
   "resolution_m": 0.05,
   "shared_visual_definitions": 23,
   "size_cells": [

@@ -30,6 +30,7 @@
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/transform_broadcaster.h"
+#include "terrain_analysis/slope_support.hpp"
 
 double scanVoxelSize = 0.1;
 double decayTime = 10.0;
@@ -174,6 +175,8 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto nh = rclcpp::Node::make_shared("terrainAnalysisExt");
+  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 0.0);
+  terrain_analysis::SlopeSupport slopeSupport(maxGroundSlope, planarVoxelSize, planarVoxelWidth);
 
   nh->declare_parameter<double>("scanVoxelSize", scanVoxelSize);
   nh->declare_parameter<double>("decayTime", decayTime);
@@ -379,6 +382,7 @@ int main(int argc, char ** argv)
         planarPointElev[i].clear();
       }
 
+      slopeSupport.reset(vehicleX, vehicleY);
       int terrainCloudSize = terrainCloud->points.size();
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
@@ -388,6 +392,7 @@ int main(int argc, char ** argv)
         if (
           point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
           point.z - vehicleZ < upperBoundZ + disRatioZ * dis) {
+          slopeSupport.add(point.x, point.y, point.z);
           int indX =
             static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
             planarVoxelHalfWidth;
@@ -503,7 +508,8 @@ int main(int argc, char ** argv)
 
           if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
             int ind = planarVoxelWidth * indX + indY;
-            float disZ = fabs(point.z - planarVoxelElev[ind]);
+            const float disZ = fabs(slopeSupport.obstacle_height(
+              point.x, point.y, point.z, point.z - planarVoxelElev[ind]));
             if (disZ < vehicleHeight && (planarVoxelConn[ind] == 2 || !checkTerrainConn)) {
               terrainCloudElev->push_back(point);
               terrainCloudElev->points[terrainCloudElevSize].x = point.x;

@@ -30,6 +30,7 @@ find_package(tf2 REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(pcl_ros REQUIRED)
+find_package(terrain_analysis REQUIRED)
 
 add_executable(terrainAnalysisExt src/terrainAnalysisExt.cpp)
 ament_target_dependencies(
@@ -44,7 +45,8 @@ ament_target_dependencies(
   tf2_geometry_msgs
   message_filters
   pcl_ros
-  pcl_conversions)
+  pcl_conversions
+  terrain_analysis)
 
 install(TARGETS terrainAnalysisExt DESTINATION lib/${PROJECT_NAME})
 

@@ -181,3 +181,4 @@ yaw_envelope:
 # 更小）；这里仍保留 0.33 作为偏保守的取值，与 nav2 参数里的 robot_radius 一致。
 collision:
   envelope_radius: 0.33
+  overall_height: 0.37805  # 简模云台顶面 = 0.26805 + 0.110 m

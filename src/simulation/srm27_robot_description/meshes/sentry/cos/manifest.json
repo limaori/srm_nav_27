@@ -1,5 +1,5 @@
 {
-  "bytes": 4641456,
+  "bytes": 4664256,
   "ground_translation_m": [
     0.0,
     0.0,
@@ -24,7 +24,7 @@
       "triangles_before_cleanup": 297663
     },
     "chassis_collision.stl": {
-      "bytes": 7884,
+      "bytes": 30684,
       "max_radius_xy_before_cleanup_m": 0.38675342449291905,
       "max_xyz_m": [
         0.297739,
@@ -34,10 +34,10 @@
       "min_xyz_m": [
         -0.297739,
         -0.297739,
-        0.02435
+        0.024353
       ],
-      "triangles": 156,
-      "triangles_before_cleanup": 156
+      "triangles": 612,
+      "triangles_before_cleanup": 612
     },
     "gimbal_yaw.stl": {
       "bytes": 1500084,
@@ -156,5 +156,5 @@
   "source_root": "soyo",
   "source_sha256": "ae26061b3e34089115ae8796f8c5bf35f3a4d39d4901bf4c5d066ea620d29755",
   "tessellation_deflection_mm": 0.6,
-  "triangles": 92814
+  "triangles": 93270
 }

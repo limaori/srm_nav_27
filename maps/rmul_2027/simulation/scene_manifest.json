@@ -50,15 +50,19 @@
   "instances": 2,
   "linear_deflection_mm": 0.5,
   "map_image": "navigation.pgm",
-  "map_image_sha256": "44ef9d1bec1e80feaa8808e92d467226455e6df375a6bf4e67deb446c322adef",
+  "map_image_sha256": "b690a854ca358afcc93a714e030caf7c3177c0dc30bf64e7ba831caeb5f968ee",
   "navigation": {
     "additional_driving_seeds": [],
-    "free_cells": 29934,
-    "goal_clearance_m": 0.9146446609406726,
+    "clearance_radius_m": 0.388,
+    "free_cells": 29980,
+    "geometry_file": "srm27_sentry_cos_geometry.yaml",
+    "geometry_sha256": "1c9648dc023fbf42b84910ef8a54ab9e7a7af1dea31f45684f4154b3436ce3be",
+    "goal_clearance_m": 0.9159595404626949,
     "legacy_free_now_occupied": 0,
-    "legacy_occupied_now_free": 18,
+    "legacy_occupied_now_free": 64,
     "max_cell_rise_m": 0.033,
-    "max_slope_deg": 22.0,
+    "max_slope_deg": 25.0,
+    "overrides": {},
     "reachable_elevation_range_m": [
       0.0,
       0.003000000026077032
@@ -67,9 +71,9 @@
     "spawn_clearance_m": 0.9146446609406726,
     "spawn_floor_z_m": 0.0,
     "vehicle_height_m": 0.39,
-    "wall_projection_cells": 1430
+    "wall_projection_cells": 1384
   },
-  "occupied_cells": 22290,
+  "occupied_cells": 22244,
   "removed_floor_overlay_triangles": 168,
   "resolution_m": 0.05,
   "shared_visual_definitions": 0,

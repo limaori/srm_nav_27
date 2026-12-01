@@ -274,10 +274,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
             LaunchConfiguration("use_minisnap_smoother").perform(context))
         trajectory_source = LaunchConfiguration("trajectory_source").perform(context)
         scene_file = LaunchConfiguration("sim_config_file", default="").perform(context)
-        terrain_height = None
+        scene = {}
         if scene_file:
             with open(scene_file, encoding="utf-8") as stream:
-                terrain_height = yaml.safe_load(stream).get("terrain_vehicle_height")
+                scene = yaml.safe_load(stream) or {}
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
 
@@ -303,10 +303,15 @@ class SimPlannerSmootherParams(RewrittenYaml):
                            extrinsic_T=[0.0, 0.0, lidar.get("scan_offset_z", 0.03)])
 
         collision = geometry["collision"]
+        body_radius = collision["envelope_radius"]
+        clearance_radius = scene.get("navigation_clearance_radius", body_radius)
+        if (not isinstance(clearance_radius, (int, float)) or not math.isfinite(clearance_radius)
+                or clearance_radius < body_radius):
+            raise ValueError("navigation_clearance_radius must cover the active robot's envelope")
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
         if "safety" in follow:
             safety = follow["safety"]
-            safety["robot_radius"] = collision["envelope_radius"]
+            safety["robot_radius"] = clearance_radius
             radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
             if "recovery" in follow:
                 follow["recovery"].update(stuck_clearance=radius,
@@ -326,16 +331,21 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if trajectory_source:
             follow["trajectory_source"] = trajectory_source
 
-        if terrain_height is None:
-            terrain_height = collision.get("terrain_vehicle_height")
-        if terrain_height is not None:
-            if not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0:
-                raise ValueError("terrain_vehicle_height must be in metres, between 0 and 2")
-            if terrain_height < collision.get("overall_height", 0.0):
-                raise ValueError("terrain_vehicle_height is below the robot's collision envelope")
-            for name in ("terrain_analysis", "terrain_analysis_ext"):
-                if name in config:
-                    config[name]["ros__parameters"]["vehicleHeight"] = terrain_height
+        terrain_height = scene.get("terrain_vehicle_height", collision.get(
+            "terrain_vehicle_height", collision.get("overall_height")))
+        if (not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0
+                or terrain_height < collision.get("overall_height", 0.0)):
+            raise ValueError("terrain_vehicle_height must cover the active robot's collision envelope")
+        ground_slope = scene.get("terrain_max_ground_slope_deg")
+        if ground_slope is not None and (
+                not isinstance(ground_slope, (int, float)) or not 0.0 <= ground_slope < 90.0):
+            raise ValueError("terrain_max_ground_slope_deg must be in [0, 90)")
+        for name in ("terrain_analysis", "terrain_analysis_ext"):
+            if name in config:
+                terrain = config[name]["ros__parameters"]
+                terrain["vehicleHeight"] = terrain_height
+                if ground_slope is not None:
+                    terrain["maxGroundSlopeDeg"] = ground_slope
 
         if use_yastar:
             planner = config.get("planner_server", {}).get("ros__parameters", {})

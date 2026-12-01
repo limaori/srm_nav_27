@@ -170,18 +170,17 @@ def stl_data(name, triangles):
     return header.ljust(80, b"\0") + struct.pack("<I", len(records)) + records.tobytes(), triangles
 
 
-def chassis_collision_mesh(triangles, chassis):
-    points = np.unique(triangles[:, :, :2].reshape(-1, 2).round(6), axis=0)
-    perimeter = points[ConvexHull(points).vertices]
-    z = chassis["center_z"] + np.array([-0.5, 0.5]) * chassis["length"]
-    lower, upper = [np.column_stack((perimeter, np.full(len(perimeter), height))) for height in z]
-    facets = []
-    for i in range(1, len(perimeter) - 1):
-        facets.extend((lower[[0, i + 1, i]], upper[[0, i, i + 1]]))
-    for i in range(len(perimeter)):
-        j = (i + 1) % len(perimeter)
-        facets.extend(((lower[i], lower[j], upper[j]), (lower[i], upper[j], upper[i])))
-    return np.asarray(facets)
+def chassis_collision_mesh(triangles):
+    # Keep the CAD height of each extremum. Extruding the XY outline down to
+    # the lowest part fills space below the bumpers and clips ramp crests.
+    points = np.unique(triangles.reshape(-1, 3).round(6), axis=0)
+    hull = ConvexHull(points)
+    faces = hull.simplices.copy()
+    vertices = points[faces]
+    normals = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
+    inward = np.einsum("ij,ij->i", normals, hull.equations[:, :3]) < 0
+    faces[inward] = faces[inward][:, [0, 2, 1]]
+    return points[faces]
 
 
 def main():
@@ -203,7 +202,7 @@ def main():
 
     deflection = 0.6
     meshes = geometry_meshes(parts, specs, wheel_paths, geometry, deflection)
-    meshes["chassis_collision"] = chassis_collision_mesh(meshes["chassis"], geometry["chassis"])
+    meshes["chassis_collision"] = chassis_collision_mesh(meshes["chassis"])
     exported = {name: stl_data(name, triangles) for name, triangles in meshes.items()}
     total_triangles = sum(len(triangles) for _, triangles in exported.values())
     total_bytes = sum(len(data) for data, _ in exported.values())

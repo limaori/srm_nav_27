@@ -56,7 +56,8 @@ python scripts/modeling/export_sentry_meshes.py '/path/to/完整版v1（cos哨.S
 `scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件。
 默认导出到机器人描述包的 `meshes/sentry/cos/`，其中的 `manifest.json` 记录
 STEP 哈希、网格面数、字节数与包围盒。
-网格单位为米，直接使用对应的 link 局部坐标。仿真默认使用 COS，旧几何可通过
+网格单位为米，直接使用对应的 link 局部坐标。底盘碰撞网格取 CAD 三维凸包，保留底部轮廓和离地间隙。
+仿真默认使用 COS，旧几何可通过
 `SRM27_SENTRY_GEOMETRY` 指向机器人描述包内的 `config/srm27_sentry_geometry.yaml`
 切回，使用原尺寸和雷达外参与简模显示。直接展开实车 Xacro 时也默认用简模。
 

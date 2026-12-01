@@ -91,16 +91,28 @@ def block_wall_cells(triangles, elevation, origin, resolution, height, step):
         if not intersects_height.any():
             continue
         centers = (np.stack([x, y], axis=-1) + 0.5) * resolution + origin
-        near = np.zeros(x.shape, dtype=bool)
-        for a, b in zip(xy, np.roll(xy, -1, axis=0)):
-            edge = b - a
+        for a, b in zip(triangle, np.roll(triangle, -1, axis=0)):
+            edge = b[:2] - a[:2]
             length2 = edge @ edge
-            delta = centers - a
-            if length2 > 1e-12:
-                fraction = np.clip((delta @ edge) / length2, 0.0, 1.0)
-                delta -= fraction[..., None] * edge
-            near |= np.sum(delta**2, axis=-1) <= radius**2
-        blocked[y, x] |= intersects_height & near
+            delta = centers - a[:2]
+            if length2 <= 1e-12:
+                near = np.sum(delta**2, axis=-1) <= radius**2
+                blocked[y, x] |= near & (max(a[2], b[2]) > ground + step) & (
+                    min(a[2], b[2]) < ground + height - 0.002)
+                continue
+            projection = (delta @ edge) / length2
+            perpendicular = delta - projection[..., None] * edge
+            reach2 = radius**2 - np.sum(perpendicular**2, axis=-1)
+            reach = np.sqrt(np.maximum(reach2, 0.0) / length2)
+            lo = np.maximum(0.0, projection - reach)
+            hi = np.minimum(1.0, projection + reach)
+            low = a[2] + lo * (b[2] - a[2])
+            high = a[2] + hi * (b[2] - a[2])
+            # Ground contact uses the edge's height inside the cell, not a
+            # triangle endpoint elsewhere on a long inclined seam.
+            blocked[y, x] |= (reach2 >= 0) & (lo <= hi) & (
+                np.maximum(low, high) > ground + step) & (
+                np.minimum(low, high) < ground + height - 0.002)
     return blocked
 
 

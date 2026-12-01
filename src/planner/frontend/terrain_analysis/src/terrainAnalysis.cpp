@@ -27,6 +27,7 @@
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/transform_broadcaster.h"
+#include "terrain_analysis/slope_support.hpp"
 
 double scanVoxelSize = 0.05;
 double decayTime = 2.0;
@@ -196,6 +197,8 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto nh = rclcpp::Node::make_shared("terrainAnalysis");
+  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 0.0);
+  terrain_analysis::SlopeSupport slopeSupport(maxGroundSlope, planarVoxelSize, planarVoxelWidth);
 
   nh->declare_parameter<double>("scanVoxelSize", scanVoxelSize);
   nh->declare_parameter<double>("decayTime", decayTime);
@@ -416,6 +419,7 @@ int main(int argc, char ** argv)
         planarPointElev[i].clear();
       }
 
+      slopeSupport.reset(vehicleX, vehicleY);
       int terrainCloudSize = terrainCloud->points.size();
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
@@ -429,6 +433,7 @@ int main(int argc, char ** argv)
         if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
 
         if (point.z - vehicleZ > minRelZ && point.z - vehicleZ < maxRelZ) {
+          slopeSupport.add(point.x, point.y, point.z);
           for (int dX = -1; dX <= 1; dX++) {
             for (int dY = -1; dY <= 1; dY++) {
               if (
@@ -565,6 +570,7 @@ int main(int argc, char ** argv)
             if (
               planarVoxelDyObs[planarVoxelWidth * indX + indY] < minDyObsPointNum || !clearDyObs) {
               float disZ = point.z - planarVoxelElev[planarVoxelWidth * indX + indY];
+              disZ = slopeSupport.obstacle_height(point.x, point.y, point.z, disZ);
               if (considerDrop) disZ = fabs(disZ);
               int planarPointElevSize = planarPointElev[planarVoxelWidth * indX + indY].size();
               if (disZ >= 0 && disZ < vehicleHeight && planarPointElevSize >= minBlockPointNum) {
