@@ -16,11 +16,8 @@
 
 #include <math.h>
 
-#include <queue>
-
 #include "nav_msgs/msg/odometry.hpp"
 #include "pcl/filters/voxel_grid.h"
-#include "pcl/kdtree/kdtree_flann.h"
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "pcl_conversions/pcl_conversions.h"
@@ -29,26 +26,20 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
-#include "tf2_ros/transform_broadcaster.h"
-#include "terrain_analysis/slope_support.hpp"
+#include "terrain_analysis/ground_layers.hpp"
+#include "terrain_analysis/ground_seed.hpp"
 
 double scanVoxelSize = 0.1;
 double decayTime = 10.0;
 double noDecayDis = 0;
 double clearingDis = 30.0;
 bool clearingCloud = false;
-bool useSorting = false;
-double quantileZ = 0.25;
 double vehicleHeight = 1.5;
 int voxelPointUpdateThre = 100;
 double voxelTimeUpdateThre = 2.0;
 double lowerBoundZ = -1.5;
 double upperBoundZ = 1.0;
 double disRatioZ = 0.1;
-bool checkTerrainConn = true;
-double terrainUnderVehicle = -0.75;
-double terrainConnThre = 0.5;
-double ceilingFilteringThre = 2.0;
 double localTerrainMapRadius = 4.0;
 
 // terrain voxel parameters
@@ -62,8 +53,6 @@ constexpr int kTerrainVoxelNum = terrainVoxelWidth * terrainVoxelWidth;
 // planar voxel parameters
 float planarVoxelSize = 0.4;
 const int planarVoxelWidth = 101;
-int planarVoxelHalfWidth = (planarVoxelWidth - 1) / 2;
-constexpr int kPlanarVoxelNum = planarVoxelWidth * planarVoxelWidth;
 
 pcl::PointCloud<pcl::PointXYZI>::Ptr laserCloud(new pcl::PointCloud<pcl::PointXYZI>());
 pcl::PointCloud<pcl::PointXYZI>::Ptr laserCloudCrop(new pcl::PointCloud<pcl::PointXYZI>());
@@ -75,11 +64,6 @@ pcl::PointCloud<pcl::PointXYZI>::Ptr terrainVoxelCloud[kTerrainVoxelNum];
 
 int terrainVoxelUpdateNum[kTerrainVoxelNum] = {0};
 float terrainVoxelUpdateTime[kTerrainVoxelNum] = {0};
-float planarVoxelElev[kPlanarVoxelNum] = {0};
-int planarVoxelConn[kPlanarVoxelNum] = {0};
-std::vector<float> planarPointElev[kPlanarVoxelNum];
-std::queue<int> planarVoxelQueue;
-
 double laserCloudTime = 0;
 bool newlaserCloud = false;
 
@@ -90,11 +74,12 @@ float vehicleRoll = 0, vehiclePitch = 0, vehicleYaw = 0;
 float vehicleX = 0, vehicleY = 0, vehicleZ = 0;
 
 pcl::VoxelGrid<pcl::PointXYZI> downSizeFilter;
-pcl::KdTreeFLANN<pcl::PointXYZI> kdtree;
+nav_msgs::msg::Odometry::ConstSharedPtr lidarOdometry;
 
 // state estimation callback function
 void odometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr odom)
 {
+  lidarOdometry = odom;
   double roll, pitch, yaw;
   geometry_msgs::msg::Quaternion geoQuat = odom->pose.pose.orientation;
   tf2::Matrix3x3(tf2::Quaternion(geoQuat.x, geoQuat.y, geoQuat.z, geoQuat.w))
@@ -175,43 +160,35 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto nh = rclcpp::Node::make_shared("terrainAnalysisExt");
-  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 0.0);
-  terrain_analysis::SlopeSupport slopeSupport(maxGroundSlope, planarVoxelSize, planarVoxelWidth);
+  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 25.0);
+  const float groundCellSize = nh->declare_parameter<double>("groundCellSize", 0.15);
+  terrain_analysis::GroundLayers ground(
+    groundCellSize, planarVoxelSize * planarVoxelWidth, maxGroundSlope,
+    nh->declare_parameter<double>("groundMemorySec", 3.0));
+  terrain_analysis::GroundSeed groundSeed(nh);
 
   nh->declare_parameter<double>("scanVoxelSize", scanVoxelSize);
   nh->declare_parameter<double>("decayTime", decayTime);
   nh->declare_parameter<double>("noDecayDis", noDecayDis);
   nh->declare_parameter<double>("clearingDis", clearingDis);
-  nh->declare_parameter<bool>("useSorting", useSorting);
-  nh->declare_parameter<double>("quantileZ", quantileZ);
   nh->declare_parameter<double>("vehicleHeight", vehicleHeight);
   nh->declare_parameter<int>("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->declare_parameter<double>("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->declare_parameter<double>("lowerBoundZ", lowerBoundZ);
   nh->declare_parameter<double>("upperBoundZ", upperBoundZ);
   nh->declare_parameter<double>("disRatioZ", disRatioZ);
-  nh->declare_parameter<bool>("checkTerrainConn", checkTerrainConn);
-  nh->declare_parameter<double>("terrainUnderVehicle", terrainUnderVehicle);
-  nh->declare_parameter<double>("terrainConnThre", terrainConnThre);
-  nh->declare_parameter<double>("ceilingFilteringThre", ceilingFilteringThre);
   nh->declare_parameter<double>("localTerrainMapRadius", localTerrainMapRadius);
 
   nh->get_parameter("scanVoxelSize", scanVoxelSize);
   nh->get_parameter("decayTime", decayTime);
   nh->get_parameter("noDecayDis", noDecayDis);
   nh->get_parameter("clearingDis", clearingDis);
-  nh->get_parameter("useSorting", useSorting);
-  nh->get_parameter("quantileZ", quantileZ);
   nh->get_parameter("vehicleHeight", vehicleHeight);
   nh->get_parameter("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->get_parameter("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->get_parameter("lowerBoundZ", lowerBoundZ);
   nh->get_parameter("upperBoundZ", upperBoundZ);
   nh->get_parameter("disRatioZ", disRatioZ);
-  nh->get_parameter("checkTerrainConn", checkTerrainConn);
-  nh->get_parameter("terrainUnderVehicle", terrainUnderVehicle);
-  nh->get_parameter("terrainConnThre", terrainConnThre);
-  nh->get_parameter("ceilingFilteringThre", ceilingFilteringThre);
   nh->get_parameter("localTerrainMapRadius", localTerrainMapRadius);
 
   auto subOdometry =
@@ -375,151 +352,25 @@ int main(int argc, char ** argv)
         }
       }
 
-      // estimate ground and compute elevation for each point
-      for (int i = 0; i < kPlanarVoxelNum; i++) {
-        planarVoxelElev[i] = 0;
-        planarVoxelConn[i] = 0;
-        planarPointElev[i].clear();
+      ground.reset(vehicleX, vehicleY, laserCloudTime);
+      for (const auto & sample : terrainCloud->points) {
+        ground.add(sample.x, sample.y, sample.z, systemInitTime + sample.intensity);
       }
+      const float seedZ = lidarOdometry ? groundSeed.height(*lidarOdometry) :
+        std::numeric_limits<float>::quiet_NaN();
+      ground.connect(vehicleX, vehicleY, vehicleZ, seedZ, vehicleHeight);
 
-      slopeSupport.reset(vehicleX, vehicleY);
-      int terrainCloudSize = terrainCloud->points.size();
-      for (int i = 0; i < terrainCloudSize; i++) {
-        point = terrainCloud->points[i];
-        float dis = sqrt(
-          (point.x - vehicleX) * (point.x - vehicleX) +
-          (point.y - vehicleY) * (point.y - vehicleY));
-        if (
-          point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
-          point.z - vehicleZ < upperBoundZ + disRatioZ * dis) {
-          slopeSupport.add(point.x, point.y, point.z);
-          int indX =
-            static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-          int indY =
-            static_cast<int>((point.y - vehicleY + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-
-          if (point.x - vehicleX + planarVoxelSize / 2 < 0) indX--;
-          if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
-
-          for (int dX = -1; dX <= 1; dX++) {
-            for (int dY = -1; dY <= 1; dY++) {
-              if (
-                indX + dX >= 0 && indX + dX < planarVoxelWidth && indY + dY >= 0 &&
-                indY + dY < planarVoxelWidth) {
-                planarPointElev[planarVoxelWidth * (indX + dX) + indY + dY].push_back(point.z);
-              }
-            }
-          }
-        }
-      }
-
-      if (useSorting) {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            sort(planarPointElev[i].begin(), planarPointElev[i].end());
-
-            int quantileID = static_cast<int>(quantileZ * planarPointElevSize);
-            if (quantileID < 0)
-              quantileID = 0;
-            else if (quantileID >= planarPointElevSize)
-              quantileID = planarPointElevSize - 1;
-
-            planarVoxelElev[i] = planarPointElev[i][quantileID];
-          }
-        }
-      } else {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            float minZ = 1000.0;
-            int minID = -1;
-            for (int j = 0; j < planarPointElevSize; j++) {
-              if (planarPointElev[i][j] < minZ) {
-                minZ = planarPointElev[i][j];
-                minID = j;
-              }
-            }
-
-            if (minID != -1) {
-              planarVoxelElev[i] = planarPointElev[i][minID];
-            }
-          }
-        }
-      }
-
-      // check terrain connectivity to remove ceiling
-      if (checkTerrainConn) {
-        int ind = planarVoxelWidth * planarVoxelHalfWidth + planarVoxelHalfWidth;
-        if (planarPointElev[ind].size() == 0) planarVoxelElev[ind] = vehicleZ + terrainUnderVehicle;
-
-        planarVoxelQueue.push(ind);
-        planarVoxelConn[ind] = 1;
-        while (!planarVoxelQueue.empty()) {
-          int front = planarVoxelQueue.front();
-          planarVoxelConn[front] = 2;
-          planarVoxelQueue.pop();
-
-          int indX = static_cast<int>(front / planarVoxelWidth);
-          int indY = front % planarVoxelWidth;
-          for (int dX = -10; dX <= 10; dX++) {
-            for (int dY = -10; dY <= 10; dY++) {
-              if (
-                indX + dX >= 0 && indX + dX < planarVoxelWidth && indY + dY >= 0 &&
-                indY + dY < planarVoxelWidth) {
-                ind = planarVoxelWidth * (indX + dX) + indY + dY;
-                if (planarVoxelConn[ind] == 0 && planarPointElev[ind].size() > 0) {
-                  if (fabs(planarVoxelElev[front] - planarVoxelElev[ind]) < terrainConnThre) {
-                    planarVoxelQueue.push(ind);
-                    planarVoxelConn[ind] = 1;
-                  } else if (
-                    fabs(planarVoxelElev[front] - planarVoxelElev[ind]) > ceilingFilteringThre) {
-                    planarVoxelConn[ind] = -1;
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // compute terrain map beyond localTerrainMapRadius
+      // 近场由 terrain_analysis 提供；远场复用同样的分层支撑逻辑。
       terrainCloudElev->clear();
-      int terrainCloudElevSize = 0;
-      for (int i = 0; i < terrainCloudSize; i++) {
-        point = terrainCloud->points[i];
-        float dis = sqrt(
-          (point.x - vehicleX) * (point.x - vehicleX) +
-          (point.y - vehicleY) * (point.y - vehicleY));
-        if (
-          point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
-          point.z - vehicleZ < upperBoundZ + disRatioZ * dis && dis > localTerrainMapRadius) {
-          int indX =
-            static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-          int indY =
-            static_cast<int>((point.y - vehicleY + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-
-          if (point.x - vehicleX + planarVoxelSize / 2 < 0) indX--;
-          if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
-
-          if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
-            int ind = planarVoxelWidth * indX + indY;
-            const float disZ = fabs(slopeSupport.obstacle_height(
-              point.x, point.y, point.z, point.z - planarVoxelElev[ind]));
-            if (disZ < vehicleHeight && (planarVoxelConn[ind] == 2 || !checkTerrainConn)) {
-              terrainCloudElev->push_back(point);
-              terrainCloudElev->points[terrainCloudElevSize].x = point.x;
-              terrainCloudElev->points[terrainCloudElevSize].y = point.y;
-              terrainCloudElev->points[terrainCloudElevSize].z = point.z;
-              terrainCloudElev->points[terrainCloudElevSize].intensity = disZ;
-
-              terrainCloudElevSize++;
-            }
-          }
+      for (auto sample : terrainCloud->points) {
+        const float distance = std::hypot(sample.x - vehicleX, sample.y - vehicleY);
+        float height;
+        if (distance > localTerrainMapRadius &&
+          ground.height(sample.x, sample.y, sample.z, height) &&
+          height >= 0.0f && height < vehicleHeight)
+        {
+          sample.intensity = height;
+          terrainCloudElev->push_back(sample);
         }
       }
 

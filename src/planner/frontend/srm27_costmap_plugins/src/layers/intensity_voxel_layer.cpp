@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <sstream>
 #include <vector>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
@@ -38,6 +39,23 @@ void IntensityVoxelLayer::onInitialize()
 {
   auto node = node_.lock();
   clock_ = node->get_clock();
+  // 生命周期 cleanup 会重建图层实例，但参数仍保留在代价地图节点上，需复用已声明参数。
+  const auto read_parameter = [this, &node](const std::string & name, auto value) {
+      declareParameter(name, rclcpp::ParameterValue(value));
+      node->get_parameter(getFullName(name), value);
+      return value;
+    };
+  ground_relative_height_ = read_parameter("ground_relative_height", false);
+  if (ground_relative_height_) {
+    // 地形点云已用支撑面筛过净空。观测缓冲保留真实坐标供距离过滤，
+    // 避免按地图坐标系的绝对 Z 提前丢掉低处有效回波。
+    std::istringstream sources(read_parameter("observation_sources", std::string{}));
+    constexpr double limit = std::numeric_limits<float>::max();
+    for (std::string source; sources >> source;) {
+      read_parameter(source + ".min_obstacle_height", -limit);
+      read_parameter(source + ".max_obstacle_height", limit);
+    }
+  }
   ObstacleLayer::onInitialize();
   footprint_clearing_enabled_ =
     node->get_parameter(name_ + ".footprint_clearing_enabled").as_bool();
@@ -45,12 +63,6 @@ void IntensityVoxelLayer::onInitialize()
   max_obstacle_height_ = node->get_parameter(name_ + ".max_obstacle_height").as_double();
   combination_method_ = node->get_parameter(name_ + ".combination_method").as_int();
 
-  // 生命周期 cleanup 会重建图层实例，但参数仍保留在代价地图节点上，需复用已声明参数。
-  const auto read_parameter = [this, &node](const std::string & name, auto value) {
-      declareParameter(name, rclcpp::ParameterValue(value));
-      node->get_parameter(getFullName(name), value);
-      return value;
-    };
   size_z_ = read_parameter("z_voxels", 16);
   origin_z_ = read_parameter("origin_z", 16.0);
   min_obstacle_intensity_ = read_parameter("min_obstacle_intensity", 0.1);
@@ -59,6 +71,11 @@ void IntensityVoxelLayer::onInitialize()
   unknown_threshold_ = read_parameter("unknown_threshold", 15) + (VOXEL_BITS - size_z_);
   mark_threshold_ = read_parameter("mark_threshold", 0);
   publish_voxel_ = read_parameter("publish_voxel_map", false);
+  if (publish_voxel_ && ground_relative_height_) {
+    // 各列的高度原点不同，无法用一个地图坐标系发布三维体素。
+    RCLCPP_WARN(node->get_logger(), "地面相对高度模式仅发布二维代价地图");
+    publish_voxel_ = false;
+  }
 
   // 残影保持：0（默认）＝旧语义（每周期重建、无记忆）；> 0 ＝超过该时长未再被观测才擦除。
   hold_time_ = read_parameter("hold_time", 0.0);
@@ -125,8 +142,8 @@ void IntensityVoxelLayer::matchSize()
 void IntensityVoxelLayer::reset()
 {
   ObstacleLayer::reset();
-  last_seen_.clear();
-  resetMaps();
+  // Nav2 脱困会重置整个代价地图，即使图层声明不可清除也会进入这里。
+  // 感知缓存仍按观测时限过期，避免脱困结束后抢在下一帧点云前驶向同一障碍。
 }
 
 void IntensityVoxelLayer::enforceHoldCap()
@@ -278,13 +295,15 @@ void IntensityVoxelLayer::updateBounds(
     for (; it_x != it_x.end(); ++it_x, ++it_y, ++it_z, ++it_i) {
       double px = *it_x, py = *it_y, pz = *it_z;
 
-      // if the obstacle is too low/high, we won't add it
-      if (pz < min_obstacle_height_ || pz > max_obstacle_height_) {
+      if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
+        !std::isfinite(*it_i))
+      {
         continue;
       }
-
-      // if the intensity is not in the range we want, we won't add it
-      if (*it_i < min_obstacle_intensity_ || *it_i > max_obstacle_intensity_) {
+      if ((!ground_relative_height_ &&
+        (pz < min_obstacle_height_ || pz > max_obstacle_height_)) ||
+        *it_i < min_obstacle_intensity_ || *it_i > max_obstacle_intensity_)
+      {
         continue;
       }
 
@@ -298,13 +317,11 @@ void IntensityVoxelLayer::updateBounds(
         continue;
       }
 
-      // now we need to compute the map coordinates for the observation
+      // 地形分析以 intensity 传递点相对支撑面的高度。投影时保留独立的高度层，
+      // 让同一障碍在上坡、下坡或改变里程计原点后得到相同的二维代价。
+      const double voxel_height = ground_relative_height_ ? *it_i : pz;
       unsigned int mx, my, mz;
-      if (pz < origin_z_) {
-        if (!worldToMap3D(px, py, origin_z_, mx, my, mz)) {
-          continue;
-        }
-      } else if (!worldToMap3D(px, py, pz, mx, my, mz)) {
+      if (!worldToMap3D(px, py, std::max(voxel_height, origin_z_), mx, my, mz)) {
         continue;
       }
 
@@ -334,7 +351,7 @@ void IntensityVoxelLayer::updateBounds(
   if (keep_history) {
     // 1) 超过 hold_time 没再被观测到的格作废（这就是"残影"的寿命）。
     for (auto it = last_seen_.begin(); it != last_seen_.end();) {
-      if (now - it->second > hold_time_) {
+      if (now < it->second || now - it->second > hold_time_) {
         it = last_seen_.erase(it);
       } else {
         ++it;
