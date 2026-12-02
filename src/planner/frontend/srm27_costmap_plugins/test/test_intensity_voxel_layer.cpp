@@ -17,8 +17,12 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include "lifecycle_msgs/msg/state.hpp"
+#include "nav2_costmap_2d/costmap_2d_ros.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/observation.hpp"
@@ -80,12 +84,13 @@ class IntensityVoxelLayerTest : public ::testing::Test
 protected:
   void configure(
     bool _rolling = false, bool _persistent_obstacle = false, double _hold_time = 0.0,
-    bool _footprint_clearing = false)
+    bool _footprint_clearing = false, bool ground_relative_height = false)
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides(
       {rclcpp::Parameter("terrain.footprint_clearing_enabled", _footprint_clearing),
        rclcpp::Parameter("terrain.origin_z", 0.0),
+       rclcpp::Parameter("terrain.ground_relative_height", ground_relative_height),
        rclcpp::Parameter("terrain.hold_time", _hold_time)});
     node_ = std::make_shared<nav2_util::LifecycleNode>("intensity_layer_test", "", options);
     tf_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
@@ -108,7 +113,7 @@ protected:
       node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
   }
 
-  void observe(float _x, float _y)
+  void observe(float _x, float _y, float z = 0.2F, float intensity = 0.2F)
   {
     sensor_msgs::msg::PointCloud2 cloud;
     sensor_msgs::PointCloud2Modifier modifier(cloud);
@@ -119,8 +124,8 @@ protected:
     modifier.resize(1);
     *sensor_msgs::PointCloud2Iterator<float>(cloud, "x") = _x;
     *sensor_msgs::PointCloud2Iterator<float>(cloud, "y") = _y;
-    *sensor_msgs::PointCloud2Iterator<float>(cloud, "z") = 0.2;
-    *sensor_msgs::PointCloud2Iterator<float>(cloud, "intensity") = 0.2;
+    *sensor_msgs::PointCloud2Iterator<float>(cloud, "z") = z;
+    *sensor_msgs::PointCloud2Iterator<float>(cloud, "intensity") = intensity;
     nav2_costmap_2d::Observation observation(cloud, 10.0, 0.0);
     layer_->addStaticObservation(observation, true, false);
   }
@@ -139,6 +144,43 @@ protected:
   std::shared_ptr<srm27_nav_costmap::IntensityVoxelLayer> layer_;
 };
 }  // namespace
+
+TEST_F(IntensityVoxelLayerTest, RelativeObstacleHeightIgnoresOdomElevation)
+{
+  configure(false, false, 0.0, false, true);
+  observe(1.05F, 1.05F, -0.30F, 0.12F);
+  observe(2.05F, 1.05F, 0.90F, 0.12F);
+  observe(3.05F, 1.05F, 0.15F, 0.02F);
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(2.05, 1.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(3.05, 1.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, RawCloudStillUsesAbsoluteVoxelHeight)
+{
+  configure();
+  observe(1.05F, 1.05F, 0.90F, 0.12F);
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST(IntensityVoxelLayerLifecycle, CanReconfigureCostmapAfterCleanup)
+{
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({
+    rclcpp::Parameter("plugins", std::vector<std::string>{"terrain"}),
+    rclcpp::Parameter("terrain.plugin", "srm27_nav_costmap::IntensityVoxelLayer"),
+    rclcpp::Parameter("terrain.z_voxels", 12),
+  });
+  auto costmap = std::make_shared<nav2_costmap_2d::Costmap2DROS>(options);
+  using lifecycle_msgs::msg::State;
+  ASSERT_EQ(costmap->configure().id(), State::PRIMARY_STATE_INACTIVE);
+  ASSERT_EQ(costmap->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+  ASSERT_EQ(costmap->configure().id(), State::PRIMARY_STATE_INACTIVE);
+  EXPECT_EQ(costmap->get_parameter("terrain.z_voxels").as_int(), 12);
+  EXPECT_EQ(costmap->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+}
 
 TEST_F(IntensityVoxelLayerTest, DisappearedObservationClearsMasterCell)
 {
@@ -225,6 +267,18 @@ TEST_F(IntensityVoxelLayerTest, HoldTimeExpiresMarkAfterDeadline)
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
   map_->updateMap(0, 0, 0);
   EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, RecoveryResetKeepsRecentObstacle)
+{
+  configure(false, false, 5.0);
+  observe(1.05F, 1.05F);
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  layer_->clearStaticObservations(true, false);
+  layer_->reset();
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::LETHAL_OBSTACLE);
 }
 
 TEST_F(IntensityVoxelLayerTest, HoldTimeSurvivesRollingWindowShift)

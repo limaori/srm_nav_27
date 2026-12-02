@@ -32,6 +32,9 @@ find_package(pcl_conversions REQUIRED)
 find_package(pcl_ros REQUIRED)
 
 add_executable(terrainAnalysis src/terrainAnalysis.cpp)
+target_include_directories(terrainAnalysis PRIVATE include)
+install(DIRECTORY include/ DESTINATION include)
+ament_export_include_directories(include)
 ament_target_dependencies(
   terrainAnalysis
   rclcpp
@@ -51,6 +54,9 @@ install(TARGETS terrainAnalysis DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_ground_layers test/test_ground_layers.cpp)
+  target_include_directories(test_ground_layers PRIVATE include)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
 endif()

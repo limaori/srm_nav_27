@@ -42,7 +42,7 @@
 
 **2）仿真导航**
 
-- 脚本默认世界 `rmuc_2025`；参数文件固定 `nav2_params_srm_fakeyaw.yaml`（MINCO + fakeyaw）。
+- 脚本默认场地 `rmuc_2027`，按 `simulation/sim.yaml` 加载世界和通行图；参数文件固定 `nav2_params_srm_fakeyaw.yaml`（MINCO + fakeyaw）。
 - 默认不使用 LIO（Gazebo 真值里程计）；`--lio` 才接 ZLIO/Point-LIO。仿真里控制器只出平移，
   底盘 `wz` 由 `rotation_cmd` 在 `srm_cmd_mux` 合成。
 - 默认命名空间 `red_standard_robot1`；Gazebo 与导航分两个标签页启动。

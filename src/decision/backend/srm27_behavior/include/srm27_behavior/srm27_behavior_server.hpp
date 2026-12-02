@@ -17,6 +17,8 @@
 
 #include <behaviortree_cpp/loggers/bt_cout_logger.h>
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -101,6 +103,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr guard_client_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedFuture guard_future_;
+  std::int64_t guard_request_id_{};
+  std::chrono::steady_clock::time_point guard_retry_at_{};
   int64_t last_pose_stamp_ = -1;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;

@@ -103,10 +103,10 @@ void MincoPlanner::configure(
   RCLCPP_INFO(
     node->get_logger(),
     "MincoPlanner 已配置: name=%s map_frame=%s base_frame=%s output=%s opt_freq=%.1f Hz "
-    "horizon=%.2f m v_max=%.2f a_max=%.2f 输入路径=%s（缺省回退 createPlan）",
+    "horizon=%.2f m v_max=%.2f a_max=%.2f 输入路径=%s",
     plugin_name_.c_str(), map_frame_.c_str(), base_frame_.c_str(), output_frame_.c_str(),
     opt_frequency_, planning_horizon_, limits_.max_linear_speed, limits_.max_linear_accel,
-    smoothed_topic_.c_str());
+    (follow_path_topic_.empty() ? smoothed_topic_ : follow_path_topic_).c_str());
   RCLCPP_INFO(
     node->get_logger(),
     "MincoPlanner 权重: w_ref=%.1f w_time=%.1f w_obstacle=%.1f w_vel=%.1f w_acc=%.1f "
@@ -132,6 +132,7 @@ void MincoPlanner::loadParameters()
 
   declare("base_frame", base_frame_);
   declare("output_frame", std::string("odom"));
+  declare("follow_path_topic", std::string(""));
   declare("smooth_path_topic", smoothed_topic_);
   declare("odom_topic", odom_topic_);
   declare("trajectory_topic", trajectory_topic_);
@@ -200,6 +201,7 @@ void MincoPlanner::loadParameters()
 
   get("base_frame", base_frame_);
   get("output_frame", output_frame_);
+  get("follow_path_topic", follow_path_topic_);
   get("smooth_path_topic", smoothed_topic_);
   get("odom_topic", odom_topic_);
   get("trajectory_topic", trajectory_topic_);
@@ -331,14 +333,37 @@ void MincoPlanner::activate()
   path_pub_->on_activate();
   diagnostics_pub_->on_activate();
 
-  smoothed_sub_ = node->create_subscription<nav_msgs::msg::Path>(
-    smoothed_topic_, rclcpp::QoS(1),
-    [this](nav_msgs::msg::Path::ConstSharedPtr _msg) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      smoothed_path_ = *_msg;
-      smoothed_stamp_ = rclcpp::Time(_msg->header.stamp).seconds();
-      smoothed_fresh_ = true;
-    });
+  if (follow_path_topic_.empty()) {
+    smoothed_sub_ = node->create_subscription<nav_msgs::msg::Path>(
+      smoothed_topic_, rclcpp::QoS(1),
+      [this](nav_msgs::msg::Path::ConstSharedPtr _msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        smoothed_path_ = *_msg;
+        smoothed_stamp_ = rclcpp::Time(_msg->header.stamp).seconds();
+        smoothed_fresh_ = true;
+      });
+  } else {
+    follow_path_sub_ =
+      node->create_subscription<srm27_minco_interfaces::msg::MincoPathRequest>(
+      follow_path_topic_, 1,
+      [this](srm27_minco_interfaces::msg::MincoPathRequest::ConstSharedPtr request) {
+        if (request->path.header.frame_id != map_frame_ || request->path.poses.size() < 2 ||
+          !std::isfinite(request->max_linear_speed) || request->max_linear_speed <= 0.0 ||
+          !std::isfinite(request->max_linear_accel) || request->max_linear_accel <= 0.0)
+        {
+          return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const double now = steadyNow();
+        if (!follow_path_request_ || request->goal_epoch != follow_path_request_->goal_epoch ||
+          now - follow_path_received_ > state_timeout_)
+        {
+          has_warm_start_ = false;
+        }
+        follow_path_received_ = now;
+        follow_path_request_ = std::move(request);
+      });
+  }
   odom_sub_ = node->create_subscription<nav_msgs::msg::Odometry>(
     odom_topic_, rclcpp::QoS(10).best_effort(),
     [this](nav_msgs::msg::Odometry::ConstSharedPtr _msg) {
@@ -371,7 +396,13 @@ void MincoPlanner::deactivate()
   path_pub_.reset();
   diagnostics_pub_.reset();
   smoothed_sub_.reset();
+  follow_path_sub_.reset();
   odom_sub_.reset();
+  std::lock_guard<std::mutex> lock(mutex_);
+  follow_path_request_.reset();
+  has_goal_ = false;
+  has_odom_ = false;
+  has_warm_start_ = false;
 }
 
 void MincoPlanner::cleanup()
@@ -397,7 +428,7 @@ nav_msgs::msg::Path MincoPlanner::createPlan(
   const geometry_msgs::msg::PoseStamped & start, const geometry_msgs::msg::PoseStamped & goal)
 {
   nav_msgs::msg::Path plan = yastar_.createPlan(start, goal);
-  if (plan.poses.empty()) {
+  if (plan.poses.empty() || !follow_path_topic_.empty()) {
     return plan;
   }
 
@@ -427,7 +458,8 @@ std::vector<Eigen::Vector2d> MincoPlanner::selectInputPath(std::uint64_t & _path
   _path_version = path_version_;
   // 只接受"本次目标之后收到的"平滑路径；顺带要求它确实通向当前目标，
   // 避免 smoother 失败时沿用上一条路线。
-  if (smoothed_fresh_ && !smoothed_path_.poses.empty()) {
+  if (smoothed_fresh_ && smoothed_stamp_ >= latest_plan_stamp_ &&
+    !smoothed_path_.poses.empty()) {
     const auto & last = smoothed_path_.poses.back().pose.position;
     const Eigen::Vector2d end(last.x, last.y);
     if ((end - goal_).norm() <= std::max(0.5, 2.0 * goal_change_tolerance_)) {
@@ -444,6 +476,12 @@ bool MincoPlanner::updateOdometryVelocity()
     return false;
   }
   const double stamp = rclcpp::Time(last_odom_.header.stamp).seconds();
+  const double age = clock_->now().seconds() - stamp;
+  if (stamp <= 0.0 || age < 0.0 || age > state_timeout_) {
+    last_odom_stamp_ = 0.0;
+    odom_velocity_.setZero();
+    return false;
+  }
   const Eigen::Vector2d position(
     last_odom_.pose.pose.position.x, last_odom_.pose.pose.position.y);
   if (last_odom_stamp_ > 0.0 && stamp > last_odom_stamp_) {
@@ -463,7 +501,7 @@ bool MincoPlanner::updateOdometryVelocity()
         std::sin(yaw) * velocity.x() + std::cos(yaw) * velocity.y());
       odom_velocity_ = rotated;
     } catch (const tf2::TransformException &) {
-      odom_velocity_ = velocity;
+      return false;
     }
   }
   previous_odom_position_ = position;
@@ -556,6 +594,22 @@ void MincoPlanner::publishTrajectory(
   message.terminal_is_global_goal = _trajectory.terminal_is_global_goal;
   message.terminal_speed = _terminal_speed;
   message.terminal_reason = _terminal_reason;
+  message.valid_until = rclcpp::Time(
+    static_cast<int64_t>(_trajectory.valid_until * 1e9), clock_->get_clock_type());
+  message.terminal_requires_stop = _trajectory.terminal_requires_stop;
+  message.piece_durations = _trajectory.durations();
+  for (std::size_t piece = 0; piece < message.piece_durations.size(); ++piece) {
+    const auto & x = _trajectory.xCoefficients()[piece];
+    const auto & y = _trajectory.yCoefficients()[piece];
+    for (std::size_t k = 0; k < x.size(); ++k) {
+      Eigen::Vector2d coefficient = rotation * Eigen::Vector2d(x[k], y[k]);
+      if (k == 0) {
+        coefficient += translation;
+      }
+      message.x_coefficients.push_back(coefficient.x());
+      message.y_coefficients.push_back(coefficient.y());
+    }
+  }
   message.t.resize(times.size());
   message.x.resize(times.size());
   message.y.resize(times.size());
@@ -617,22 +671,26 @@ void MincoPlanner::tick()
     return;
   }
 
-  nav_msgs::msg::Path plan;
   std::vector<Eigen::Vector2d> path;
-  std::uint64_t goal_epoch = 0;
-  std::uint64_t path_version = 0;
+  srm27_minco_interfaces::msg::MincoPathRequest::ConstSharedPtr follow_path;
   srm27_minco_core::VersionSet versions;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!has_goal_ || latest_plan_.poses.size() < 2) {
-      return;
+    if (follow_path_topic_.empty()) {
+      if (!has_goal_ || latest_plan_.poses.size() < 2) {
+        return;
+      }
+      path = selectInputPath(versions.path_version);
+      versions.goal_epoch = goal_epoch_;
+    } else {
+      follow_path = follow_path_request_;
+      if (!follow_path || steadyNow() - follow_path_received_ > state_timeout_) {
+        return;
+      }
+      path = pathToPoints(follow_path->path);
+      versions.path_version = follow_path->path_version;
+      versions.goal_epoch = follow_path->goal_epoch;
     }
-    path = selectInputPath(path_version);
-    goal_epoch = goal_epoch_;
-    versions.goal_epoch = goal_epoch_;
-    versions.path_version = path_version;
-    versions.limits_version = 0;
-    versions.map_version = map_version_;
   }
   if (path.size() < 2) {
     return;
@@ -675,6 +733,14 @@ void MincoPlanner::tick()
   request.minco_config = minco_config_;
   request.initializer_config = initializer_config_;
   request.validator_config = validator_config_;
+  if (follow_path) {
+    request.limits.max_linear_speed = std::min(limits_.max_linear_speed, follow_path->max_linear_speed);
+    request.limits.max_linear_accel = std::min(limits_.max_linear_accel, follow_path->max_linear_accel);
+    request.validator_config.max_linear_speed = request.limits.max_linear_speed;
+    request.validator_config.max_linear_accel = request.limits.max_linear_accel;
+    request.validator_config.braking_deceleration =
+      std::min(validator_config_.braking_deceleration, request.limits.max_linear_accel);
+  }
   request.request_stamp = state.sample_stamp;
   request.request_steady = begin;
   request.local_path_horizon = planning_horizon_;
@@ -695,36 +761,42 @@ void MincoPlanner::tick()
   const auto result = srm27_minco_pipeline::PlanningWorker::runOnce(request);
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (follow_path) {
+      if (!follow_path_request_ || follow_path_request_->path_version != versions.path_version ||
+        follow_path_request_->goal_epoch != versions.goal_epoch ||
+        steadyNow() - follow_path_received_ > state_timeout_)
+      {
+        return;
+      }
+    } else if (goal_epoch_ != versions.goal_epoch || path_version_ != versions.path_version) {
+      return;
+    }
     last_result_ = result;
     has_result_ = true;
     last_result_stamp_ = state.sample_stamp;
-  }
 
-  if (!result.success) {
-    if (result.status != "already_at_goal") {
-      RCLCPP_WARN_THROTTLE(
-        node->get_logger(), *clock_, 2000, "MincoPlanner: 规划失败 (%s): %s",
-        result.status.c_str(), result.reason.c_str());
+    if (result.success) {
+      publishTrajectory(
+        result.trajectory, versions, state.sample_stamp, result.terminal_speed,
+        result.terminal_reason);
+      if (use_warm_start_) {
+        const int pieces = result.trajectory.pieceCount();
+        warm_inner_points_.clear();
+        warm_durations_ = result.trajectory.durations();
+        double accumulated = 0.0;
+        for (int i = 0; i + 1 < pieces; ++i) {
+          accumulated += result.trajectory.durations()[static_cast<std::size_t>(i)];
+          warm_inner_points_.push_back(result.trajectory.positionAt(accumulated));
+        }
+        has_warm_start_ = pieces >= 2;
+        warm_start_stamp_ = state.sample_stamp;
+      }
     }
-    return;
   }
-
-  publishTrajectory(
-    result.trajectory, versions, state.sample_stamp, result.terminal_speed,
-    result.terminal_reason);
-
-  if (use_warm_start_) {
-    const int pieces = result.trajectory.pieceCount();
-    std::lock_guard<std::mutex> lock(mutex_);
-    warm_inner_points_.clear();
-    warm_durations_ = result.trajectory.durations();
-    double accumulated = 0.0;
-    for (int i = 0; i + 1 < pieces; ++i) {
-      accumulated += result.trajectory.durations()[static_cast<std::size_t>(i)];
-      warm_inner_points_.push_back(result.trajectory.positionAt(accumulated));
-    }
-    has_warm_start_ = pieces >= 2;
-    warm_start_stamp_ = state.sample_stamp;
+  if (!result.success && result.status != "already_at_goal") {
+    RCLCPP_WARN_THROTTLE(
+      node->get_logger(), *clock_, 2000, "MincoPlanner: 规划失败 (%s): %s",
+      result.status.c_str(), result.reason.c_str());
   }
 
   publishDiagnostics();
@@ -774,8 +846,8 @@ void MincoPlanner::publishDiagnostics()
     add_number("corner_angle_max_deg", last_result_.corner_angle_max * kRadToDeg);
     add_number("corner_speed_limit_min", last_result_.corner_speed_limit_min);
     add_number("corner_limited_pieces", static_cast<double>(last_result_.corner_limited_pieces));
-    add_number("goal_epoch", static_cast<double>(goal_epoch_));
-    add_number("path_version", static_cast<double>(path_version_));
+    add_text("goal_epoch", std::to_string(last_result_.versions.goal_epoch));
+    add_text("path_version", std::to_string(last_result_.versions.path_version));
     add_number("local_path_points", static_cast<double>(last_result_.local_path.size()));
     add_number("iterations", static_cast<double>(last_result_.iterations));
   }

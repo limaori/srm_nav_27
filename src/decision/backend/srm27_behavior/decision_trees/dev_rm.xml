@@ -1,24 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root BTCPP_format="4">
   <BehaviorTree ID="rmul_supply">
-    <WhileDoElse>
+    <ReactiveFallback>
       <IsRfidDetected friendly_supply_zone_exchange="false"
                       friendly_supply_zone_non_exchange="true"
                       center_gain_point="false"
                       friendly_fortress_gain_point="false"
                       key_port="{@referee_rfidStatus}"/>
-      <RetryUntilSuccessful num_attempts="-1">
-        <IsStatusOK ammo_min="0"
-                    heat_max="100"
-                    hp_min="399"
-                    key_port="{@referee_robotStatus}"/>
-      </RetryUntilSuccessful>
-      <Sequence>
-        <SendNav2Goal goal="0;0;0"
+      <NavigationTransitionGate>
+        <SendNav2Goal goal="0;0;0" waypoint_name="{@dev_supply_waypoint}"
                       action_name="navigate_to_pose"/>
-        <Sleep msec="500"/>
-      </Sequence>
-    </WhileDoElse>
+      </NavigationTransitionGate>
+    </ReactiveFallback>
   </BehaviorTree>
 
   <BehaviorTree ID="test_attacked_feedback">
@@ -72,20 +65,24 @@
   </BehaviorTree>
 
   <BehaviorTree ID="test_go_to_supply">
-    <Repeat num_cycles="-1">
-      <WhileDoElse>
-        <IsStatusOK ammo_min="0"
-                    heat_max="350"
-                    hp_min="350"
-                    key_port="{@referee_robotStatus}"/>
-        <Sequence>
-          <SendNav2Goal goal="3;0;0"
-                        action_name="navigate_to_pose"/>
-          <Sleep msec="500"/>
-        </Sequence>
-        <SubTree ID="rmul_supply"/>
-      </WhileDoElse>
-    </Repeat>
+    <KeepRunningUntilFailure>
+      <ForceSuccess>
+        <ReactiveSequence>
+          <ScriptCondition code="@status_valid &amp;&amp; @hp &gt; 0"/>
+          <ReactiveFallback>
+            <ReactiveSequence>
+              <IsStatusOK ammo_min="0" heat_max="350" hp_min="350"
+                          key_port="{@referee_robotStatus}"/>
+              <NavigationTransitionGate>
+                <SendNav2Goal goal="3;0;0" waypoint_name="{@dev_cruise_waypoint}"
+                              action_name="navigate_to_pose"/>
+              </NavigationTransitionGate>
+            </ReactiveSequence>
+            <SubTree ID="rmul_supply"/>
+          </ReactiveFallback>
+        </ReactiveSequence>
+      </ForceSuccess>
+    </KeepRunningUntilFailure>
   </BehaviorTree>
 
   <!-- ==================================================================

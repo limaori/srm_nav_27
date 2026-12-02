@@ -74,7 +74,7 @@ class BackendCliTest(unittest.TestCase):
                                       ('sim', 'simulation', 'rmuc_2027')):
             with self.subTest(platform=platform):
                 extra = ('--no-chassis', '--gimbal-joint-topic', 'test_angle') if platform == 'real' else ()
-                result = run_cli(platform, '--zloc-backend', '--zloc-loop',
+                result = run_cli(platform, '-m', tree, '--zloc-backend', '--zloc-loop',
                                  '--zloc-trajectory', trajectory, '--behavior', tree, *extra)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 commands = [shlex.split(line[line.index('ros2 launch '):].removesuffix('; exec bash'))

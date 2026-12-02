@@ -9,6 +9,8 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
+ament_python_install_package(${PROJECT_NAME})
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
@@ -60,6 +62,25 @@ install(DIRECTORY
   resource
   DESTINATION share/${PROJECT_NAME}
 )
+
+# 直接 ros2 launch 也使用工作区按目录标定的地图和场景。
+set(maps_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../maps")
+set(installed_maps "share/${PROJECT_NAME}/maps")
+file(GLOB map_files CONFIGURE_DEPENDS "${maps_dir}/*/*.yaml")
+foreach(map_file IN LISTS map_files)
+  get_filename_component(map_dir "${map_file}" DIRECTORY)
+  get_filename_component(map_name "${map_dir}" NAME)
+  if(map_file STREQUAL "${map_dir}/${map_name}.yaml")
+    install(FILES "${map_file}" "${map_dir}/${map_name}.pgm"
+      DESTINATION "${installed_maps}/${map_name}")
+    if(IS_DIRECTORY "${map_dir}/simulation")
+      install(DIRECTORY "${map_dir}/simulation" DESTINATION "${installed_maps}/${map_name}")
+    endif()
+  endif()
+endforeach()
+if(IS_DIRECTORY "${maps_dir}/pcd")
+  install(DIRECTORY "${maps_dir}/pcd" DESTINATION "${installed_maps}" FILES_MATCHING PATTERN "*.pcd")
+endif()
 
 install(FILES LICENSE RESOURCE_SOURCES.md DESTINATION share/${PROJECT_NAME})
 

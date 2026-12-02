@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <rclcpp/executors.hpp>
@@ -229,7 +230,7 @@ private:
   std::shared_future<typename GoalHandle::SharedPtr> future_goal_handle_;
   typename GoalHandle::SharedPtr goal_handle_;
 
-  rclcpp::Time time_goal_sent_;
+  std::chrono::steady_clock::time_point time_goal_sent_;
   NodeStatus on_feedback_state_change_;
   bool goal_received_;
   WrappedResult result_;
@@ -439,7 +440,7 @@ inline NodeStatus RosActionNode<T>::tick()
     }
 
     future_goal_handle_ = action_client->async_send_goal(goal, goal_options);
-    time_goal_sent_ = now();
+    time_goal_sent_ = std::chrono::steady_clock::now();
 
     return NodeStatus::RUNNING;
   }
@@ -454,16 +455,14 @@ inline NodeStatus RosActionNode<T>::tick()
     if(!goal_received_)
     {
       auto nodelay = std::chrono::milliseconds(0);
-      auto timeout =
-          rclcpp::Duration::from_seconds(double(server_timeout_.count()) / 1000);
-
       auto ret = client_instance_->callback_executor.spin_until_future_complete(
           future_goal_handle_, nodelay);
       if(ret != rclcpp::FutureReturnCode::SUCCESS)
       {
-        if((now() - time_goal_sent_) > timeout)
+        // 服务响应超时计时基于 steady_clock，避免被 /clock 启动、跳变或暂停干扰。
+        if((std::chrono::steady_clock::now() - time_goal_sent_) > server_timeout_)
         {
-          // Acceptance may have reached the server even when its response is lost.
+          // 即使接受响应丢包，目标也可能已经送达服务端，解锁后发取消再报错。
           lock.unlock();
           cancelGoal();
           return CheckStatus(onFailure(SEND_GOAL_TIMEOUT));
@@ -577,15 +576,13 @@ inline void RosActionNode<T>::cancelGoal()
     throw BT::RuntimeError("Failed to cancel action server for ", action_name_);
   }
 
-  if(future_cancel.get()->goals_canceling.empty() &&
-     future_result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+  // 目标可能在取消请求前就已经结束；终态结果与取消响应彼此独立，可按任意顺序回收。
+  const bool cancel_accepted = !future_cancel.get()->goals_canceling.empty();
+  if(executor.spin_until_future_complete(future_result, server_timeout_) != SUCCESS ||
+     future_result.get().code == rclcpp_action::ResultCode::UNKNOWN)
   {
-    throw BT::RuntimeError("Cancellation rejected by ", action_name_);
-  }
-
-  if(executor.spin_until_future_complete(future_result, server_timeout_) != SUCCESS)
-  {
-    throw BT::RuntimeError("Failed to finish cancellation for ", action_name_);
+    throw BT::RuntimeError(cancel_accepted ? "Failed to finish cancellation for " :
+                                          "Cancellation rejected by ", action_name_);
   }
 }
 

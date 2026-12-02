@@ -8,8 +8,8 @@
 #   * 已同步：FollowPath.recovery.*（脱困判定/逃逸/成功阈值）、behavior_server 的
 #     escape_direction_mode + esdf_*（BackUpFreeSpace 走 ESDF 梯度）、
 #     minco.optimization_clearance_margin 0.1、minco.w_obstacle 500。
-#   * **故意不同**：两份 costmap 的 robot_radius 取 0.40（main 是 0.33），
-#     比控制器的 0.39 m 硬净空多 0.01 m。狭窄处的起点格子仍可能被判障碍（见 recovery 段）；
+#   * **故意不同**：两份 costmap 的 robot_radius 取 0.458，
+#     比 cos 哨兵控制器的 0.448 m 硬净空多 0.01 m。几何回退时启动器同步重算。狭窄处的起点格子仍可能被判障碍（见 recovery 段）；
 #     两份 costmap 的 inflation_radius 取 0.5（main 是 global 0.7 / local 0.1）。
 #   * 仍保持 fakeyaw 专属（不要从 minco 那份照抄）：robot_base_frame=gimbal_yaw_fake
 #     （bt_navigator / global_costmap / local_costmap / behavior_server 四处）、
@@ -72,10 +72,11 @@
 ign_sim_pointcloud_tool:
   ros__parameters:
     pcd_topic: livox/lidar                         # 输入仿真激光雷达点云话题
-    n_scan: 32                                     # 垂直扫描线数（须 = 几何 YAML 的 vertical_samples）
-    horizon_scan: 600                              # 每线水平采样点数（须 = 几何 YAML 的 samples）
-    ang_bottom: 7.0                                # 雷达垂直视场的底部角度（度）
-    ang_res_y: 1.903225806451613  # (7+52) / (32-1) # 垂直角分辨率（度，须 = 视场/线数）
+    # 仿真 bringup 按实际使用的几何 YAML 同步线数、视场下界和角分辨率。
+    n_scan: 48
+    horizon_scan: 600
+    ang_bottom: 7.0
+    ang_res_y: 1.2553191489361701                    # (7+52) / (48-1) 度
     min_range: 0.1                                 # 丢弃雷达近盲区内的点（米）
     max_range: 39.9                                # 丢弃40米无回波量程点（米）
     # scan_period = "这一帧点云是从多少秒里扫出来的"，节点据此按列号线性给每个点编
@@ -177,9 +178,9 @@ point_lio:
       plane_thr: 0.1                                    # 平面判定阈值，越小要求越平坦
       match_s: 81.0                                      # 点到平面匹配的筛选系数
       ivox_grid_resolution: 0.5                         # iVox网格分辨率（米）
-      gravity: [ 0.0, -4.9, -8.487047153776548 ]        # 用于对齐的重力向量
-      gravity_init: [ 0.0, -4.9, -8.487047153776548 ]   # 初始IMU坐标系中的重力向量
-      extrinsic_T: [ 0.0, 0.0, 0.0 ]                     # 雷达到IMU的平移外参（米）
+      gravity: [ 0.0, 0.0, -9.81 ]                    # cos 哨兵 CAD 平装，启动时按所选几何刷新
+      gravity_init: [ 0.0, 0.0, -9.81 ]                # 同一 IMU 坐标系的初始重力向量
+      extrinsic_T: [ 0.0, 0.0, 0.03 ]                    # front_mid360_scan -> front_mid360 IMU（米）
       extrinsic_R: [ 1.0, 0.0, 0.0,                    # 雷达到IMU的旋转外参矩阵
                      0.0, 1.0, 0.0,
                      0.0, 0.0, 1.0 ]
@@ -207,7 +208,7 @@ loam_interface:
     # `base_frame <- lidar` 的快照。用 base_link 时快照混进"开机那一刻的关节角"，
     # 云台一转 odom 的朝向就整体转歪；改成 gimbal_yaw 后只剩固定外参。
     base_frame: "gimbal_yaw"                            # 云台系（对齐用的安装角从这里读）
-    # 云台比地面高 chassis_top(0.268 m)：把 odom 的 z 原点拉回地面，下游 z 阈值不用改。
+    # 按 URDF 的云台 yaw 轴高度把 odom 的 z 原点拉回地面，下游 z 阈值不用改。
     # 留空 = 不补偿（旧链/仿真旧行为）。
     ground_frame: "base_link"
     lidar_frame: "front_mid360"                         # 激光雷达坐标系
@@ -226,6 +227,11 @@ loam_interface:
 # ZLIO 前端桥接（方案 §4 / §7.2）：把 ZLIO 的局部 IMU 系位姿与点云改写成 odom 系，
 # 顶替 loam_interface 的职责。只在 --lio + --lio-frontend zlio 时启动；
 # point_lio / loam_interface 两段都保留不动，回退时直接切回 point_lio。
+zlio:
+  ros__parameters:
+    # Gazebo 本地 IMU 源支持可靠传输，ZLIO 预积分要求时间连续。
+    reliable_imu: True
+
 zlio_bridge:
   ros__parameters:
     use_sim_time: True
@@ -256,14 +262,16 @@ zlio_bridge:
     # "一个面都没匹配到"，所以"发散"在它的输出里和"正常"长得一样。bridge 这里把它显式化：
     #   * matches_topic：每帧匹配上的面观测点数（std_msgs/UInt32）。掉到几十以下 = 几何退化
     #     （正对单面墙/空旷），平移方向开始不可观；
-    #   * max_frame_jump_*：同一代内单帧跳变超阈值就打 ERROR（20 Hz 下 1.0 m/帧 = 20 m/s，
-    #     0.5 rad/帧 = 10 rad/s，都远高于本车物理极限，撞到就是发散）；
+    #   * max_frame_jump_*：同一代内单帧跳变超阈值就打 ERROR。标称 20 Hz 下
+    #     1.0 m/帧 = 20 m/s，0.5 rad/帧 = 10 rad/s。仿真偶尔有空点云，按实际有效帧间隔
+    #     放宽阈值，最多放宽到两个标称周期。
     #   * reject_implausible_jump：默认 False（只报不拦）。打开后超阈值的帧会被丢弃，
     #     姿态"卡住"而不是"飞走" —— 更安全但会掩盖真实问题，只在演示/比赛保命时打开。
     matches_topic: "zlio_bridge/matches"
     min_matches_warn: 30
     max_frame_jump_pos: 1.0
     max_frame_jump_yaw: 0.5
+    frame_jump_reference_period: 0.05
     reject_implausible_jump: False
     # 事件流（diagnostic_msgs/DiagnosticArray）：把 few_matches / update_rejected /
     # frame_jump / epoch / drop 的**确切时刻**发出来，示波工具画成竖线。
@@ -291,6 +299,7 @@ zlio_bridge:
 imu_saturation_guard:
   ros__parameters:
     use_sim_time: True
+    reliable_imu: True
     input_topic: "livox/imu"
     output_topic: "livox/imu_saturated"
     # 与 point_lio 的 satu_acc 对齐：正常行驶 < 5 m/s²，撞击时可达上百 —— 30 只拦撞击。
@@ -337,11 +346,7 @@ terrain_analysis:
     decayTime: 1.0                      # 点云时间衰减阈值（秒）：0.5->1.0，配合图层 hold_time 覆盖云台半视野自转的丢失窗
     noDecayDis: 0.0                     # 小于该距离的点不进行时间衰减（米）
     clearingDis: 0.0                    # 执行点云清理时使用的距离阈值（米）
-    useSorting: True                    # 这个参数开起来就能上坡了；如果 use_sorting,那么就以周围点中的分位点作为地面点，否则以最低点作为地面点；周围其余点相对于地面点的高度作为通过代价，所以对于坡面，有的点的代价是正，有的是负，就相互抵消了；不要与 consider_drop 同时开启，计算上会有冲突
-    quantileZ: 0.2                      # 地面高度分位数
     considerDrop: False                 # 考虑凹下去的地面,开启则将相对于地面点的高度取绝对值
-    limitGroundLift: False              # 是否限制地面抬升幅度
-    maxGroundLift: 0.3                  # 最大地面抬升高度（米）
     clearDyObs: True                    # 清除动态物体的话，有动态物体走过的地方就走不了了
     minDyObsDis: 0.3                    # 动态障碍处理的最小距离（米）
     minDyObsAngle: 0.0                  # 动态障碍处理的最小仰角（度）
@@ -353,7 +358,6 @@ terrain_analysis:
     noDataObstacle: False               # 是否将无数据区域视为障碍
     noDataBlockSkipNum: 0               # 无数据障碍块跳过层数
     minBlockPointNum: 10                # 地形块最少点数
-    vehicleHeight: 0.5                  # 车辆高度阈值（米）
     voxelPointUpdateThre: 100           # 体素更新点数阈值
     voxelTimeUpdateThre: 1.0            # 体素更新时间阈值（秒）
     minRelZ: -1.5                       # min_rel_z 以及 max_rel_z 限制了有效点云点的Z值范围，用于对天花板和地板进行处理
@@ -366,18 +370,11 @@ terrain_analysis_ext:
     decayTime: 0.5                       # 点云时间衰减阈值（秒）：0.2->0.5，全局层 5 Hz，衰减窗过短会让全局规划漏掉障碍
     noDecayDis: 0.0                      # 不进行时间衰减的近距离范围（米）
     clearingDis: 20.0                    # 执行点云清理时使用的距离阈值（米）
-    useSorting: true                     # 是否用分位数估计地面
-    quantileZ: 0.2                       # 地面高度分位数
-    vehicleHeight: 0.5                   # 车辆高度阈值（米）
     voxelPointUpdateThre: 100            # 体素更新点数阈值
     voxelTimeUpdateThre: 2.0             # 体素更新时间阈值（秒）
     lowerBoundZ: -1.5                    # 有效相对高度下限（米）
     upperBoundZ: 0.5                     # 有效相对高度上限（米）
     disRatioZ: 0.2                       # 随距离放宽高度范围的比例
-    checkTerrainConn: False              # 是否检查地形连通性并过滤悬空点
-    terrainUnderVehicle: -0.75           # 车下无数据时采用的地面高度（米）
-    terrainConnThre: 0.5                 # 地形连通高度差阈值（米）
-    ceilingFilteringThre: 2.0            # 天花板过滤高度差阈值（米）
     localTerrainMapRadius: 4.0           # 局部地形图半径（米）
 
 small_gicp_relocalization:
@@ -588,7 +585,8 @@ controller_server:
     # OmniStoppedGoalChecker（与实车链 config/real 一致）。
     general_goal_checker:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
-      stateful: True                                    # 是否保存目标检查状态
+      # 制动后重新检查位置，避免进过目标范围又滑出时仍报告成功。
+      stateful: False
       # 给 UL 的 0.50m 驻守范围留出 0.10m 栅格端点误差余量，且大于巡逻过点半径 0.35m。
       # MINCO 终点停车读取同一个 GoalChecker 容差，保持到点与急停判据一致。
       xy_goal_tolerance: 0.40                           # 平面位置容差（米）
@@ -750,14 +748,11 @@ controller_server:
         timeout: 0.25                                   # 新鲜窗口（秒）；超时按撤回处理（停转）
 
       safety:                                           # 几何与安全
-        robot_radius: 0.33                              # 车身包络半径（米），来自本车模型
+        robot_radius: 0.388                             # cos 哨兵实测车身包络（米）
         clearance_margin: 0.06                          # 额外净空裕量（米）
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
-        # 有效制动减速度（米/秒^2）：决定"轨迹有效前缀必须覆盖多长才能停车"。
-        # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
-        # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
-        # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        # 制动校验按平滑器最小可用减速度计算，即 speed_limits.yaml 中单轴的 4.949 m/s²。
+        braking_deceleration: 4.949
         # 仿真控制链反应延迟（秒），与允许 LIO 低频更新的 state_timeout=0.50 分开。
         # 50 Hz 控制、速度平滑与串口回环合计留 0.15 s；不能把失联容忍门限当反应延迟，
         # 否则已能安全停住的短轨迹也会因 0.50+v/a 的时长要求被反复拒绝。
@@ -770,36 +765,12 @@ controller_server:
       #      -> 脱困期间控制器旁路 MPC、直接输出逃逸速度（只平移、不自转）
       #      -> 净空恢复到 escaped_clearance 判成功 / 超过 window_sec 判超时。
       #
-      # ⚠ 阈值相对关系必须保持 stuck_clearance(0.25) < escaped_clearance(0.40)。
+      # ⚠ 阈值相对关系必须保持 stuck_clearance < escaped_clearance。
       #   两者相等或倒置会让脱困"一进一出"高频振荡；configure 会强行把
       #   escaped_clearance 抬到 stuck_clearance + 0.15，并在启动日志里打印实际生效值。
       #
-      # ★ 核心不变量（2026-10-16 由 srm_empty + 227_1011 实测日志反推得出）：
-      #      stuck_clearance >= 代价地图量化禁行带
-      #   右边 = floor(costmap robot_radius / resolution) * resolution。
-      #   本文件 robot_radius 0.40 / resolution 0.05 -> 禁行带 0.40 m（量化后正好 0.40）。
-      #
-      #   为什么必须这样：规划器（theta_star）把"代价 ≤ 252"当可走，而膨胀层把 inscribed
-      #   半径（= robot_radius 量化后 0.40 m）以内写成 253。于是
-      #     * 车心净空 >= 0.40 m 时规划器**允许**从这里起步（能出路径）；
-      #     * MINCO 硬校验要求净空 = safety.robot_radius + clearance_margin = 0.39 m。
-      #   1）本文件取 robot_radius 0.40（= 0.39 + 0.01 余量）：路径留出更多净空，
-      #      车心净空落在 0.39~0.40 之间时，规划器会把车自己那一格
-      #      判成障碍，报 "Either of the start or goal pose are an obstacle!"，走行为树
-      #      recovery（main 分支 2026-10-14 在 srm_empty + 227_1011 的 C 型通道复现过 4 次，
-      #      那边因此把 robot_radius 改成 0.33）。本链有意接受这个代价，若现场出现上述报错，
-      #      第一个该试的就是把两份 costmap 的 robot_radius 改回 0.33。
-      #   2）卡死阈值需要覆盖硬净空 0.39 m 以下的区域。净空低于硬门槛时，本地重规划
-      #      会拒绝带该起点的轨迹。原实现 stuck_clearance 只有 0.25 ——
-      #      判不出"卡死"，脱困永远不接管，车就僵在那里，只能等建轨宽限到期抛给行为树的
-      #      BackUpFreeSpace 兜底（实测复现：2026-10-16 23:51 那次跑，行为树 backup 跑了
-      #      11 次、控制器内部脱困 0 次）。所以取 stuck_clearance 0.40 >= 0.39。
-      #   escaped_clearance 随之抬到 0.50，保持"成功阈值 - 卡死阈值 >= 0.10"的间隔 ——
-      #   注意 configure() 只在不足时把 escaped 抬到 stuck + 0.15，所以这里必须显式给 0.50，
-      #   否则会被自动抬成 0.55 而偏离本文件的意图。
-      #
-      # ⚠ 想"让脱困更容易触发"不要去抬 costmap robot_radius（当前为 0.40 m，
-      #   再往上抬只会把 1）里那条"起点被判障碍"的坑挖深）；要调就调 stuck_clearance。
+      # 卡死阈值覆盖 MINCO 硬净空 0.448 m 和 costmap 的内接禁行带。
+      # 启动时按车体包络与额外净空同步重算，escaped_clearance 比卡死阈值高 0.10 m。
       # ⚠ 脱困能力有物理上限：escape_speed × window_sec = 0.5 × 3.0 ≈ 1.5 m
       #   （还要扣掉底盘加速度斜坡）。超出这个位移必然超时，随后由建轨宽限与
       #   行为树的 BackUpFreeSpace 兜底。
@@ -809,8 +780,8 @@ controller_server:
         #   **没有**已提交轨迹时 ReplanManager 在节流判断之前就放行（每控制周期提交一次，
         #   controller_frequency 50 Hz）→ 5 次 ≈ 0.1 s。同一门限代表的物理时长差 5 倍，
         #   "太容易进脱困"主要来自这一档；取 10 后 ≈ 0.2 s（无轨迹）/ 1.0 s（稳定跟随）。
-        #   ⚠ 只改"多快进"，不改"为什么进"（分诊仍只看自身净空 < 0.40 m），
-        #     也不改"进得去出不来"（escaped_clearance 0.50 在窄通道内不可达）。
+        #   ⚠ 只改"多快进"，不改"为什么进"（分诊仍只看自身净空与卡死阈值的关系），
+        #     也不改"进得去出不来"（窄通道内可能达不到 escaped_clearance）。
         fail_threshold: 10                              # 连续规划失败多少次才允许进入脱困
         # ★ 2026-11-03：1.0 -> 2.0。窄通道里链路 A 曾 1.5~2.0 s 就再进一次
         #   （方向成对相反、净位移≈0），冷却太短是抖动频率的直接放大器。
@@ -825,8 +796,8 @@ controller_server:
         #     想保住"盲推距离 = 1.5 m"就把 window_sec 一起缩到 1.5 s。
         escape_speed: 1.0                               # 逃逸速度（米/秒），须 <= limits.max_linear_speed
         # 卡死分诊阈值（米）：覆盖代价地图的 0.40 m 禁行带和控制器的 0.39 m 硬阈值。
-        stuck_clearance: 0.40
-        escaped_clearance: 0.50
+        stuck_clearance: 0.458
+        escaped_clearance: 0.558
         search_radius: 0.4
         search_samples: 36
         repeat_guard_radius: 0.35
@@ -837,7 +808,8 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: True                                  # 是否使用仿真时钟
-      update_frequency: 10.0                              # 代价地图更新频率（Hz）
+      # 20 Hz 与仿真雷达频率一致；在 2.6 m/s 速度下，若采用 10 Hz 更新周期，已进入视野的新障碍会多延迟 0.26 m 才被制动校验看到。
+      update_frequency: 20.0
       publish_frequency: 5.0                              # 代价地图发布频率（Hz）
       global_frame: odom                                  # 局部地图坐标系
       robot_base_frame: gimbal_yaw_fake             # 机器人坐标系（云台系 fakeyaw：朝向稳定）
@@ -845,10 +817,11 @@ local_costmap:
       width: 8                                             # 覆盖 3 m 视野、车身与末端制动延伸
       height: 8                                            # 局部地图高度（米）
       resolution: 0.05                                    # 地图分辨率（米）
-      robot_radius: 0.40                                   # 规划包络（米），比控制器硬净空多 0.01 m
+      robot_radius: 0.458                                  # 规划包络（米），比控制器硬净空多 0.01 m
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"] # 启用的代价地图图层
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer   # 强度体素障碍图层插件
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         hold_time: 2.0                          # 残影保持(s)：超过该时长未再被观测才擦除；0=旧行为(每周期重建)
         enabled: true                                     # 是否启用体素障碍层
         track_unknown_space: true                         # 是否跟踪未知空间
@@ -860,8 +833,6 @@ local_costmap:
         unknown_threshold: 5                               # 判定未知体素的阈值
         z_resolution: 0.05                                 # Z方向体素分辨率（米）
         z_voxels: 16                                       # Z方向体素层数
-        min_obstacle_height: 0.0                           # 接受障碍的最小高度（米）
-        max_obstacle_height: 2.0                           # 接受障碍的最大高度（米）
         min_obstacle_intensity: 0.1                        # 接受障碍的最小点云强度
         max_obstacle_intensity: 2.0                        # 接受障碍的最大点云强度
         observation_sources: terrain_map                   # 障碍观测源名称
@@ -871,8 +842,6 @@ local_costmap:
           # It doesn't need to start with '/'
           topic: <robot_namespace>/terrain_map               # 地形点云话题
           sensor_frame: front_mid360                         # 传感器坐标系
-          min_obstacle_height: 0.0                            # 观测障碍高度下限（米）
-          max_obstacle_height: 2.0                            # 观测障碍高度上限（米）
           obstacle_max_range: 5.0                             # 最大障碍检测距离（米）
           obstacle_min_range: 0.2                             # 最小障碍检测距离（米）
       static_layer:
@@ -892,11 +861,12 @@ global_costmap:
       publish_frequency: 2.0                              # 全局地图发布频率（Hz）
       global_frame: map                                    # 全局地图坐标系
       robot_base_frame: gimbal_yaw_fake             # 机器人坐标系（云台系 fakeyaw：朝向稳定）
-      robot_radius: 0.40                                   # 规划包络（米），比控制器硬净空多 0.01 m
+      robot_radius: 0.458                                  # 规划包络（米），比控制器硬净空多 0.01 m
       resolution: 0.05                                    # 地图分辨率（米）
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"] # 启用的代价地图图层
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer   # 强度体素障碍图层插件
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         hold_time: 2.0                          # 残影保持(s)：超过该时长未再被观测才擦除；0=旧行为(每周期重建)
         enabled: true                                     # 是否启用体素障碍层
         track_unknown_space: true                         # 是否跟踪未知空间
@@ -908,19 +878,22 @@ global_costmap:
         unknown_threshold: 5                               # 判定未知体素的阈值
         z_resolution: 0.05                                 # Z方向体素分辨率（米）
         z_voxels: 16                                       # Z方向体素层数
-        min_obstacle_height: 0.0                           # 接受障碍的最小高度（米）
-        max_obstacle_height: 2.0                           # 接受障碍的最大高度（米）
         min_obstacle_intensity: 0.1                        # 接受障碍的最小点云强度
         max_obstacle_intensity: 2.0                        # 接受障碍的最大点云强度
-        observation_sources: terrain_map_ext               # 障碍观测源名称
+        # 直接接收近场障碍，避免扩展地形图更新较慢时规划反复穿过控制器已看到的障碍。
+        observation_sources: "terrain_map terrain_map_ext"
+        terrain_map:
+          data_type: PointCloud2
+          topic: <robot_namespace>/terrain_map
+          sensor_frame: front_mid360
+          obstacle_max_range: 5.0
+          obstacle_min_range: 0.2
         terrain_map_ext:
           data_type: PointCloud2                           # 观测消息类型
           # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
           # It doesn't need to start with '/'
           topic: <robot_namespace>/terrain_map_ext          # 扩展地形点云话题
           sensor_frame: front_mid360                        # 传感器坐标系
-          min_obstacle_height: 0.0                          # 观测障碍高度下限（米）
-          max_obstacle_height: 2.0                          # 观测障碍高度上限（米）
           obstacle_max_range: 10.0                          # 最大障碍检测距离（米）
           obstacle_min_range: 0.2                           # 最小障碍检测距离（米）
       static_layer:
@@ -1014,6 +987,7 @@ behavior_server:
     esdf_search_radius: 0.4                                # 环形搜索半径（米），应略大于膨胀半径
     esdf_search_samples: 36                                # 环形搜索采样数量
     esdf_unknown_is_seed: True                             # 未知区域是否按障碍处理（与控制器 safety.unknown_is_obstacle 保持一致）
+    allow_escape_from_margin: True                        # 起点在膨胀包络内时，只允许净空不减的逃逸
 
     # === 脱困提前退出（P1）===
     # 语义：链路 A（控制器内部脱困）的 escaped_clearance 在链路 B 上的对应物。
@@ -1023,7 +997,7 @@ behavior_server:
     # successfully，同期自身净空 0.978 -> 0.369 -> 0.321 -> 0.204 -> 0.006 m
     # 单调下降，最终把车顶死在障碍上。
     early_exit_enable: True                                # 是否启用提前退出
-    # 阈值必须 > 代价地图 robot_radius(0.40)：否则全局规划器会把"车自己那一格"
+    # 阈值必须 > 代价地图 robot_radius：否则全局规划器会把"车自己那一格"
     # 判成内接膨胀里的障碍，重规划仍然失败（那 10 条 "Either of the start or goal
     # pose are an obstacle!" 即此），退出等于白退。0.55 = 0.40 + 0.15 余量。
     early_exit_clearance: 0.55                             # 自身净空超过它即认为已在正常空地（米）

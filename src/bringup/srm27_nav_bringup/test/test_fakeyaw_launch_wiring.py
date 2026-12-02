@@ -282,6 +282,39 @@ def test_inconsistent_command_frame_is_rejected():
         raise AssertionError("关掉 fakeyaw 后没有被拦下来")
 
 
+def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
+    from tempfile import TemporaryDirectory
+    import yaml
+
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    tmp = TemporaryDirectory()
+    scene = Path(tmp.name) / "sim.yaml"
+
+    def read_parameters(overrides):
+        scene.write_text(yaml.safe_dump(overrides))
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+        })
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        return yaml.safe_load(Path(path).read_text())
+
+    collision = load_geometry()["collision"]
+    height = collision.get("terrain_vehicle_height", collision["overall_height"])
+    radius = collision["envelope_radius"]
+    for changes in ({}, {"terrain_vehicle_height": height + 0.05,
+                         "navigation_clearance_radius": radius + 0.04,
+                         "terrain_max_ground_slope_deg": 25.0}):
+        parameters = read_parameters(changes)
+        for name in ("terrain_analysis", "terrain_analysis_ext"):
+            terrain = parameters[name]["ros__parameters"]
+            assert terrain["vehicleHeight"] == changes.get("terrain_vehicle_height", height)
+            assert terrain.get("maxGroundSlopeDeg") == changes.get("terrain_max_ground_slope_deg")
+        follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
+        assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
+
+
 def test_optional_yastar_and_minisnap_injection():
     """可选规划插件的参数注入：默认不改链路，打开后只替换两段。"""
     import yaml
@@ -296,6 +329,7 @@ def test_optional_yastar_and_minisnap_injection():
     nav2 = _nav2_include_arguments(includes, context)
     with open(nav2["params_file"], encoding="utf-8") as stream:
         config = yaml.safe_load(stream)
+    default_config = config
     _assert(
         config["planner_server"]["ros__parameters"]["GridBased"] == base_grid,
         "默认仿真链路不应改动 GridBased",
@@ -357,7 +391,7 @@ def test_optional_yastar_and_minisnap_injection():
     # bt_navigator 在打开平滑器时按设计改两份 BT —— 两者都单独断言。
     for name in ("local_costmap", "global_costmap", "fake_vel_transform",
                  "behavior_server"):
-        _assert(config[name] == base[name], f"规划插件注入改动了 {name}")
+        _assert(config[name] == default_config[name], f"规划插件注入改动了 {name}")
     _assert(
         config["controller_server"]["ros__parameters"]["FollowPath"]["plugin"]
         == base["controller_server"]["ros__parameters"]["FollowPath"]["plugin"],

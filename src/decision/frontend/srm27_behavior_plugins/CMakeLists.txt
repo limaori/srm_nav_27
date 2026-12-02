@@ -14,9 +14,7 @@ find_package(yaml-cpp REQUIRED)
 ament_auto_find_build_dependencies()
 
 # 与拆包前保持一致：每个插件单独一个共享库。
-# 原因：behaviortree_ros2 的 ros_node_params.hpp 里 BT_RegisterRosNodeFromPlugin()
-# 与 custom_types.hpp 的 convertFromString 特化都是非 inline 定义，把多个插件
-# 合进同一个 .so 会报 multiple definition；按插件分库也便于单独替换/排查。
+# behaviortree_ros2 的插件入口是非 inline 定义，同一个 .so 只导出一个入口。
 set(SRM27_BEHAVIOR_ACTION_PLUGINS
   calculate_attack_pose
   mux_stop_control
@@ -71,6 +69,9 @@ endforeach()
 foreach(plugin_lib ${SRM27_BEHAVIOR_PLUGIN_LIBS})
   target_compile_definitions(${plugin_lib} PRIVATE BT_PLUGIN_EXPORT)
 endforeach()
+
+# 将 PoseStamped 端口转换器限制在定义它们的两个插件内部，避免先加载的插件介入通用转换器。
+set_target_properties(pub_nav2_goal send_nav2_goal PROPERTIES VISIBILITY_INLINES_HIDDEN ON)
 
 # 决策服务端的 plugins 参数按 share/<包>/bt_plugins 目录枚举并 dlopen。
 install(

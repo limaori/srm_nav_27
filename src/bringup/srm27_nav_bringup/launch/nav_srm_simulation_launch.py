@@ -44,14 +44,16 @@
 
 用法：
   ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py \\
-    map:=.../rmuc_2025_tunnel.yaml
+    world:=rmuc_2027
 
   # 云台系迁移链路（空场 + 真值里程计）
   ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py \\
     params_file:=.../nav2_params_srm_fakeyaw.yaml
 """
 
+import math
 import os
+from pathlib import Path
 import sys
 
 import yaml
@@ -73,6 +75,8 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
+from srm27_robot_description import load_geometry
+from srm27_gazebo_simulator.scene import Scene, load_yaml, select_scene
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -94,22 +98,36 @@ def _as_bool(value):
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _normalize_map_argument(context):
-    """Accept a map directory while passing map_server a YAML file."""
-    map_value = context.launch_configurations.get("map", "")
-    world_value = context.launch_configurations.get("world", "rmuc_2025")
-    if not map_value or not os.path.isdir(map_value):
-        return []
-
-    candidates = (
-        os.path.join(map_value, "map", "simulation", f"{world_value}.yaml"),
-        os.path.join(map_value, "simulation", f"{world_value}.yaml"),
-        os.path.join(map_value, f"{world_value}.yaml"),
-    )
-    for candidate in candidates:
-        if os.path.isfile(candidate):
-            return [SetLaunchConfiguration("map", candidate)]
-    return []
+def _resolve_simulation_scene(context):
+    share = get_package_share_directory("srm27_gazebo_simulator")
+    bringup = get_package_share_directory("srm27_nav_bringup")
+    settings = context.launch_configurations
+    selected = select_scene(
+        share, os.path.join(share, "maps"), os.path.join(bringup, "map/simulation"),
+        world=settings["world"], map_value=settings["map"],
+        config_file=settings["sim_config_file"], require_map=not _as_bool(settings["slam"]))
+    values = {"world": selected.world, "map": str(selected.map_file or ""),
+              "sim_config_file": str(selected.scene.path)}
+    for axis, value in zip(("x", "y", "yaw"), selected.origin):
+        name = f"map_to_odom_{axis}"
+        values[name] = settings[name] or str(value)
+    values["use_scene_odom_origin"] = (
+        settings["use_scene_odom_origin"] or ("True" if selected.paired else "False"))
+    if not settings["prior_pcd_file"]:
+        map_name = selected.world
+        if selected.map_file and selected.map_file.parent.name != "simulation":
+            map_name = selected.map_file.stem
+        prior = Path(share) / "maps" / "pcd" / f"{map_name}_mapframe.pcd"
+        legacy_prior = Path(bringup) / "pcd" / "simulation" / f"{selected.world}.pcd"
+        values["prior_pcd_file"] = str(prior if prior.is_file() else legacy_prior)
+    trajectory_source = settings["trajectory_source"]
+    if selected.paired and not trajectory_source:
+        trajectory_source = selected.scene.data.get("trajectory_source", "")
+    use_yastar = settings["use_yastar_planner"] or str(trajectory_source == "topic")
+    values["use_yastar_planner"] = use_yastar
+    if _as_bool(use_yastar):
+        values["trajectory_source"] = trajectory_source
+    return [SetLaunchConfiguration(key, value) for key, value in values.items()]
 
 
 def _find_node_section(cfg, node_name):
@@ -262,11 +280,7 @@ MINISNAP_SMOOTHER_OVERRIDE = {
 
 
 class SimPlannerSmootherParams(RewrittenYaml):
-    """按开关注入 YAstar / MinimumSnap 两段配置。
-
-    `use_yastar_planner` 与 `use_minisnap_smoother` 都为 False 时原样返回
-    RewrittenYaml 的结果，链路与默认仿真完全一致。
-    """
+    """同步车体几何与导航感知配置，并按开关注入规划插件。"""
 
     def perform(self, context):
         path = super().perform(context)
@@ -274,11 +288,76 @@ class SimPlannerSmootherParams(RewrittenYaml):
             LaunchConfiguration("use_yastar_planner").perform(context))
         use_minisnap = _as_bool(
             LaunchConfiguration("use_minisnap_smoother").perform(context))
-        if not (use_yastar or use_minisnap):
-            return path
+        trajectory_source = LaunchConfiguration("trajectory_source").perform(context)
+        scene_file = LaunchConfiguration("sim_config_file", default="").perform(context)
+        scene = Scene.load(scene_file) if scene_file else None
+        scene_config = scene.data if scene else {}
+        config = load_yaml(path)
 
-        with open(path, encoding="utf-8") as stream:
-            config = yaml.safe_load(stream)
+        geometry = load_geometry()
+        lidar = geometry["lidar"]
+        if "ign_sim_pointcloud_tool" in config:
+            scan = config["ign_sim_pointcloud_tool"]["ros__parameters"]
+            rings = int(lidar["vertical_samples"])
+            scan.update(
+                n_scan=rings,
+                horizon_scan=int(lidar["samples"]),
+                ang_bottom=-math.degrees(lidar["vertical_min_angle"]),
+                ang_res_y=math.degrees(lidar["vertical_max_angle"] - lidar["vertical_min_angle"])
+                / max(1, rings - 1),
+            )
+        if "point_lio" in config:
+            mapping = config["point_lio"]["ros__parameters"]["mapping"]
+            roll, pitch, _ = lidar["rpy"]
+            g = float(mapping.get("acc_norm", 9.81))
+            gravity = [g * math.sin(pitch), -g * math.cos(pitch) * math.sin(roll),
+                       -g * math.cos(pitch) * math.cos(roll)]
+            mapping.update(gravity=gravity, gravity_init=list(gravity),
+                           extrinsic_T=[0.0, 0.0, lidar.get("scan_offset_z", 0.03)])
+
+        collision = geometry["collision"]
+        body_radius = collision["envelope_radius"]
+        clearance_radius = scene_config.get("navigation_clearance_radius", body_radius)
+        if (not isinstance(clearance_radius, (int, float)) or not math.isfinite(clearance_radius)
+                or clearance_radius < body_radius):
+            raise ValueError("navigation_clearance_radius must cover the active robot's envelope")
+        follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
+        if "safety" in follow:
+            safety = follow["safety"]
+            safety["robot_radius"] = clearance_radius
+            radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
+            if "recovery" in follow:
+                follow["recovery"].update(stuck_clearance=radius,
+                                          escaped_clearance=round(radius + 0.10, 6))
+            for name in ("local_costmap", "global_costmap"):
+                if name in config:
+                    costmap = config[name][name]["ros__parameters"]
+                    costmap["robot_radius"] = radius
+                    if geometry.get("cad_visuals", True) and "intensity_voxel_layer" in costmap:
+                        # CAD 雷达自身已经遮罩了车体区域；若再清除膨胀后的规划足迹，会在刹车后把紧贴车体外的真实障碍擦掉。
+                        costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
+                    if "inflation_layer" in costmap:
+                        inflation = costmap["inflation_layer"]
+                        inflation["inflation_radius"] = max(radius, inflation.get("inflation_radius", 0.55))
+
+        if trajectory_source:
+            follow["trajectory_source"] = trajectory_source
+
+        terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
+            "terrain_vehicle_height", collision.get("overall_height")))
+        if (not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0
+                or terrain_height < collision.get("overall_height", 0.0)):
+            raise ValueError("terrain_vehicle_height must cover the active robot's collision envelope")
+        ground_slope = scene_config.get("terrain_max_ground_slope_deg")
+        if ground_slope is not None and (
+                not isinstance(ground_slope, (int, float)) or not 0.0 <= ground_slope < 90.0):
+            raise ValueError("terrain_max_ground_slope_deg must be in [0, 90)")
+        for name in ("terrain_analysis", "terrain_analysis_ext"):
+            if name in config:
+                terrain = config[name]["ros__parameters"]
+                terrain["vehicleHeight"] = terrain_height
+                if ground_slope is not None:
+                    terrain["maxGroundSlopeDeg"] = ground_slope
 
         if use_yastar:
             planner = config.get("planner_server", {}).get("ros__parameters", {})
@@ -287,7 +366,9 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     "use_yastar_planner requires planner_server with a single "
                     "GridBased planner")
             existing = planner.get("GridBased") or {}
-            if existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
+            if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
+                pass  # 保留已选中的 MincoPlanner 包装器及其嵌套的 YAstar 配置。
+            elif existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
                 # 参数文件本身就是 YAstar（例如 maps/<图>/simulation/nav2_params_yastar.yaml）：
                 # 那份文件是调参现场，只补它没写的键，不用硬编码整段覆盖。
                 merged = dict(YASTAR_PLANNER_OVERRIDE)
@@ -300,7 +381,11 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if use_minisnap:
             smoother = config.get("smoother_server", {}).get("ros__parameters", {})
             smoother["smoother_plugins"] = [MINISNAP_SMOOTHER_INSTANCE]
-            smoother[MINISNAP_SMOOTHER_INSTANCE] = dict(MINISNAP_SMOOTHER_OVERRIDE)
+            existing = smoother.get(MINISNAP_SMOOTHER_INSTANCE) or {}
+            merged = dict(MINISNAP_SMOOTHER_OVERRIDE)
+            if existing.get("plugin") == merged["plugin"]:
+                merged.update(existing)
+            smoother[MINISNAP_SMOOTHER_INSTANCE] = merged
             # 行为树没有 SmoothPath 节点时 smoother_server 根本不会被调用
             # （2026-11-16 教训），所以打开平滑器时把两份 BT 一起切到平滑版。
             bt = config.get("bt_navigator", {}).get("ros__parameters", {})
@@ -402,17 +487,6 @@ def generate_launch_description():
         "'srm27_nav_plugins/OmniStoppedGoalChecker'",
     ])
 
-    # 点云转换节点使用的参数：与旧入口一致，按命名空间 root_key 重写 use_sim_time。
-    configured_params = ParameterFile(
-        RewrittenYaml(
-            source_file=params_file,
-            root_key=namespace,
-            param_rewrites={"use_sim_time": use_sim_time},
-            convert_types=True,
-        ),
-        allow_substs=True,
-    )
-
     # Nav2 栈的参数文件：在通用文件之上注入航向策略与判停器（点分全路径，
     # 见 nav2_common RewrittenYaml 的 substitute_params"total path"分支）。
     # root_key 留空：nav2_stack 内部的 RewrittenYaml 会再做命名空间包装，这里先包
@@ -429,6 +503,17 @@ def generate_launch_description():
         convert_types=True,
     )
 
+    # 雷达转换与地形、定位节点使用同一份车模覆盖参数。
+    configured_params = ParameterFile(
+        RewrittenYaml(
+            source_file=nav_stack_params,
+            root_key=namespace,
+            param_rewrites={"use_sim_time": use_sim_time},
+            convert_types=True,
+        ),
+        allow_substs=True,
+    )
+
     # 1) Gazebo 世界 + SRM 模型 + 传感器桥接 + 速度执行（可选，默认由启动脚本拉起）
     simulation_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -443,6 +528,9 @@ def generate_launch_description():
             "gimbal_spin_rate": effective_gimbal_rate,
             # 云台系：vx/vy 按云台系解释（插件按关节角旋到底盘），真值里程计发 odom->gimbal_yaw。
             "velocity_command_frame": "gimbal",
+            "gimbal_driver": PythonExpression([
+                "'external' if '", use_lio_odometry, "'.lower() in ('true', '1') else 'system'",
+            ]),
             "odom_link": "gimbal_yaw",
             "config_file": sim_config_file,
             "world": world,
@@ -472,13 +560,19 @@ def generate_launch_description():
         name="simulation_ground_truth_odometry",
         output="screen",
         namespace=namespace,
-        # The bridge already timestamps odometry in Gazebo simulation time.
-        # Keep this lightweight adapter off the high-rate /clock subscription.
+        # 桥接已使用仿真时间戳，适配器无需订阅高频 /clock。
         parameters=[
             {"use_sim_time": False},
             # 云台系导航：真值里程计发布 odom -> gimbal_yaw（与导航参考系一致）。
             # z 由节点按云台高度（chassis_top）补偿回地面，下游 z 阈值不用改。
             {"base_frame": "gimbal_yaw"},
+            {
+                "use_scene_odom_origin": ParameterValue(
+                    LaunchConfiguration("use_scene_odom_origin"), value_type=bool),
+                "origin_x": ParameterValue(map_to_odom_x, value_type=float),
+                "origin_y": ParameterValue(map_to_odom_y, value_type=float),
+                "origin_yaw": ParameterValue(map_to_odom_yaw, value_type=float),
+            },
         ],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
@@ -634,48 +728,22 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "odometry_frontend",
-            # 2026-11-05 切换：仿真链默认 ZLIO（这里改，导航栈/实车入口的默认值保持
-            # point_lio —— 实车的 ZLIO 参数不同，见方案 §10，不该被仿真默认值带跑）。
-            # 回退：odometry_frontend:=point_lio 或脚本开关 --lio-frontend point_lio。
-            default_value="zlio",
+            default_value=PythonExpression([
+                "'zlio' if '", use_lio_odometry, "'.lower() in ('true', '1') else 'point_lio'",
+            ]),
             description=(
-                "里程计前端: zlio (默认, z-localization 的 frontend 包) 或 point_lio (回退)。"
+                "纯 LIO 仿真默认用 zlio；真值/GICP 模式默认用 point_lio。"
                 "zlio 只在 use_lio_odometry:=True 时生效，并会同时起 zlio_bridge "
                 "做坐标系改写与换代锚定。启动脚本开关: --lio-frontend"
             ),
         )
     )
-    ld.add_action(
-        DeclareLaunchArgument(
-            "world",
-            default_value="rmuc_2025",
-            description="Select world: 'rmul_2024' or 'rmuc_2024' or 'rmul_2025' or 'rmuc_2025' (map file share the same name as the this parameter)",
-        )
-    )
-    ld.add_action(
-        DeclareLaunchArgument(
-            "map",
-            default_value=[
-                TextSubstitution(
-                    text=os.path.join(
-                        bringup_dir, "map", "simulation", "rmuc_2025_tunnel.yaml"
-                    )
-                )
-            ],
-            description="Full path to the tunnel map YAML file to load",
-        )
-    )
-    ld.add_action(
-        DeclareLaunchArgument(
-            "prior_pcd_file",
-            default_value=[
-                TextSubstitution(text=os.path.join(bringup_dir, "pcd", "simulation", "")),
-                world,
-                TextSubstitution(text=".pcd"),
-            ],
-            description="Full path to prior pcd file to load",
-        )
-    )
+    ld.add_action(DeclareLaunchArgument(
+        "world", default_value="", description="场景或世界名，留空用仿真配置中的默认场地"))
+    ld.add_action(DeclareLaunchArgument(
+        "map", default_value="", description="地图名、地图目录或 YAML 路径"))
+    ld.add_action(DeclareLaunchArgument(
+        "prior_pcd_file", default_value="", description="先验点云，可覆盖场地配套 PCD"))
     ld.add_action(
         DeclareLaunchArgument(
             "use_sim_time",
@@ -687,7 +755,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "params_file",
             default_value=os.path.join(
-                bringup_dir, "config", "simulation", "nav2_params_srm.yaml"
+                bringup_dir, "config", "simulation", "nav2_params_srm_fakeyaw.yaml"
             ),
             description="Full path to the ROS2 parameters file to use for all launched nodes",
         )
@@ -747,11 +815,10 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "use_yastar_planner",
-            default_value="False",
-            choices=["True", "False"],
+            default_value="",
+            choices=["", "True", "False"],
             description=(
-                "True: planner_server.GridBased 换成 srm27_nav_planner::YAstarGlobalPlanner；"
-                "False: 保持参数文件里的 ThetaStar"
+                "默认根据场景的轨迹来源选择；True 使用 YAstar，False 保留参数文件中的插件"
             ),
         )
     )
@@ -828,9 +895,13 @@ def generate_launch_description():
             "use_rviz", default_value="True", description="Whether to start RVIZ"
         )
     )
-    ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value="0.0"))
-    ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value="0.0"))
-    ld.add_action(DeclareLaunchArgument("map_to_odom_yaw", default_value="0.0"))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value=""))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value=""))
+    ld.add_action(DeclareLaunchArgument("map_to_odom_yaw", default_value=""))
+    ld.add_action(DeclareLaunchArgument(
+        "use_scene_odom_origin", default_value="",
+        description="配套世界和通行图共用场景里程计原点，可显式覆盖。",
+    ))
     ld.add_action(
         DeclareLaunchArgument(
             "use_zlocalization_backend",
@@ -895,6 +966,12 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
+    ld.add_action(
+        DeclareLaunchArgument(
+            "trajectory_source", default_value="",
+            description="覆盖 FollowPath 轨迹来源（internal 或 topic）",
+        )
+    )
     ld.add_action(DeclareLaunchArgument("gui", default_value="True"))
     ld.add_action(DeclareLaunchArgument("run_immediately", default_value="False"))
     ld.add_action(
@@ -904,9 +981,6 @@ def generate_launch_description():
             description="是否启动速度出口 srm_cmd_mux",
         )
     )
-    # Normalize a directory supplied as `map:=...` before map_server is configured.
-    ld.add_action(OpaqueFunction(function=_normalize_map_argument))
-
     # 启动时核对并打印最终速度链与 TF owner（方案 §4.4 的启动日志要求）。
     # 放在最前面：链路配错时第一条日志就说清楚，而不是等 10 s 后 mux 报"导航输入超时"。
     def _speed_chain_report(context, _mux_nav_topic):
@@ -929,6 +1003,7 @@ def generate_launch_description():
         )
     )
 
+    ld.add_action(OpaqueFunction(function=_resolve_simulation_scene))
     ld.add_action(simulation_cmd)
     ld.add_action(start_velodyne_convert_tool)
     ld.add_action(start_simulation_odometry)

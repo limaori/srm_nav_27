@@ -238,7 +238,8 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
     throw std::invalid_argument("navigation_completion_tolerance must be positive and finite");
   }
   spin_tracker_->global_bb = globalBlackboard();
-  spin_state_pub_ = node()->create_publisher<std_msgs::msg::String>("behavior/spin_state", 10);
+  spin_state_pub_ = node()->create_publisher<std_msgs::msg::String>(
+    "behavior/spin_state", rclcpp::QoS(1).transient_local());
 
   rotation_pub_ = node()->create_publisher<geometry_msgs::msg::Twist>("rotation_cmd", 1);
   hold_spin_pub_ = node()->create_publisher<std_msgs::msg::Float64>("behavior/hold_spin", 1);
@@ -262,6 +263,8 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   bb->set("dry_run", node()->declare_parameter("dry_run", true));
   bb->set("waypoints_calibrated", node()->declare_parameter("waypoints_calibrated", false));
   bb->set("waypoints_file", node()->declare_parameter("waypoints_file", std::string("params/waypoints.yaml")));
+  bb->set("dev_cruise_waypoint", node()->declare_parameter("dev.cruise_waypoint", std::string{}));
+  bb->set("dev_supply_waypoint", node()->declare_parameter("dev.supply_waypoint", std::string{}));
 
   auto declare_scoped_param = [this, bb](
     const std::string & scoped_name, const std::string & legacy_name, auto default_val) {
@@ -329,7 +332,7 @@ void SentryBehaviorServer::initNavActionStatus()
   // 外部（RViz / CLI / 其他节点）下发的 Nav2 目标不会经过本树的 SendNav2Goal，
   // 因此直接跟踪 action 状态，供 test_spin_speed 这类“只看导航状态”的测试树使用。
   subscriptions_.push_back(node()->create_subscription<action_msgs::msg::GoalStatusArray>(
-    action_name + "/_action/status", rclcpp::QoS(10),
+    action_name + "/_action/status", rclcpp::QoS(1).transient_local(),
     [this](const action_msgs::msg::GoalStatusArray::SharedPtr status) {
       int state = 0;
       if (!status->status_list.empty()) {
@@ -404,16 +407,24 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   // 测试模式（enforce_mux_guard=false）跳过这里，避免把启动脚本设好的
   // decision_required=false 又改回 true（无裁判输入时会把自转/导航全部清零）。
   if (enforce_mux_guard_ && !dry_run && !bb->get<bool>("guard_ready")) {
+    const auto now = std::chrono::steady_clock::now();
     if (guard_future_.valid()) {
       if (guard_future_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const auto response = guard_future_.get();
         bb->set("guard_ready", response && response->results.size() == 1 && response->results[0].successful);
         guard_future_ = {};
+      } else if (now >= guard_retry_at_) {
+        // 服务发现阶段可能丢失首次响应；在 mux 确认守卫开启前保持禁行，并清理超时未决请求。
+        guard_client_->remove_pending_request(guard_request_id_);
+        guard_future_ = {};
       }
-    } else if (guard_client_->service_is_ready()) {
+    } else if (now >= guard_retry_at_ && guard_client_->service_is_ready()) {
       auto request = std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
       request->parameters.push_back(rclcpp::Parameter("decision_required", true).to_parameter_msg());
-      guard_future_ = guard_client_->async_send_request(request).future.share();
+      auto pending = guard_client_->async_send_request(request);
+      guard_request_id_ = pending.request_id;
+      guard_future_ = pending.future.share();
+      guard_retry_at_ = now + std::chrono::seconds(1);
     }
   }
   {

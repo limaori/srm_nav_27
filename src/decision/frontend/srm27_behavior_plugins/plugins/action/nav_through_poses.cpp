@@ -14,7 +14,11 @@
 
 #include "srm27_behavior_plugins/action/nav_through_poses.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "srm27_behavior_core/navigation_spin_tracker.hpp"
@@ -84,9 +88,33 @@ bool NavigateThroughPosesAction::setGoal(Goal & goal)
     wp.header.stamp = stamp;
   }
 
-  goal.poses = waypoints;
   std::shared_ptr<NavigationSpinTracker> tracker;
-  if (getInput("tracker_port", tracker) && tracker && !goal.poses.empty()) {
+  getInput("tracker_port", tracker);
+  if (tracker && getInput<bool>("cyclic").value() && waypoints.size() > 1) {
+    std::lock_guard<std::mutex> lock(tracker->mutex);
+    if (tracker->has_robot_pose) {
+      const auto & pose = tracker->last_robot_pose;
+      auto joined = waypoints.end();
+      double nearest = tracker->completion_tolerance;
+      for (auto it = waypoints.begin(); it != waypoints.end(); ++it) {
+        if (it->header.frame_id == pose.header.frame_id) {
+          const double distance = std::hypot(it->pose.position.x - pose.pose.position.x,
+            it->pose.position.y - pose.pose.position.y);
+          if (distance < nearest) {
+            nearest = distance;
+            joined = it;
+          }
+        }
+      }
+      if (joined != waypoints.end()) {
+        // 从被占用航点的下一个点继续；若将它留在末尾，控制器会在走完其余点前提前报抵达。
+        std::rotate(waypoints.begin(), std::next(joined), waypoints.end());
+        waypoints.pop_back();
+      }
+    }
+  }
+  goal.poses = std::move(waypoints);
+  if (tracker && !goal.poses.empty()) {
     tracker->setNewGoal(goal.poses.back());
   }
   RCLCPP_INFO(logger(), "NavigateThroughPoses: sending %zu waypoints", goal.poses.size());
@@ -148,6 +176,7 @@ BT::PortsList NavigateThroughPosesAction::providedPorts()
     BT::InputPort<std::string>(
       "goals", "", "Inline waypoints: 'x1;y1;yaw1|x2;y2;yaw2|...'"),
     BT::InputPort<std::string>("frame_id", "map", "Waypoints frame_id"),
+    BT::InputPort<bool>("cyclic", false, "Continue a patrol after an already occupied waypoint"),
     BT::InputPort<std::shared_ptr<NavigationSpinTracker>>(
       "tracker_port", "{@nav_spin_tracker}", "Shared NavigationSpinTracker on blackboard"),
     BT::OutputPort<int>("remaining_waypoints", "Remaining waypoints from Nav2 feedback"),

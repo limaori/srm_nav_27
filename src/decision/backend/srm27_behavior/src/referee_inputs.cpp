@@ -215,7 +215,8 @@ void SentryBehaviorServer::initRefereeInputs()
     "global_costmap/costmap", "nav_globalCostmap", costmap_qos);
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node()->get_clock());
-  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  // 从一开始就复用服务端的命名空间和 TF 重映射；隐式监听节点在仿真首个短目标期间容易漏掉 map 帧。
+  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node(), true);
   map_pose_timer_ = node()->create_wall_timer(
     std::chrono::milliseconds(100), [this]() {
       if (!tf_buffer_->canTransform(map_frame_, robot_base_frame_, tf2::TimePointZero)) {
@@ -251,12 +252,18 @@ void SentryBehaviorServer::refreshInputState()
             std::chrono::duration<double>(now - received).count() < input_timeout_sec_ && ready;
   }
   bb->set("inputs_ready", ready);
+  std::chrono::steady_clock::time_point identity_received;
+  if (!bb->get("referee_identity_received", identity_received) ||
+      std::chrono::duration<double>(now - identity_received).count() >= input_timeout_sec_) {
+    bb->set("status_valid", false);
+  }
   std::chrono::steady_clock::time_point ammo_received;
   const bool ammo_valid = bb->get("referee_projectileAllowance_received", ammo_received) &&
     std::chrono::duration<double>(now - ammo_received).count() < input_timeout_sec_;
   bb->set("ammo_valid", ammo_valid);
   rm_decision_interfaces::msg::RobotStatus status;
   if (bb->get("referee_robotStatus", status)) {
+    status.status_valid = bb->get<bool>("status_valid");
     status.ammo_valid = ammo_valid;
     std::chrono::steady_clock::time_point damage_received;
     if (!bb->get("referee_aggregate_received", damage_received) ||

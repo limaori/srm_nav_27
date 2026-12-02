@@ -24,6 +24,7 @@
   <exec_depend>srm27_robot_description</exec_depend>
   <exec_depend>srm27_chassis_control</exec_depend>
   <exec_depend>srm27_gazebo_simulator</exec_depend>
+  <exec_depend>ign_sim_pointcloud_tool</exec_depend>
   <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>srm27_teleop_twist_joy</exec_depend>
@@ -54,6 +55,7 @@
        实车默认参数已使用 srm27_nav_smoother；YAstar 全局规划器由
        use_yastar_planner 开关启用，仿真入口同样支持。 -->
   <exec_depend>srm27_nav_planner</exec_depend>
+  <exec_depend>srm27_minco_planner</exec_depend>
   <exec_depend>srm27_nav_smoother</exec_depend>
   <exec_depend>srm27_minco_vendor</exec_depend>
   <exec_depend>srm27_qpoases_vendor</exec_depend>

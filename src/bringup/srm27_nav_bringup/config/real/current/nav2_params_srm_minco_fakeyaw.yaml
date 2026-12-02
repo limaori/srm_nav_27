@@ -239,11 +239,7 @@ terrain_analysis:
     decayTime: 0.5
     noDecayDis: 0.0
     clearingDis: 0.0
-    useSorting: True
-    quantileZ: 0.2
     considerDrop: False
-    limitGroundLift: False
-    maxGroundLift: 0.3
     clearDyObs: True
     minDyObsDis: 0.3
     minDyObsAngle: 0.0
@@ -268,18 +264,12 @@ terrain_analysis_ext:
     decayTime: 0.2
     noDecayDis: 0.0
     clearingDis: 20.0
-    useSorting: true
-    quantileZ: 0.2
     vehicleHeight: 0.5
     voxelPointUpdateThre: 100
     voxelTimeUpdateThre: 2.0
     lowerBoundZ: -1.5
     upperBoundZ: 0.5
     disRatioZ: 0.2
-    checkTerrainConn: False
-    terrainUnderVehicle: -0.75
-    terrainConnThre: 0.5
-    ceilingFilteringThre: 2.0
     localTerrainMapRadius: 4.0
 
 # 结构沿用 srm27，frame 换成 SRM。
@@ -1074,6 +1064,7 @@ local_costmap:
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），恢复动态障碍标记。
         #   11-22 关它是为了压住「低层墙点逐帧抖动 → planner 贴墙」的问题；回退后该
         #   风险重新存在，若复现请加过滤（高度窗/强度窗）而不是整层关闭。
@@ -1092,8 +1083,6 @@ local_costmap:
         #   0.0 会把它们全部当成障碍，局部/全局代价地图在机器人周围铺出一大片
         #   青/蓝 inscribed/inflated。抬高到 0.10 只保留真正高于地面的障碍点。
         #   （2026-11-23 的 0.0/2.0 回退副作用：南入口 z≈0.01-0.08 地面点成片标记。）
-        min_obstacle_height: 0.10
-        max_obstacle_height: 2.0
         min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map
@@ -1104,8 +1093,6 @@ local_costmap:
           # terrain_analysis 实际发布在 odom 系（源码硬编码 frame_id=odom）；
           # 这里仍按上游语义填雷达系，本车对应 livox_imu。
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
-          max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           # 2026-10-09: 5.0 → 8.0。上面视野放到 4.0 m 之后，若这里仍只收 5 m 内的点，
           # 那 4 m 前瞻的末端几乎贴着“没有障碍数据”的边界，控制器 unknown_is_obstacle=True
           # 会把边界当墙、把局部路径截短。取 8.0 = 视野 4.0 + 一倍余量。
@@ -1149,6 +1136,7 @@ global_costmap:
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），与 local 同步。
         enabled: true
         track_unknown_space: true
@@ -1161,8 +1149,6 @@ global_costmap:
         z_resolution: 0.05
         z_voxels: 16
         # ★ 2026-11-24：0.0 → 0.10（同 local；排除 terrain 的 free-space 网格点）。
-        min_obstacle_height: 0.10
-        max_obstacle_height: 2.0
         min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map_ext
@@ -1170,8 +1156,6 @@ global_costmap:
           data_type: PointCloud2
           topic: <robot_namespace>/terrain_map_ext
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
-          max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           obstacle_max_range: 10.0
           obstacle_min_range: 0.2
       static_layer:

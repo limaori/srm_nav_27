@@ -6,6 +6,7 @@
 |---|---|
 | `bringup/` | `start_real_nav.sh`、`start_sim_nav.sh`、`start_real_slam.sh`、`start_sim_slam.sh`、`start_waypoints.sh`、`kill_*.sh` |
 | `mapping/` | 录包、离线重建 PCD、点云转地图系、查看 PCD |
+| `modeling/` | 从 STEP 装配体提取哨兵外观网格 |
 | `manual/` | 键盘遥控、自转控制、自转正弦、航点任务 |
 | `test/` | 需要人工接串口/底盘的测试 |
 | `lib/` | 公共 shell 函数（`srm_lib_path_guard.sh`） |
@@ -24,6 +25,45 @@
 ```
 
 新脚本/新文档统一使用 `scripts/<group>/<name>`。
+
+## 2027 地图仿真与 CAD 外观
+
+`start_sim_nav.sh` 默认启动 `rmuc_2027`。指定 `-m rmul_2027` 切换 UL，指定
+`-m 219_1121` 自动加载实验室地图和配套仿真。2024／2025 兼容地图仍可按名字显式选择。
+直接运行 `ros2 launch` 时也按同样规则读取场景。默认场地配置位于
+`srm27_gazebo_simulator/config/srm_sim.yaml`。
+
+```bash
+./scripts/bringup/start_sim_nav.sh --gui --rviz --lio --no-behavior
+./scripts/bringup/start_sim_nav.sh -m rmul_2027 --gui --rviz --lio --no-behavior
+./scripts/bringup/start_sim_nav.sh -m 219_1121 --gui --rviz --lio --no-behavior
+```
+
+带 `simulation/sim.yaml` 的地图按目录自动配对，场景声明世界 SDF、通行图、出生点和
+`map → odom`。默认直接在 RViz 用 **Nav2 Goal** 发点。可从第二个已加载同一工作区和
+`ROS_DOMAIN_ID` 的终端运行下列检查，它读取场景目标并检查导航结果、外部轨迹与停稳。
+
+```bash
+source install/setup.bash
+python3 tests/simulation/check_grid_navigation.py maps/rmuc_2027/simulation --check-lidar
+```
+
+场地的生成命令和依赖见 [2027 UC／UL STEP 场地仿真](../docs/records/2026-11-30-2027-official-step-fields.md)。
+
+CAD 导出需要 Python 3.12、`cadquery-ocp-novtk==7.9.3.1.1`、
+`fast-simplification==0.2.0`、NumPy 与 PyYAML。
+
+```bash
+python scripts/modeling/export_sentry_meshes.py '/path/to/完整版v1（cos哨.STEP'
+```
+
+`scripts/modeling/sentry_mesh_parts.yaml` 选择装配树的外壳、支架与滚动件。
+默认导出到机器人描述包的 `meshes/sentry/cos/`，其中的 `manifest.json` 记录
+STEP 哈希、网格面数、字节数与包围盒。
+网格单位为米，直接使用对应的 link 局部坐标。底盘碰撞网格取 CAD 三维凸包，保留底部轮廓和离地间隙。
+仿真默认使用 COS，旧几何可通过
+`SRM27_SENTRY_GEOMETRY` 指向机器人描述包内的 `config/srm27_sentry_geometry.yaml`
+切回，使用原尺寸和雷达外参与简模显示。直接展开实车 Xacro 时也默认用简模。
 
 ## 运行数据
 

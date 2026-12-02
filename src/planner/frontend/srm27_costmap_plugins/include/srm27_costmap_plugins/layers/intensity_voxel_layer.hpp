@@ -76,6 +76,7 @@ private:
     double _x, double _y, const std::vector<geometry_msgs::msg::Point> & _polygon);
 
   bool publish_voxel_{false};
+  bool ground_relative_height_{false};
   rclcpp::Publisher<nav2_msgs::msg::VoxelGrid>::SharedPtr voxel_pub_;
   nav2_voxel_grid::VoxelGrid voxel_grid_;
   // ObstacleLayer::onInitialize() can call our virtual matchSize() before parameters load.

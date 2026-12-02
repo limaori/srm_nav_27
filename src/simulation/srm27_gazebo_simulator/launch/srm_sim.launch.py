@@ -29,7 +29,6 @@
 
 import os
 
-import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -45,51 +44,22 @@ from launch_ros.actions import Node
 from nav2_common.launch import ReplaceString
 
 from srm27_robot_description.model_builder import build_sdf, build_urdf
-
-
-def _load_config(pkg_share, config_file=""):
-    path = config_file or os.path.join(pkg_share, "config", "srm_sim.yaml")
-    with open(path, "r", encoding="utf-8") as stream:
-        return yaml.safe_load(stream)
-
-
-def _resolve_world_sdf(pkg_share, config, world_override="", world_sdf_override=""):
-    """按配置解析本包世界 SDF：先找 worlds/，再找 resource/worlds/。"""
-    if world_sdf_override:
-        if not os.path.isfile(world_sdf_override):
-            raise FileNotFoundError(f"world_sdf 不存在: {world_sdf_override}")
-        return world_sdf_override
-    if config.get("world_sdf"):
-        candidate = config["world_sdf"]
-        if not os.path.isfile(candidate):
-            raise FileNotFoundError(f"world_sdf 不存在: {candidate}")
-        return candidate
-
-    world = world_override or config.get("world", "rmuc_2025")
-    local = os.path.join(pkg_share, "worlds", f"{world}.sdf")
-    if os.path.isfile(local):
-        return local
-
-    arena = os.path.join(pkg_share, "resource", "worlds", f"{world}_world.sdf")
-    if os.path.isfile(arena):
-        return arena
-
-    raise FileNotFoundError(
-        f"找不到世界 '{world}'：既没有 {local}，也没有 {arena}"
-    )
+from srm27_gazebo_simulator.scene import legacy_world_sdf, select_scene
 
 
 def _launch_setup(context):
     pkg_share = get_package_share_directory("srm27_gazebo_simulator")
-    config_file = LaunchConfiguration("config_file").perform(context)
-    config = _load_config(pkg_share, config_file)
-
-    world_sdf = _resolve_world_sdf(
-        pkg_share,
-        config,
-        world_override=LaunchConfiguration("world").perform(context),
-        world_sdf_override=LaunchConfiguration("world_sdf").perform(context),
-    )
+    selection = select_scene(
+        pkg_share, os.path.join(pkg_share, "maps"), os.path.join(pkg_share, "maps"),
+        world=LaunchConfiguration("world").perform(context),
+        config_file=LaunchConfiguration("config_file").perform(context), require_map=False)
+    config = selection.scene.data
+    world_sdf = (LaunchConfiguration("world_sdf").perform(context)
+                 or selection.scene.resource("world_sdf")
+                 or legacy_world_sdf(pkg_share, selection.world))
+    if not world_sdf or not os.path.isfile(world_sdf):
+        raise FileNotFoundError(f"找不到世界 {selection.world} 的 SDF: {world_sdf}")
+    world_sdf = str(world_sdf)
     gui_config = config.get("gui_config") or os.path.join(
         pkg_share,
         "resource",
@@ -102,8 +72,8 @@ def _launch_setup(context):
         context
     ).lower() in ("1", "true", "yes")
 
-    # Gazebo 默认以暂停状态启动；-r 表示直接开始运行，-s 表示只跑 server。
-    gz_flags = "" if gui else " -s"
+    # 在无显示服务器环境下运行无头仿真时，GPU 雷达仍需要开启 Ogre 渲染。
+    gz_flags = "" if gui else " -s --headless-rendering"
     if run_immediately:
         gz_flags += " -r"
 
@@ -135,7 +105,7 @@ def _launch_setup(context):
         # 云台系导航的 odom 必须跟导航参考系一致：odom -> gimbal_yaw。
         odom_link = "gimbal_yaw"
     # 打印生效的云台转速：这条日志是"云台为什么转/不转"的第一现场证据。
-    from launch.actions import LogInfo  # noqa: PLC0415 - 与文件内其它 import 风格一致
+    from launch.actions import LogInfo
     if gimbal_driver == "external":
         gimbal_note = (
             f"云台转速交给外部命令（LIO 模式）：gimbal_spin_gate 会在 Point-LIO 稳定后"
@@ -154,6 +124,8 @@ def _launch_setup(context):
         gimbal_driver=gimbal_driver,
         command_in_gimbal_frame=gimbal_frame,
         odom_link=odom_link,
+        speed_response_time=velocity.get("speed_response_time"),
+        max_drive_acceleration=velocity.get("max_drive_acceleration"),
     )
     # 云台系导航：TF 树反过来（gimbal_yaw 当根、base_link 挂末端），关节轴取反，
     # 因为 Gazebo /joint_states 的云台角是"云台相对底盘"。机器人参考系变成云台后，
@@ -276,13 +248,11 @@ def _launch_setup(context):
 
 
 def generate_launch_description():
-    pkg_share = get_package_share_directory("srm27_gazebo_simulator")
-
     return LaunchDescription(
         [
             DeclareLaunchArgument(
                 "config_file",
-                default_value=os.path.join(pkg_share, "config", "srm_sim.yaml"),
+                default_value="",
                 description="仿真入口配置（世界、初始位姿与速度参数）",
             ),
             DeclareLaunchArgument(

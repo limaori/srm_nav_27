@@ -26,18 +26,15 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
-#include "tf2_ros/transform_broadcaster.h"
+#include "terrain_analysis/ground_layers.hpp"
+#include "terrain_analysis/ground_seed.hpp"
 
 double scanVoxelSize = 0.05;
 double decayTime = 2.0;
 double noDecayDis = 4.0;
 double clearingDis = 8.0;
 bool clearingCloud = false;
-bool useSorting = true;
-double quantileZ = 0.25;
 bool considerDrop = false;
-bool limitGroundLift = false;
-double maxGroundLift = 0.15;
 bool clearDyObs = false;
 double minDyObsDis = 0.3;
 double minDyObsAngle = 0;
@@ -79,10 +76,9 @@ pcl::PointCloud<pcl::PointXYZI>::Ptr terrainVoxelCloud[kTerrainVoxelNum];
 
 int terrainVoxelUpdateNum[kTerrainVoxelNum] = {0};
 float terrainVoxelUpdateTime[kTerrainVoxelNum] = {0};
-float planarVoxelElev[kPlanarVoxelNum] = {0};
 int planarVoxelEdge[kPlanarVoxelNum] = {0};
 int planarVoxelDyObs[kPlanarVoxelNum] = {0};
-std::vector<float> planarPointElev[kPlanarVoxelNum];
+int planarPointCount[kPlanarVoxelNum] = {0};
 
 double laserCloudTime = 0;
 bool newlaserCloud = false;
@@ -100,10 +96,12 @@ float sinVehiclePitch = 0, cosVehiclePitch = 0;
 float sinVehicleYaw = 0, cosVehicleYaw = 0;
 
 pcl::VoxelGrid<pcl::PointXYZI> downSizeFilter;
+nav_msgs::msg::Odometry::ConstSharedPtr lidarOdometry;
 
 // state estimation callback function
 void odometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr odom)
 {
+  lidarOdometry = odom;
   double roll, pitch, yaw;
   geometry_msgs::msg::Quaternion geoQuat = odom->pose.pose.orientation;
   tf2::Matrix3x3(tf2::Quaternion(geoQuat.x, geoQuat.y, geoQuat.z, geoQuat.w))
@@ -196,16 +194,18 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto nh = rclcpp::Node::make_shared("terrainAnalysis");
+  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 25.0);
+  const float groundCellSize = nh->declare_parameter<double>("groundCellSize", 0.15);
+  terrain_analysis::GroundLayers ground(
+    groundCellSize, planarVoxelSize * planarVoxelWidth, maxGroundSlope,
+    nh->declare_parameter<double>("groundMemorySec", 3.0));
+  terrain_analysis::GroundSeed groundSeed(nh);
 
   nh->declare_parameter<double>("scanVoxelSize", scanVoxelSize);
   nh->declare_parameter<double>("decayTime", decayTime);
   nh->declare_parameter<double>("noDecayDis", noDecayDis);
   nh->declare_parameter<double>("clearingDis", clearingDis);
-  nh->declare_parameter<bool>("useSorting", useSorting);
-  nh->declare_parameter<double>("quantileZ", quantileZ);
   nh->declare_parameter<bool>("considerDrop", considerDrop);
-  nh->declare_parameter<bool>("limitGroundLift", limitGroundLift);
-  nh->declare_parameter<double>("maxGroundLift", maxGroundLift);
   nh->declare_parameter<bool>("clearDyObs", clearDyObs);
   nh->declare_parameter<double>("minDyObsDis", minDyObsDis);
   nh->declare_parameter<double>("minDyObsAngle", minDyObsAngle);
@@ -228,11 +228,7 @@ int main(int argc, char ** argv)
   nh->get_parameter("decayTime", decayTime);
   nh->get_parameter("noDecayDis", noDecayDis);
   nh->get_parameter("clearingDis", clearingDis);
-  nh->get_parameter("useSorting", useSorting);
-  nh->get_parameter("quantileZ", quantileZ);
   nh->get_parameter("considerDrop", considerDrop);
-  nh->get_parameter("limitGroundLift", limitGroundLift);
-  nh->get_parameter("maxGroundLift", maxGroundLift);
   nh->get_parameter("clearDyObs", clearDyObs);
   nh->get_parameter("minDyObsDis", minDyObsDis);
   nh->get_parameter("minDyObsAngle", minDyObsAngle);
@@ -408,14 +404,14 @@ int main(int argc, char ** argv)
         }
       }
 
-      // estimate ground and compute elevation for each point
+      // 构建点云支撑层并保留已有的动态障碍清理。
       for (int i = 0; i < kPlanarVoxelNum; i++) {
-        planarVoxelElev[i] = 0;
         planarVoxelEdge[i] = 0;
         planarVoxelDyObs[i] = 0;
-        planarPointElev[i].clear();
+        planarPointCount[i] = 0;
       }
 
+      ground.reset(vehicleX, vehicleY, laserCloudTime);
       int terrainCloudSize = terrainCloud->points.size();
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
@@ -429,14 +425,9 @@ int main(int argc, char ** argv)
         if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
 
         if (point.z - vehicleZ > minRelZ && point.z - vehicleZ < maxRelZ) {
-          for (int dX = -1; dX <= 1; dX++) {
-            for (int dY = -1; dY <= 1; dY++) {
-              if (
-                indX + dX >= 0 && indX + dX < planarVoxelWidth && indY + dY >= 0 &&
-                indY + dY < planarVoxelWidth) {
-                planarPointElev[planarVoxelWidth * (indX + dX) + indY + dY].push_back(point.z);
-              }
-            }
+          ground.add(point.x, point.y, point.z, systemInitTime + point.intensity);
+          if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
+            ++planarPointCount[planarVoxelWidth * indX + indY];
           }
         }
 
@@ -505,46 +496,9 @@ int main(int argc, char ** argv)
         }
       }
 
-      if (useSorting) {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            sort(planarPointElev[i].begin(), planarPointElev[i].end());
-
-            int quantileID = static_cast<int>(quantileZ * planarPointElevSize);
-            if (quantileID < 0)
-              quantileID = 0;
-            else if (quantileID >= planarPointElevSize)
-              quantileID = planarPointElevSize - 1;
-
-            if (
-              planarPointElev[i][quantileID] > planarPointElev[i][0] + maxGroundLift &&
-              limitGroundLift) {
-              planarVoxelElev[i] = planarPointElev[i][0] + maxGroundLift;
-            } else {
-              planarVoxelElev[i] = planarPointElev[i][quantileID];
-            }
-          }
-        }
-      } else {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            float minZ = 1000.0;
-            int minID = -1;
-            for (int j = 0; j < planarPointElevSize; j++) {
-              if (planarPointElev[i][j] < minZ) {
-                minZ = planarPointElev[i][j];
-                minID = j;
-              }
-            }
-
-            if (minID != -1) {
-              planarVoxelElev[i] = planarPointElev[i][minID];
-            }
-          }
-        }
-      }
+      const float seedZ = lidarOdometry ? groundSeed.height(*lidarOdometry) :
+        std::numeric_limits<float>::quiet_NaN();
+      ground.connect(vehicleX, vehicleY, vehicleZ, seedZ, vehicleHeight);
 
       terrainCloudElev->clear();
       int terrainCloudElevSize = 0;
@@ -564,10 +518,12 @@ int main(int argc, char ** argv)
           if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
             if (
               planarVoxelDyObs[planarVoxelWidth * indX + indY] < minDyObsPointNum || !clearDyObs) {
-              float disZ = point.z - planarVoxelElev[planarVoxelWidth * indX + indY];
+              float disZ;
+              if (!ground.height(point.x, point.y, point.z, disZ)) {
+                continue;
+              }
               if (considerDrop) disZ = fabs(disZ);
-              int planarPointElevSize = planarPointElev[planarVoxelWidth * indX + indY].size();
-              if (disZ >= 0 && disZ < vehicleHeight && planarPointElevSize >= minBlockPointNum) {
+              if (disZ >= 0 && disZ < vehicleHeight) {
                 terrainCloudElev->push_back(point);
                 terrainCloudElev->points[terrainCloudElevSize].intensity = disZ;
 
@@ -580,7 +536,7 @@ int main(int argc, char ** argv)
 
       if (noDataObstacle && noDataInited == 2) {
         for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
+          int planarPointElevSize = planarPointCount[i];
           if (planarPointElevSize < minBlockPointNum) {
             planarVoxelEdge[i] = 1;
           }
