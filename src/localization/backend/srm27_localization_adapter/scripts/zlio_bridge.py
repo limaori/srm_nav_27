@@ -65,10 +65,17 @@ ZLIO 在输入中断后会自己换代冷启动（`coordinated_reset: false`）�
 `sensor_scan_generation` 有跳变守卫只清速度，但 `terrain_analysis` 的 odom 系地形图会错位
 （避障静默失效）。所以在 bridge 里做一次坐标锚定：
 
-    epoch 变化时： T_off ← T_off · R_last_old · R_first_new⁻¹
+    epoch 变化时： T_off ← T_off · R_last_old · ΔL_gap · R_first_new⁻¹
 
-即"让新代次第一帧的 odom 位姿 == 老代次最后一帧的 odom 位姿"。这个式子是**相对**的、
-与 `R_0` 无关，所以它本来就是对的；首帧那次抵消用的也是同一个形式。
+即"让新代次第一帧的 odom 位姿 == 老代次最后一帧的 odom 位姿 **加上** 停摆期间雷达真实转过
+的那一截 ΔL_gap"。这个式子是**相对**的、与 `R_0` 无关，所以它本来就是对的；首帧那次抵消用
+的也是同一个形式。
+
+`ΔL_gap` 默认按雷达自带 IMU 的 z 角速度积分（`_imu_gap_yaw`），拿不到时退回关节角增量
+（`_joint_gap_motion`）；都不用时是单位阵，即"停摆期间雷达没动"。**必须补**：2026-11-27
+bag `real_zloc_1127_222212` 里前端因 IMU 断流换代、停摆 2.0 s，期间雷达真实转了 −44°，
+旧锚定把这段当成 0，新代次点云整体歪 44°，后端 SC 找到了 41° 的正确修正却被
+`cumulative-correction-anchor`（8°）挡下，从此一直 LOST。
 
 > ⚠ 不要沿用"冷启动后 `R_first_new ≈ 单位阵`"这个说法（原方案 §4.3 的说法）：那是 Point-LIO
 > 的性质。ZLIO 的新代次同样会 `alignGravity()` 扶正，`R_first_new` 带的是**当时**的安装倾角
@@ -86,7 +93,11 @@ ZLIO 在输入中断后会自己换代冷启动（`coordinated_reset: false`）�
 `odom_frame` / `base_frame` / `lidar_frame` / `frame_topic` / `session_topic` /
 `planarize_pose`（默认关，平面化只在 `sensor_scan_generation` 做一次）/ `tf_timeout` /
 `anchor_on_epoch_change`（A/B 复现用开关）/ `epoch_topic`（诊断）/
-`pose_body_offset_xyz`（前端随体偏置补偿，默认 `[0,0,0]` = 关，见下）。
+`pose_body_offset_xyz`（前端随体偏置补偿，默认 `[0,0,0]` = 关，见下）/
+`epoch_anchor_gap_compensation`（换代断流补偿，默认开）/
+`epoch_anchor_gap_min` / `epoch_anchor_gap_max` / `epoch_anchor_max_compensation_deg` /
+`epoch_anchor_imu_topic`（默认 `livox/imu`，空 = 只用关节角）/ `epoch_anchor_imu_gap_max` /
+`epoch_anchor_imu_buffer_sec`。
 
 `pose_body_offset_xyz`：ZLIO 在"云台绕偏轴自转"这种高角速度场景下，估出来的雷达平移带
 一个**随体**常量偏置 —— 云台转一圈，`odom→gimbal_yaw` 就画一个半径等于该偏置的圆
@@ -94,7 +105,13 @@ ZLIO 在输入中断后会自己换代冷启动（`coordinated_reset: false`）�
 
     pose_pub = pose · T(offset)
 
-作用范围由 `pose_body_offset_apply_to_cloud` 决定（2026-11-24 起正式配置 = **false**）：
+**2026-11-27 起：offset 只作用于输出链**（`lidar_odometry` → `sensor_scan_generation`
+→ `odom→gimbal_yaw` → TF）。发给 backend 的 `frontend/frame` 位姿用**原始**
+`T_odom_lidar`，与它收到的原始局部点云同系；否则云台一转，offset 在 odom 里画圆，
+预测与观测差 0.2~0.47 m，NIS 爆表（bag real_zloc_1127_161502）。
+
+输出链里世界点云是否也挪，由 `pose_body_offset_apply_to_cloud` 决定
+（2026-11-24 起正式配置 = **false**）：
 
   * **false（正式）**：只改**位姿**；世界点云仍用 ZLIO 原始雷达位姿。2026-11-24 实车实测：
     true 时 `registered_scan` 相对锚点有 R≈9.6 cm 的平移绕圈（`sensor_scan` 9.2、
@@ -105,6 +122,24 @@ ZLIO 在输入中断后会自己换代冷启动（`coordinated_reset: false`）�
 
 取值不用手算：`debug_tools/capture_gimbal_spin.py` 会把建议值直接打印成
 `pose_body_offset_xyz: [x, y, z]`。默认全零时本节点行为与改造前逐位一致。
+
+地面以下裁剪（`floor_clip_*`，2026-11-27）
+========================================
+光面地板会把墙面/隔断镜像到地面以下（Livox 多径回波）。2026-11-27 实车 bag 实测：过道
+中段有 4035 个点落在 z<0，把它们按 z→−z 翻上去，到真实墙面点的 3D 距离中位数 4.2 cm、
+100% < 15 cm —— 它们是墙关于地面 z=0 的**精确镜像**，不是随机噪声（见
+`user_test_log/20261127_registered_scan_floor_reflection.png`）。这些点对导航无害
+（代价地图 `min_obstacle_height: 0.10` 本来就会丢），但 RViz 的 `registered_scan` 里像
+"过道中零星几个不存在的点"，也会给 scan-to-map 添外点。
+
+`floor_clip_enabled`（默认 False）打开后，在点云变换到 odom 之后按
+
+    z < floor_z - floor_clip_margin        （默认 0.0 - 0.15 = -0.15）
+
+丢掉点。`ground_frame` 补偿后 odom 的 z=0 就是地面；margin 留 0.15 m 余量，不会切到
+真实地面/墙脚。坡道场地、或地面标定偏了，就关掉或调 `floor_z`。
+`floor_clip_warn_ratio`（默认 0.5）是保护：单帧丢点超过这个比例就节流告警，基本只会
+在 `floor_z` 填错时触发。
 
 输出字段
 ========
@@ -126,6 +161,7 @@ import math
 import os
 import struct
 import sys
+from collections import deque
 
 import numpy as np
 import rclpy
@@ -135,9 +171,14 @@ from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import (
+    DurabilityPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+    qos_profile_sensor_data,
+)
 from rclpy.time import Time
-from sensor_msgs.msg import PointCloud2, PointField
+from sensor_msgs.msg import Imu, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import UInt32, UInt64
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -248,6 +289,47 @@ def _with_intensity(cloud, value=0.0):
     )
 
 
+def _clip_below(cloud, min_z):
+    """丢掉 odom 系里 z < min_z 的点；返回 `(点云, 丢弃数, 原始点数)`。
+
+    2026-11-27：光面地板把墙面镜像到地面以下（见模块 docstring 的"地面以下裁剪"）。
+    只在点云**已经变换到 odom** 之后调用 —— 局部雷达系里 z 不是重力方向。
+
+    按 `point_step` 过滤原始行，保留 xyz 之外的字段（当前是 intensity），不重新打包。
+    `min_z` 为 None/NaN 时原样返回（参数默认关）。
+    """
+    if min_z is None or not math.isfinite(min_z):
+        return cloud, 0, 0
+    step = int(cloud.point_step)
+    count = int(cloud.width) * int(cloud.height)
+    if step <= 0 or count <= 0:
+        return cloud, 0, 0
+    z_offset = next((int(field.offset) for field in cloud.fields if field.name == "z"), None)
+    if z_offset is None or z_offset + 4 > step:
+        return cloud, 0, 0
+    raw = np.frombuffer(cloud.data, dtype=np.uint8)
+    usable = min(count, raw.size // step)
+    if usable <= 0:
+        return cloud, 0, 0
+    rows = raw[: usable * step].reshape(usable, step)
+    z = rows[:, z_offset:z_offset + 4].copy().view(np.float32).ravel()
+    keep = np.isfinite(z) & (z >= min_z)
+    removed = int(usable - int(keep.sum()))
+    if removed == 0:
+        return cloud, 0, usable
+    clipped = PointCloud2()
+    clipped.header = cloud.header
+    clipped.height = 1
+    clipped.width = int(keep.sum())
+    clipped.fields = list(cloud.fields)
+    clipped.is_bigendian = cloud.is_bigendian
+    clipped.point_step = step
+    clipped.row_step = step * clipped.width
+    clipped.is_dense = cloud.is_dense
+    clipped.data = rows[keep].tobytes()
+    return clipped, removed, usable
+
+
 class _Rigid:
     """刚体变换：`q` 为 (w, x, y, z)，`t` 为 (x, y, z)。"""
 
@@ -298,6 +380,73 @@ class _Rigid:
         return _Rigid((math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)), (self.t[0], self.t[1], 0.0))
 
 
+def _yaw_of(q):
+    """四元数 (w, x, y, z) 的 yaw（绕 +Z）。"""
+    w, x, y, z = q
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def _joint_gap_motion(mount, joint_old, joint_new):
+    """断流期间雷达在**自身系**下的运动（假设底盘静止）。
+
+    记 `M = T(gimbal_yaw←lidar)`（固定外参）、`J = T(gimbal_yaw←base_link)`（关节）。
+    底盘静止时雷达位姿 `L = T_odom←base · J⁻¹ · M`，于是
+
+        L_new = L_old · M⁻¹ · J_old · J_new⁻¹ · M
+
+    本函数返回右乘给 `L_old` 的 `M⁻¹·J_old·J_new⁻¹·M`。关节是竖直轴，结果是一个纯 yaw
+    旋转（符号与关节角相反：关节角增大，雷达世界 yaw 减小）。
+    """
+    return mount.inverse() * joint_old * joint_new.inverse() * mount
+
+
+def _yaw_motion(yaw):
+    """绕 z 转 `yaw` 的刚体变换（换代断流补偿右乘用）。"""
+    return _Rigid((math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)))
+
+
+def _imu_gap_yaw(samples, start, stop):
+    """用雷达 IMU 的 z 角速度积分 `[start, stop)` 的 yaw 增量（机体系）。
+
+    `samples` 是递增的 `(stamp_ns, wz_rad_s)` 序列。端点线性插值、内部梯形积分。
+    返回 `(yaw_rad, worst_gap_s)`；样本覆盖不到 `[start, stop]`（最早样本晚于 start
+    或最新样本早于 stop）时返回 `(None, None)`，由调用方决定退化成什么。
+
+    为什么只取 z 轴：云台是竖轴单自由度，雷达安装倾角只有几度，绕竖轴转 θ 在机体系里
+    就是绕 z 转 θ（差一个 cos 倾角 ≈ 1），所以不需要三维积分。
+
+    为什么优先用 IMU 而不是关节角：IMU 就在雷达上（200 Hz），量到的就是雷达自己的转动；
+    关节角是底盘协议转发来的（34 Hz，且带约 60 ms 的时间偏移）。同一段停摆
+    （bag `real_zloc_1127_222212` 的 92.07→94.07 s）IMU 积分 −39.4°，关节角增量只给
+    −34.3°，而事后扫描匹配量出真实值约 −44° —— IMU 的残差小一半以上。
+    """
+    if start is None or stop is None or stop <= start:
+        return 0.0, 0.0
+    values = np.asarray(list(samples), dtype=np.float64)
+    if values.size == 0:
+        return None, None
+    times = values[:, 0]
+    if times[0] > start or times[-1] < stop:
+        return None, None
+    knots = np.concatenate(
+        ([float(start)], times[(times > start) & (times < stop)], [float(stop)])
+    )
+    rates = np.interp(knots, times, values[:, 1])
+    yaw = float(np.trapz(rates, (knots - knots[0]) * 1e-9))
+    return yaw, float(np.max(np.diff(knots)) * 1e-9)
+
+
+def _epoch_anchor(t_off, last_raw, first_raw, gap_motion=None):
+    """换代锚定：`T_off ← T_off · R_last_old · ΔL_gap · R_first_new⁻¹`。
+
+    `gap_motion` 是断流期间雷达的真实运动（默认单位阵 = 旧的"假设没动"）。
+    返回新的 `T_off`，使首帧位姿 `T_off_new · R_first_new == (T_off · R_last_old) · ΔL_gap`。
+    """
+    motion = _Rigid() if gap_motion is None else gap_motion
+    return t_off * last_raw * motion * first_raw.inverse()
+
+
+
 class ZlioBridge(Node):
     """把 ZLIO 的 `FrontendFrame` 改写成 `registered_scan` + `lidar_odometry`。
 
@@ -340,6 +489,24 @@ class ZlioBridge(Node):
         self.declare_parameter("pose_body_offset_apply_to_cloud", False)
         self.declare_parameter("tf_timeout", 0.5)
         self.declare_parameter("anchor_on_epoch_change", True)
+        # 换代锚定的断流补偿（2026-11-27，bag real_zloc_1127_222212）：
+        # 前端因输入断流换代冷启动时，旧锚定假设"停摆期间雷达没动"，把新代次点云整体
+        # 转掉一截（实测 −44°），后端 SC + scan-to-map 有 41° 的正确解却过不了
+        # cumulative-correction-anchor 门槛（8°），从此再也回不来。
+        # 打开后按"停摆期间雷达的真实转动"补上：优先 IMU（雷达自带、200 Hz），
+        # 拿不到时退回关节角增量；断流 > gap_max 时不再相信"底盘静止"假设（保持旧行为）。
+        self.declare_parameter("epoch_anchor_gap_compensation", True)
+        self.declare_parameter("epoch_anchor_gap_min", 0.05)
+        self.declare_parameter("epoch_anchor_gap_max", 5.0)
+        self.declare_parameter("epoch_anchor_max_compensation_deg", 120.0)
+        # 断流补偿的 IMU 来源：默认实车 livox 的 IMU 话题（frame = lidar_frame）。
+        # 置空 = 不用 IMU，只靠关节角。
+        # gap_max 取 0.25 s：把前端逼换代的那次断流**本身**就带一个 ~0.2 s 的 IMU 缺口
+        # （bag real_zloc_1127_222212 是 0.206 s），门槛卡在 0.15 会正好把最需要它的那一次
+        # 挡掉；梯形积分跨缺口仍是现有数据下最好的估计，超过 0.25 s 才退回关节角。
+        self.declare_parameter("epoch_anchor_imu_topic", "livox/imu")
+        self.declare_parameter("epoch_anchor_imu_gap_max", 0.25)
+        self.declare_parameter("epoch_anchor_imu_buffer_sec", 10.0)
         self.declare_parameter("epoch_topic", "zlio_bridge/epoch")
         self.declare_parameter("warn_throttle_sec", 5.0)
         # 发散观测（2026-11-05 撞墙飞掉之后加的）：ZLIO 运行时**没有**加速度饱和检查、
@@ -355,6 +522,12 @@ class ZlioBridge(Node):
         self.declare_parameter("pcd_voxel_leaf", 0.10)      # 米；0 = 不降采样
         self.declare_parameter("pcd_merge_frames", 200)     # 每 N 帧合并一次体素，限制内存
         self.declare_parameter("pcd_save_min_points", 1000)  # 少于这个数不落盘（八成是没数据）
+        # ---- 地面以下裁剪（2026-11-27）：光面地板把墙面镜像到 z<0，见模块 docstring ----
+        # 默认关，行为与改造前逐位一致；实车导航/建图两份配置里显式打开。
+        self.declare_parameter("floor_clip_enabled", False)
+        self.declare_parameter("floor_z", 0.0)              # odom 系地面高度（ground_frame 补偿后 = 0）
+        self.declare_parameter("floor_clip_margin", 0.15)   # 允许低于地面的余量（米）
+        self.declare_parameter("floor_clip_warn_ratio", 0.5)  # 单帧丢点比例超过它就告警
         self.declare_parameter("matches_topic", "zlio_bridge/matches")
         self.declare_parameter("min_matches_warn", 30)
         self.declare_parameter("max_frame_jump_pos", 1.0)      # m/帧：20 Hz 下 = 20 m/s
@@ -409,6 +582,34 @@ class ZlioBridge(Node):
         self.anchor_on_epoch_change = bool(
             self.get_parameter("anchor_on_epoch_change").value
         )
+        self.epoch_anchor_gap_compensation = bool(
+            self.get_parameter("epoch_anchor_gap_compensation").value
+        )
+        self.epoch_anchor_gap_min = float(self.get_parameter("epoch_anchor_gap_min").value)
+        self.epoch_anchor_gap_max = float(self.get_parameter("epoch_anchor_gap_max").value)
+        self.epoch_anchor_max_compensation_deg = float(
+            self.get_parameter("epoch_anchor_max_compensation_deg").value
+        )
+        if not (0.0 <= self.epoch_anchor_gap_min <= self.epoch_anchor_gap_max):
+            self.get_parameter("epoch_anchor_gap_min")  # 只为在日志里可查
+            self.get_logger().warn(
+                f"epoch_anchor_gap_min/max 非法 ({self.epoch_anchor_gap_min} > "
+                f"{self.epoch_anchor_gap_max})，按 0.05/5.0 处理"
+            )
+            self.epoch_anchor_gap_min, self.epoch_anchor_gap_max = 0.05, 5.0
+        self.epoch_anchor_imu_topic = str(
+            self.get_parameter("epoch_anchor_imu_topic").value
+        )
+        self.epoch_anchor_imu_gap_max = float(
+            self.get_parameter("epoch_anchor_imu_gap_max").value
+        )
+        imu_buffer_sec = float(self.get_parameter("epoch_anchor_imu_buffer_sec").value)
+        if imu_buffer_sec <= 0.0:
+            self.get_logger().warn(
+                f"epoch_anchor_imu_buffer_sec={imu_buffer_sec} 非法，按 10.0 处理"
+            )
+            imu_buffer_sec = 10.0
+        self.epoch_anchor_imu_buffer_ns = int(imu_buffer_sec * 1e9)
         epoch_topic = str(self.get_parameter("epoch_topic").value)
         self.warn_throttle_sec = float(self.get_parameter("warn_throttle_sec").value)
         matches_topic = str(self.get_parameter("matches_topic").value)
@@ -445,6 +646,20 @@ class ZlioBridge(Node):
         self.pcd_voxel_leaf = float(self.get_parameter("pcd_voxel_leaf").value)
         self.pcd_merge_frames = max(1, int(self.get_parameter("pcd_merge_frames").value))
         self.pcd_save_min_points = int(self.get_parameter("pcd_save_min_points").value)
+        self.floor_clip_enabled = bool(self.get_parameter("floor_clip_enabled").value)
+        self.floor_z = float(self.get_parameter("floor_z").value)
+        self.floor_clip_margin = float(self.get_parameter("floor_clip_margin").value)
+        self.floor_clip_warn_ratio = float(self.get_parameter("floor_clip_warn_ratio").value)
+        if not math.isfinite(self.floor_z):
+            raise ValueError("floor_z must be finite")
+        if not math.isfinite(self.floor_clip_margin) or self.floor_clip_margin < 0.0:
+            raise ValueError("floor_clip_margin must be finite and >= 0")
+        if not 0.0 < self.floor_clip_warn_ratio <= 1.0:
+            raise ValueError("floor_clip_warn_ratio must be in (0, 1]")
+        # None = 不裁剪；数值 = 低于它的点全丢。
+        self.floor_clip_min_z = (
+            self.floor_z - self.floor_clip_margin if self.floor_clip_enabled else None
+        )
         self._pcd_chunks = []
         self._pcd_points = None
         self._pcd_frames = 0
@@ -467,6 +682,9 @@ class ZlioBridge(Node):
         self.epoch = None            # 以 frame.epoch 为准（每帧都带）
         self.last_raw = None         # R_last_old，用于换代锚定
         self.last_raw_stamp = None
+        self.last_stamp = None       # 上一帧已发布的时间戳（换代断流补偿用）
+        self.imu_samples = deque()   # (stamp_ns, wz)：换代断流补偿的 IMU 积分源
+        self.imu_gap_frames = 0      # IMU 不覆盖/缺口过大，退回关节角的换代次数
         self._last_warn = {}
         self._offset_used_latest = False
         self._session_epoch = None
@@ -475,6 +693,8 @@ class ZlioBridge(Node):
         self.jump_events = 0        # 单帧跳变超阈值的次数（发散的直接证据）
         self.rejected_jumps = 0     # 其中被 reject_implausible_jump 拦下的次数
         self.low_match_frames = 0   # 匹配点过少/更新被拒的帧数
+        self.clipped_points = 0     # 地面以下裁剪累计丢弃的点数
+        self.clip_total_points = 0  # 参与过裁剪的原始点数（只用于算比例）
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -500,6 +720,12 @@ class ZlioBridge(Node):
         session_qos.reliability = ReliabilityPolicy.RELIABLE
         session_qos.durability = DurabilityPolicy.TRANSIENT_LOCAL
         self.create_subscription(FrontendSession, session_topic, self._on_session, session_qos)
+        # 换代断流补偿要的 IMU：只缓存角速度，best-effort 即可（传感器多播 QoS，
+        # 发布端无论 reliable/best-effort 都能连上）。话题名可空 = 不订阅。
+        if self.epoch_anchor_imu_topic:
+            self.create_subscription(
+                Imu, self.epoch_anchor_imu_topic, self._on_imu, qos_profile_sensor_data
+            )
 
         # ---- backend 输入适配 ----
         # 与上面的 publisher/subscription 共用同一个节点：T_off 只有一份，
@@ -562,6 +788,12 @@ class ZlioBridge(Node):
                 )
             )
         )
+        if self.floor_clip_min_z is not None:
+            self.get_logger().info(
+                f"地面以下裁剪已启用: 丢弃 z < {self.floor_clip_min_z:.3f} m "
+                f"(odom, floor_z={self.floor_z:.3f}, "
+                f"margin={self.floor_clip_margin:.3f}) 的点"
+            )
 
     # -- 日志节流（sim time 下也能用；rclpy 的 throttle 依赖 wall clock 与版本）------
     def _warn_throttle(self, key, message):
@@ -635,17 +867,19 @@ class ZlioBridge(Node):
     def _backend_pose_provider(self, raw_pose):
         """给 backend 适配层提供当帧 `(T_off, 适配位姿, 随体偏置)`。
 
-        位姿与 `_publish()` 里发布的 `lidar_odometry` 用**同一个** `self.t_off`
-        与同一段随体偏置补偿，因此 backend 算出的 map→odom 与本节点的 odom 系
-        严格同源。还没抓到 T_off 时返回 None（适配层据此丢帧，绝不发单位变换）。
+        **不**在这里乘 `pose_body_offset`（2026-11-27 修正）：backend 的因子图必须用
+        "原始 sensor 位姿 + 原始局部点云"（适配层发的 cloud 就是原始系）。offset 是
+        一个随云台转角在 odom 里画圆的 body 常量；若只乘进 backend 位姿、不进点云，
+        云台一转预测与观测就差 0.2~0.5 m，NIS 爆表（bag real_zloc_1127_161502）。
+        它只在 `_publish()` 的输出链（`lidar_odometry` → `sensor_scan_generation`
+        → `odom→gimbal_yaw` → TF）上应用，用来修发布位姿的圆。
+
+        还没抓到 T_off 时返回 None（适配层据此丢帧，绝不发单位变换）。
         """
         if self.t_off is None:
             return None
         pose = self.t_off * _Rigid.from_pose(raw_pose)
-        offset = self.pose_body_offset
-        if offset is not None:
-            pose = pose * offset
-        return self.t_off, pose, None if offset is None else offset.t
+        return self.t_off, pose, None
 
     def _on_frame(self, msg: FrontendFrame):
         stamp = Time.from_msg(msg.odometry.header.stamp)
@@ -773,7 +1007,7 @@ class ZlioBridge(Node):
                    math.degrees(math.acos(min(1.0, max(-1.0, abs(raw.q[0])))) * 2.0))
             )
         elif msg.epoch != self.epoch:
-            self._anchor(msg.epoch, raw)
+            self._anchor(msg.epoch, raw, stamp)
 
         self.last_raw = raw
         self.last_raw_stamp = stamp
@@ -785,12 +1019,15 @@ class ZlioBridge(Node):
             # 已经不是安装外参了。
             pose = (pose * self.mount.inverse()).planar() * self.mount
 
-        # 前端随体偏置补偿：把 `odom→gimbal_yaw` 上那个半径 0.15~0.26 m 的圆减掉。
-        # 默认位姿+点云一起改（链条自洽、避障不受影响）；`apply_to_cloud=false` 只改位姿，
-        # 仅供 A/B 诊断 —— 见参数注释里的取舍。
+        # 前端随体偏置补偿：把 `odom→gimbal_yaw` 上那个半径 0.15~0.27 m 的圆减掉。
+        # 只作用在**输出链**（lidar_odometry/TF）；backend 的因子图用原始位姿
+        # （见 `_backend_pose_provider`）。`apply_to_cloud` 决定世界点云是否也挪：
+        # 正式配置 false（与先验 PCD 同口径），true 仅供 A/B。
         pose_pub = pose if self.pose_body_offset is None else pose * self.pose_body_offset
         cloud_pose = pose_pub if self.pose_body_offset_apply_to_cloud else pose
-        self._publish(msg, pose_pub, stamp, cloud_pose=cloud_pose)
+        # backend 拿**原始** pose（不含 offset），与适配层发的原始局部点云保持一致；
+        # offset 只作用于 pose_pub 这条输出链。
+        self._publish(msg, pose_pub, stamp, cloud_pose=cloud_pose, backend_pose=pose)
 
     def _frame_jump_limits(self, dt):
         # 偶发单帧空点云会让相邻可用位姿时间间隔翻倍；将放宽上限卡在两倍周期，防止长间隔掩盖异常跳变。
@@ -854,24 +1091,142 @@ class ZlioBridge(Node):
         )
         return _Rigid(t=(0.0, 0.0, dz))
 
-    def _anchor(self, new_epoch, first_raw):
-        """换代锚定（方案 §4.3）：T_off ← T_off · R_last_old · R_first_new⁻¹。"""
+    def _lookup_joint(self, stamp):
+        """查 `T(base_frame←ground_frame)`（gimbal_yaw←base_link，即关节角）。
+
+        拿不到就返回 None：靠关节角补断流只是**兜底**，查不到时退回旧锚定（不猜）。
+        """
+        if not self.ground_frame:
+            return None
+        try:
+            stamped = self.tf_buffer.lookup_transform(
+                self.base_frame, self.ground_frame, stamp,
+                Duration(seconds=self.tf_timeout),
+            )
+            return _Rigid.from_transform_stamped(stamped)
+        except TransformException as ex:
+            self._warn_throttle(
+                "epoch_joint",
+                f"换代断流补偿查不到 T({self.base_frame}←{self.ground_frame}) @ {stamp}: {ex}",
+            )
+            return None
+
+    def _on_imu(self, msg):
+        """缓存 IMU 角速度（换代断流补偿用，见 `_imu_gap_yaw`）。"""
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds
+        if self.imu_samples and stamp <= self.imu_samples[-1][0]:
+            return  # 时间倒退/重复：丢弃，别让积分退化
+        self.imu_samples.append((stamp, float(msg.angular_velocity.z)))
+        horizon = stamp - self.epoch_anchor_imu_buffer_ns
+        while self.imu_samples and self.imu_samples[0][0] < horizon:
+            self.imu_samples.popleft()
+
+    def _imu_gap_motion(self, first_stamp):
+        """断流 `[last_stamp, first_stamp]` 期间雷达自身转动的 IMU 估计。
+
+        返回 `(motion, note)`；`motion=None` 表示 IMU 不可用（无样本/未覆盖/缺口过大），
+        调用方再退回归关节角。
+        """
+        if not self.epoch_anchor_imu_topic or not self.imu_samples:
+            return None, "IMU 无样本"
+        yaw, worst_gap = _imu_gap_yaw(
+            self.imu_samples, self.last_stamp.nanoseconds, first_stamp.nanoseconds
+        )
+        if yaw is None:
+            return None, "IMU 未覆盖断流区间"
+        if worst_gap > self.epoch_anchor_imu_gap_max:
+            return None, (
+                f"IMU 缺口 {worst_gap:.2f} s > {self.epoch_anchor_imu_gap_max:.2f} s"
+            )
+        return _yaw_motion(yaw), f"IMU 积分 {math.degrees(yaw):+.1f}°"
+
+    def _anchor(self, new_epoch, first_raw, first_stamp=None):
+        """换代锚定（方案 §4.3）：T_off ← T_off · R_last_old · ΔL_gap · R_first_new⁻¹。
+
+        `ΔL_gap` 是断流期间雷达的真实运动：
+          * 旧行为（`epoch_anchor_gap_compensation=false`，或断流不在
+            `[gap_min, gap_max]` 内）= 单位阵，即假设"停摆期间车没动"；
+          * 正常情况用 IMU 积分估这段转动（IMU 就在雷达上，不需要"底盘静止"假设），
+            IMU 不覆盖/缺口过大时退回关节角增量（这个才需要底盘静止）。
+        2026-11-27 实测（bag real_zloc_1127_222212）：前端因 IMU 断流换代，停摆 2.0 s，
+        期间雷达真实转了约 −50°（点云 vs 先验图扫描匹配量的；IMU 积分 −45.4°、关节角
+        −46.5°），旧锚定把这段当成 0 —— 后端 SC 找出的 41° 正确修正被
+        cumulative-correction-anchor（8°）挡掉，从此一直 LOST。
+        """
         previous_epoch = self.epoch
         previous_raw = self.last_raw
+        gap_motion = _Rigid()
+        gap_s = None
+        source = None
+        note = "未做断流补偿（补偿关或缺少位姿/时间戳）"
+        if (
+            self.epoch_anchor_gap_compensation
+            and previous_raw is not None
+            and first_stamp is not None
+            and self.last_stamp is not None
+            and self.mount is not None
+        ):
+            gap_s = (first_stamp - self.last_stamp).nanoseconds * 1e-9
+            if self.epoch_anchor_gap_min <= gap_s <= self.epoch_anchor_gap_max:
+                candidate, note = self._imu_gap_motion(first_stamp)
+                source = "imu" if candidate is not None else None
+                if candidate is None:
+                    self.imu_gap_frames += 1
+                    joint_old = self._lookup_joint(self.last_stamp)
+                    joint_new = self._lookup_joint(first_stamp)
+                    if joint_old is not None and joint_new is not None:
+                        candidate = _joint_gap_motion(self.mount, joint_old, joint_new)
+                        source = "joint"
+                        note = (
+                            f"{note}，退回关节角 "
+                            f"{math.degrees(_yaw_of(candidate.q)):+.1f}°"
+                        )
+                if candidate is not None:
+                    angle_deg = math.degrees(abs(_yaw_of(candidate.q)))
+                    if angle_deg <= self.epoch_anchor_max_compensation_deg:
+                        gap_motion = candidate
+                    else:
+                        source = None
+                        note = (
+                            f"补偿 {angle_deg:.1f}° 超过上限 "
+                            f"{self.epoch_anchor_max_compensation_deg:.0f}°，不补偿"
+                        )
+                        self.get_logger().warn(f"换代断流 {gap_s:.2f} s: {note}")
+            elif gap_s > self.epoch_anchor_gap_max:
+                note = f"断流超过上限 {self.epoch_anchor_gap_max:.2f} s，不补偿"
+                self.get_logger().warn(
+                    f"换代断流 {gap_s:.2f} s > 上限 {self.epoch_anchor_gap_max:.2f} s: "
+                    "断得太久（底盘可能真的动了），按旧锚定处理（点云可能整体偏转）"
+                )
+            elif gap_s < self.epoch_anchor_gap_min:
+                note = f"断流 {gap_s:.3f} s < {self.epoch_anchor_gap_min:.2f} s，不补偿"
         if self.anchor_on_epoch_change and previous_raw is not None:
             try:
-                self.t_off = self.t_off * previous_raw * first_raw.inverse()
+                self.t_off = _epoch_anchor(self.t_off, previous_raw, first_raw, gap_motion)
             except ValueError:
                 self.get_logger().error(
                     "换代锚定失败（位姿退化），保留原 T_off：odom 帧会跳变一次"
                 )
             else:
+                compensation_deg = math.degrees(abs(_yaw_of(gap_motion.q)))
+                if gap_s is not None:
+                    detail = (
+                        f"断流 {gap_s:.2f} s，补 {compensation_deg:.1f}°"
+                        f"（{source}），odom 帧保持连续"
+                        if source
+                        else f"断流 {gap_s:.2f} s，{note}"
+                    )
+                else:
+                    detail = note
                 self.get_logger().warn(
-                    f"ZLIO 换代 {previous_epoch} -> {new_epoch}: 已锚定 T_off, "
-                    "odom 帧保持连续（下游最多看到厘米级小跳）"
+                    f"ZLIO 换代 {previous_epoch} -> {new_epoch}: 已锚定 T_off, {detail}"
                 )
-                self._emit(DiagnosticStatus.OK, "zlio_bridge:epoch",
-                           f"{previous_epoch} -> {new_epoch} (anchored)")
+                event_text = f"{previous_epoch} -> {new_epoch} (anchored"
+                if gap_s is not None:
+                    event_text += f", gap={gap_s:.2f}s, comp={compensation_deg:.1f}deg"
+                    if source:
+                        event_text += f", src={source}"
+                self._emit(DiagnosticStatus.OK, "zlio_bridge:epoch", event_text + ")")
         else:
             self.get_logger().warn(
                 f"ZLIO 换代 {previous_epoch} -> {new_epoch}: "
@@ -884,8 +1239,12 @@ class ZlioBridge(Node):
         self.epoch_pub.publish(epoch_msg)
 
     # -- 输出 ------------------------------------------------------------------
-    def _publish(self, msg: FrontendFrame, pose: _Rigid, stamp: Time, cloud_pose=None):
+    def _publish(self, msg: FrontendFrame, pose: _Rigid, stamp: Time, cloud_pose=None,
+                 backend_pose=None):
         """发布 registered_scan + lidar_odometry；backend 模式下再发一份适配观测。
+
+        `pose` 是**输出**位姿（含 `pose_body_offset`，走 lidar_odometry/TF 链）；
+        `backend_pose` 是给 backend 的**原始**位姿（不含 offset，与局部点云同系）。
 
         返回 True 表示这一帧确实发布了（点云变换失败时返回 False，backend 侧也不发，
         避免"导航没有、backend 有"的两套观测）。
@@ -938,6 +1297,21 @@ class ZlioBridge(Node):
         # "Failed to find match for field 'intensity'" 把终端刷满（见该函数注释）。
         cloud = _with_intensity(cloud)
 
+        # 地面以下裁剪（2026-11-27）：光面地板把墙面镜像到 z<0，见模块 docstring。
+        # 放在 intensity 补全之后、累积/发布之前 —— 落盘 PCD 与 RViz 同时干净。
+        if self.floor_clip_min_z is not None:
+            cloud, clipped, total = _clip_below(cloud, self.floor_clip_min_z)
+            if clipped:
+                self.clipped_points += clipped
+                self.clip_total_points += total
+                if total > 0 and clipped > self.floor_clip_warn_ratio * total:
+                    self._warn_throttle(
+                        "floor_clip",
+                        f"地面以下裁剪丢掉 {clipped}/{total} 点 "
+                        f"(> {self.floor_clip_warn_ratio:.0%}): 检查 floor_z="
+                        f"{self.floor_z:.2f} / floor_clip_margin={self.floor_clip_margin:.2f}",
+                    )
+
         if self.pcd_save_en:
             self._accumulate(cloud)
 
@@ -945,18 +1319,30 @@ class ZlioBridge(Node):
         self.cloud_pub.publish(cloud)
         self.frames += 1
         if self.backend is not None:
-            # 位姿传的就是上面发出去的 pose（含 pose_body_offset），协方差按同一个
-            # R_off 旋转；点云仍是局部系，由 backend 自己搬到 map 系。
-            self.backend.on_frame(
-                msg, self.t_off, pose,
-                None if self.pose_body_offset is None else self.pose_body_offset.t)
+            # backend 必须拿**原始**位姿：它的局部点云是原始系，把 offset 加到位姿上
+            # 会让"预测点云"和"实测点云"差一个随云台转动的常量（云台一转就冲突）。
+            # offset 只走上面的 lidar_odometry/TF 输出链去修发布位姿的圆。
+            backend_pose = pose if backend_pose is None else backend_pose
+            self.backend.on_frame(msg, self.t_off, backend_pose, None)
         if self.frames == 1 or self.frames % 200 == 0:
             self.get_logger().info(
                 f"已转发 {self.frames} 帧 (丢弃 {self.dropped}), epoch={self.epoch}, "
                 f"匹配点过少 {self.low_match_frames} 帧, 单帧跳变 {self.jump_events} 次"
                 + (f" (拦下 {self.rejected_jumps})" if self.rejected_jumps else "")
+                + (
+                    f", 地面下裁剪 {self.clipped_points}/{self.clip_total_points} 点"
+                    if self.clipped_points
+                    else ""
+                )
+                + (
+                    f", IMU 缺样本退关节角 {self.imu_gap_frames} 次"
+                    if self.imu_gap_frames
+                    else ""
+                )
                 + f", odom←lidar t=({pose.t[0]:.3f}, {pose.t[1]:.3f}, {pose.t[2]:.3f})"
             )
+        # 换代断流补偿的计时基准：只记录**确实发布**的帧（丢弃帧不算，否则断流被低估）。
+        self.last_stamp = stamp
         return True
 
 

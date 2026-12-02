@@ -28,18 +28,35 @@
 1. `T_off · R_0 · M⁻¹ == I` —— 首帧的 odom→base_link 位姿必须是单位阵（契约 C3）；
 2. 用旧的 `T_off = M` 时，同一个量会是一个**约 30° 的旋转**（就是"odom 系被转了 30°"）；
 3. 之后各帧满足 `T_off · R_k · M_k⁻¹` 只反映底盘的真实运动，不含那 30° 常量；
-4. 换代锚定 `T_off ← T_off·R_last·R_first⁻¹` 在 `R_0 ≠ I` 时仍然保持连续。
+4. 换代锚定 `T_off ← T_off·R_last·R_first⁻¹` 在 `R_0 ≠ I` 时仍然保持连续；
+5. 换代断流补偿（`_imu_gap_yaw` / `_joint_gap_motion`）把停摆期间雷达的真实转动补回去，
+   补偿后的残差落进后端 8° 的修正门槛（bag real_zloc_1127_222212 的 −44° 停摆）。
 """
 
 import math
 import sys
+import types
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT / "scripts"))
 
-from zlio_bridge import ZlioBridge, _Rigid, _quat_inverse, _quat_rotate  # noqa: E402
+from rclpy.time import Time  # noqa: E402
+
+from zlio_bridge import (  # noqa: E402
+    ZlioBridge,
+    _Rigid,
+    _clip_below,
+    _epoch_anchor,
+    _imu_gap_yaw,
+    _joint_gap_motion,
+    _quat_inverse,
+    _quat_rotate,
+    _yaw_motion,
+    _yaw_of,
+)
 
 
 def _assert(condition, message):
@@ -156,6 +173,275 @@ def test_epoch_anchor_stays_continuous_with_non_identity_r0():
         and math.sqrt(sum((a - b) ** 2 for a, b in zip(pose_after.t, pose_before.t))) < 1e-9,
         "换代锚定后位姿应连续",
     )
+
+
+def test_epoch_anchor_gap_motion_keeps_the_real_rotation():
+    """断流补偿：新代次首帧位姿 = 老代次末帧位姿 · 断流期间的真实运动。"""
+    t_off = MOUNT * R0.inverse()
+    r_last_old = _Rigid(quat_from_rpy(0.0, 0.0, 0.3), (1.0, 0.0, 0.0)) * R0
+    r_first_new = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, 0.0), (0.0, 0.0, 0.0))
+    # 2026-11-27 bag real_zloc_1127_222212：停摆 2 s 期间云台把雷达世界 yaw 转了 −32°。
+    gap_motion = _Rigid(quat_from_rpy(0.0, 0.0, math.radians(-32.0)))
+    pose_before = t_off * r_last_old
+    pose_expected = pose_before * gap_motion
+
+    t_off_new = _epoch_anchor(t_off, r_last_old, r_first_new, gap_motion)
+    pose_after = t_off_new * r_first_new
+    _assert(
+        angle_between(pose_after, pose_expected) < 1e-9
+        and math.sqrt(sum((a - b) ** 2 for a, b in zip(pose_after.t, pose_expected.t))) < 1e-9,
+        "断流补偿后，新代次首帧位姿应等于老位姿叠加断流期间的真实运动（而不是原地不动）",
+    )
+    # 不补偿（旧行为）时，两者恰好差这 32° —— 这就是"点云整体被转掉"的量。
+    t_off_old = _epoch_anchor(t_off, r_last_old, r_first_new)
+    _assert(
+        abs(math.degrees(angle_between(t_off_old * r_first_new, pose_expected)) - 32.0) < 1e-6,
+        "旧锚定（假设没动）应正好少算断流期间的 32°",
+    )
+
+
+def test_epoch_anchor_without_gap_motion_is_the_old_formula():
+    """默认 gap_motion=None 时与旧公式逐位一致（回退路径）。"""
+    t_off = MOUNT * R0.inverse()
+    r_last_old = _Rigid(quat_from_rpy(0.0, 0.0, 0.3), (1.0, 0.0, 0.0)) * R0
+    r_first_new = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, 0.0))
+    expected = t_off * r_last_old * r_first_new.inverse()
+    got = _epoch_anchor(t_off, r_last_old, r_first_new)
+    _assert(angle_between(got, expected) < 1e-12, "gap_motion 省略时应等于旧锚定")
+
+
+def test_joint_gap_motion_is_minus_the_joint_rotation():
+    """关节角 +30°（云台相对底盘）→ 底盘静止时雷达世界 yaw −30°。"""
+    joint_old = _Rigid()
+    joint_new = _Rigid(quat_from_rpy(0.0, 0.0, math.radians(30.0)))
+    motion = _joint_gap_motion(_Rigid(), joint_old, joint_new)
+    _assert(
+        abs(math.degrees(_yaw_of(motion.q)) + 30.0) < 1e-6,
+        f"雷达应在世界系里反向转 30°，实际 {math.degrees(_yaw_of(motion.q)):.3f}°",
+    )
+    # 真实安装外参（30° roll + 63° yaw）下，共轭不改变转角：仍是 30°。
+    motion_real = _joint_gap_motion(MOUNT, joint_old, joint_new)
+    _assert(
+        abs(math.degrees(angle_between(motion_real, identity())) - 30.0) < 1e-6,
+        "安装外参共轭后旋转角应保持 30°",
+    )
+
+
+def test_joint_gap_motion_is_identity_when_joint_is_unchanged():
+    """关节没动（或没有关节）时补偿必须是单位阵，不能凭空加旋转。"""
+    joint = _Rigid(quat_from_rpy(0.0, 0.0, math.radians(-12.0)), (0.01, -0.02, 0.03))
+    motion = _joint_gap_motion(MOUNT, joint, joint)
+    _assert(
+        angle_between(motion, identity()) < 1e-12
+        and math.sqrt(sum(a * a for a in motion.t)) < 1e-12,
+        "同一关节角下补偿应为单位阵",
+    )
+
+
+def _imu_ramp(rate_rad_s, duration_s, step_s=0.005, start_ns=1_000_000_000, hole=None):
+    """构造 (stamp_ns, wz) 序列；`hole=(t0_s, t1_s)` 表示这段时间没有样本。"""
+    samples = []
+    t = 0.0
+    while t <= duration_s + 1e-9:
+        if hole is None or not (hole[0] <= t < hole[1]):
+            samples.append((start_ns + int(round(t * 1e9)), rate_rad_s))
+        t += step_s
+    return samples
+
+
+def test_imu_gap_yaw_integrates_the_gimbal_rotation():
+    """云台以 −1.6 rad/s 转了 1 s，取中间 0.8 s → 积分 = −1.28 rad，无缺口。"""
+    samples = _imu_ramp(-1.6, 1.0)
+    start = samples[0][0] + 100_000_000
+    stop = samples[0][0] + 900_000_000
+    yaw, worst_gap = _imu_gap_yaw(samples, start, stop)
+    _assert(abs(yaw + 1.6 * 0.8) < 1e-6, f"IMU 积分应为 −1.28 rad，实际 {yaw:.6f}")
+    _assert(abs(worst_gap - 0.005) < 1e-6, f"最坏间隔应是采样步长，实际 {worst_gap:.6f}")
+
+
+def test_imu_gap_yaw_interpolates_the_endpoints():
+    """端点不在样本上时按线性插值取角速度（梯形积分仍是解析解）。"""
+    samples = [(0, 0.0), (1_000_000_000, -1.0)]  # 角速度从 0 线性降到 −1 rad/s
+    yaw, worst_gap = _imu_gap_yaw(samples, 250_000_000, 750_000_000)
+    # 两端插值到 −0.25 / −0.75 rad/s，梯形 = (0.25+0.75)/2 × 0.5 s = −0.25 rad
+    _assert(abs(yaw + 0.25) < 1e-9, f"插值+梯形积分应为 −0.25 rad，实际 {yaw:.9f}")
+    _assert(abs(worst_gap - 0.5) < 1e-9, f"整段都是插值段，最坏间隔应是 0.5 s，实际 {worst_gap}")
+
+
+def test_imu_gap_yaw_reports_a_sampling_hole():
+    """采样中间断 0.2 s：积分照算（匀速时仍精确），但要把最坏间隔报出来。"""
+    samples = _imu_ramp(-1.6, 1.0, hole=(0.3, 0.5))
+    base = samples[0][0]
+    yaw, worst_gap = _imu_gap_yaw(samples, base + 100_000_000, base + 900_000_000)
+    _assert(abs(yaw + 1.6 * 0.8) < 1e-6, f"匀速下断流不影响积分，实际 {yaw:.6f}")
+    _assert(
+        abs(worst_gap - 0.2) < 0.006,
+        f"应报出 0.2 s 的采样缺口，实际 {worst_gap:.4f}",
+    )
+
+
+def test_imu_gap_yaw_needs_coverage():
+    """样本覆盖不到断流区间就返回 None，让调用方退回归关节角（绝不外推）。"""
+    samples = _imu_ramp(-1.6, 0.4)          # 只有 0..0.4 s 的样本
+    base = samples[0][0]
+    yaw, _ = _imu_gap_yaw(samples, base, base + 900_000_000)
+    _assert(yaw is None, "区间尾部没有样本时必须返回 None")
+    yaw, _ = _imu_gap_yaw(samples, base - 100_000_000, base + 100_000_000)
+    _assert(yaw is None, "区间头部没有样本时必须返回 None")
+
+
+def test_imu_gap_yaw_is_zero_for_an_empty_interval():
+    """断流为 0 或为负（时间戳异常）时必须是零旋转，不能凭空补。"""
+    samples = _imu_ramp(-1.6, 1.0)
+    _assert(_imu_gap_yaw(samples, 500_000_000, 500_000_000)[0] == 0.0, "零长度断流应为 0")
+    _assert(_imu_gap_yaw(samples, 500_000_000, 400_000_000)[0] == 0.0, "负长度断流应为 0")
+
+
+def test_epoch_anchor_with_imu_compensation_covers_the_measured_gap():
+    """复现 bag real_zloc_1127_222212 的换代：补偿后残差必须落在后端门槛（8°）内。
+
+    实测：停摆 2.0 s 期间雷达真实转 −44°（扫描匹配量出来的），IMU 积分 −39.4°，
+    关节角增量只有 −34.3°。旧锚定（不补）差 44°，后端 8° 的修正门槛永远过不去。
+    """
+    t_off = MOUNT * R0.inverse()
+    r_last_old = _Rigid(quat_from_rpy(0.0, 0.0, math.radians(120.0)), (1.0, 0.0, 0.0)) * R0
+    r_first_new = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, math.radians(9.0)))
+    pose_before = t_off * r_last_old
+    truth = math.radians(-44.0)
+
+    # 停摆 2.0 s，IMU 积分 −39.4°（实测值）。
+    gap_ns = 2_000_000_000
+    rate = math.radians(-39.4) / 2.0
+    yaw, _ = _imu_gap_yaw([(0, rate), (gap_ns, rate)], 0, gap_ns)
+    _assert(
+        abs(math.degrees(yaw) + 39.4) < 1e-6,
+        f"IMU 积分应是 −39.4°，实际 {math.degrees(yaw):.3f}°",
+    )
+    compensated = _epoch_anchor(t_off, r_last_old, r_first_new, _yaw_motion(yaw)) * r_first_new
+    frozen = _epoch_anchor(t_off, r_last_old, r_first_new) * r_first_new
+    expected = pose_before * _yaw_motion(truth)
+    residual_comp = math.degrees(angle_between(compensated, expected))
+    residual_frozen = math.degrees(angle_between(frozen, expected))
+    _assert(
+        residual_comp < 8.0,
+        f"IMU 补偿后残差应 < 8°（后端门槛），实际 {residual_comp:.1f}°",
+    )
+    _assert(
+        residual_frozen > 40.0 and residual_comp < residual_frozen,
+        f"旧锚定应差 ~44°（实际 {residual_frozen:.1f}°），且补偿必须把它压下去",
+    )
+
+
+class _AnchorScope:
+    """给 `ZlioBridge._anchor` 当 `self` 用（不建 ROS 节点、不启执行器）。"""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+        self.events = []
+        self.warns = []
+        self.epoch_pub = types.SimpleNamespace(publish=lambda msg: None)
+        self._logger = types.SimpleNamespace(
+            warn=self.warns.append, info=self.warns.append, error=self.warns.append
+        )
+
+    def get_logger(self):
+        return self._logger
+
+    def _emit(self, status, name, text):
+        self.events.append((name, text))
+
+    def _imu_gap_motion(self, first_stamp):
+        return ZlioBridge._imu_gap_motion(self, first_stamp)
+
+
+def _anchor_scope(**overrides):
+    """复现 bag real_zloc_1127_222212 的换代：末帧在 0 s，首帧在 2.0 s。"""
+    mount = _Rigid(quat_from_rpy(0.0, 0.0, math.radians(63.0)))
+    fields = dict(
+        epoch=0,
+        last_raw=_Rigid(quat_from_rpy(0.0, 0.0, math.radians(120.0)), (1.0, 2.0, 0.0)) * R0,
+        t_off=mount * R0.inverse(),
+        mount=mount,
+        last_stamp=Time(nanoseconds=0),
+        epoch_anchor_gap_compensation=True,
+        epoch_anchor_gap_min=0.05,
+        epoch_anchor_gap_max=5.0,
+        epoch_anchor_max_compensation_deg=120.0,
+        epoch_anchor_imu_topic="livox/imu",
+        epoch_anchor_imu_gap_max=0.25,
+        imu_samples=deque(),
+        imu_gap_frames=0,
+        anchor_on_epoch_change=True,
+        _lookup_joint=lambda stamp: None,
+    )
+    fields.update(overrides)
+    return _AnchorScope(**fields)
+
+
+FIRST_STAMP = Time(nanoseconds=2_000_000_000)
+
+
+def test_anchor_prefers_the_imu_integral():
+    """IMU 覆盖断流区间时，锚定必须按 IMU 积分补，而不是退回关节角。"""
+    scope = _anchor_scope(
+        # 200 Hz 的角速度样本：2 s × −0.5 rad/s = −1.0 rad
+        imu_samples=deque(_imu_ramp(-0.5, 2.0, start_ns=0)),
+        _lookup_joint=lambda stamp: _Rigid(quat_from_rpy(0.0, 0.0, math.radians(30.0))),
+    )
+    first_raw = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, math.radians(9.0)))
+    t_off_before = scope.t_off
+    ZlioBridge._anchor(scope, 1, first_raw, FIRST_STAMP)
+    expected = (t_off_before * scope.last_raw) * _yaw_motion(-1.0)
+    got = scope.t_off * first_raw
+    _assert(
+        math.degrees(angle_between(got, expected)) < 1e-6,
+        f"应按 IMU 的 −1.0 rad 锚定，实际差 "
+        f"{math.degrees(angle_between(got, expected)):.3f}°",
+    )
+    _assert(scope.events and "src=imu" in scope.events[-1][1], f"事件应标注来源: {scope.events}")
+    _assert(scope.imu_gap_frames == 0, "IMU 可用时不应记退化计数")
+    _assert(scope.epoch == 1, "换代后 epoch 应更新")
+
+
+def test_anchor_falls_back_to_the_joint_when_the_imu_hole_is_too_big():
+    """IMU 缺口超过 imu_gap_max 时退回关节角（并记一次退化计数）。"""
+    scope = _anchor_scope(
+        imu_samples=deque(_imu_ramp(-0.5, 2.0, start_ns=0)),
+        epoch_anchor_imu_gap_max=0.001,         # 采样间隔 5 ms > 1 ms → 判定缺口过大
+        # 断流期间关节从 0 转到 +30°（=> 雷达世界 yaw −30°）
+        _lookup_joint=lambda stamp: (
+            _Rigid() if stamp.nanoseconds == 0
+            else _Rigid(quat_from_rpy(0.0, 0.0, math.radians(30.0)))
+        ),
+    )
+    first_raw = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, math.radians(9.0)))
+    t_off_before = scope.t_off
+    ZlioBridge._anchor(scope, 1, first_raw, FIRST_STAMP)
+    motion = _joint_gap_motion(
+        scope.mount,
+        _Rigid(),
+        _Rigid(quat_from_rpy(0.0, 0.0, math.radians(30.0))),
+    )
+    expected = (t_off_before * scope.last_raw) * motion
+    got = scope.t_off * first_raw
+    _assert(
+        math.degrees(angle_between(got, expected)) < 1e-6,
+        "IMU 缺口过大时应按关节角（−30°）补偿",
+    )
+    _assert(scope.imu_gap_frames == 1, "应记一次 IMU 退化")
+    _assert(scope.events and "src=joint" in scope.events[-1][1], f"事件应标注 joint: {scope.events}")
+
+
+def test_anchor_frozen_when_both_sources_are_missing():
+    """IMU 和关节角都拿不到时退回旧行为（不猜），并在日志里说清楚。"""
+    scope = _anchor_scope()
+    first_raw = _Rigid(quat_from_rpy(math.radians(30.0), 0.0, math.radians(9.0)))
+    t_off_before = scope.t_off
+    ZlioBridge._anchor(scope, 1, first_raw, FIRST_STAMP)
+    expected = t_off_before * scope.last_raw * first_raw.inverse()   # 旧公式
+    _assert(angle_between(scope.t_off, expected) < 1e-12, "无任何观测量时必须保持旧锚定")
+    _assert(any("不补偿" in w or "IMU 无样本" in w for w in scope.warns), f"应给出告警: {scope.warns}")
+    _assert(all("src=" not in e[1] for e in scope.events), "没有补偿时不应标注来源")
 
 
 def test_planarize_uses_mount_not_t_off():
@@ -305,16 +591,157 @@ def test_frame_jump_limits_account_for_a_single_missing_frame():
     assert ZlioBridge._frame_jump_limits(profile, 0.094) == (1.0, 0.5)
 
 
+def _make_cloud(rows, frame_id="odom"):
+    """`[(x, y, z, intensity), ...]` → PointCloud2；布局与 bridge 输出一致（xyz+intensity）。"""
+    from std_msgs.msg import Header
+    from sensor_msgs.msg import PointCloud2, PointField
+    from sensor_msgs_py import point_cloud2
+
+    header = Header()
+    header.frame_id = frame_id
+    return point_cloud2.create_cloud(
+        header,
+        [
+            PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+            PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
+        ],
+        rows,
+    )
+
+
+def test_clip_below_drops_floor_reflections_and_keeps_fields():
+    """2026-11-27：光面地板的墙面镜像点（z<0）要精确丢掉，intensity 跟着自己的点走。
+
+    实车 01:27 bag：过道中段 4035 个点在 z<0，按 z→−z 翻上去到真实墙面点的 3D 距离
+    中位数 4.2 cm、100% < 15 cm —— 墙关于地面 z=0 的镜像，不是噪声。这就是这条裁剪
+    要吃掉的东西。判据：
+      * 阈值取 `floor_z - margin`，恰好等于阈值的点**保留**（>=）；
+      * NaN 的 z 一并丢掉（本来就是无效点）；
+      * 除 xyz 外的字段（intensity）、header、point_step 原样保留。
+    """
+    from sensor_msgs_py import point_cloud2
+
+    cloud = _make_cloud([
+        (1.0, 2.0, -0.60, 1.0),        # 反射点
+        (1.0, 2.0, -0.20, 2.0),        # 反射点
+        (1.0, 2.0, float("nan"), 6.0),  # 无效点：一并丢
+        (1.0, 2.0, -0.15, 3.0),        # 边界：>= 阈值 → 保留
+        (1.0, 2.0, 0.02, 4.0),         # 地面
+        (1.0, 2.0, 1.50, 5.0),         # 墙
+    ])
+    clipped, removed, total = _clip_below(cloud, -0.15)
+    _assert(
+        removed == 3 and total == 6 and clipped.width == 3,
+        f"应丢 3/6 点，实际 {removed}/{total} → width {clipped.width}",
+    )
+    points = list(point_cloud2.read_points(
+        clipped, field_names=("x", "y", "z", "intensity"), skip_nans=True))
+    kept_z = [p[2] for p in points]
+    _assert(
+        len(kept_z) == 3
+        and all(abs(a - b) < 1e-6 for a, b in zip(kept_z, (-0.15, 0.02, 1.50))),
+        f"保留的 z 不对: {kept_z}",
+    )
+    _assert(
+        [p[3] for p in points] == [3.0, 4.0, 5.0],
+        f"intensity 没有跟着自己的点走: {[p[3] for p in points]}",
+    )
+    _assert(
+        clipped.header.frame_id == "odom"
+        and clipped.point_step == 16
+        and len(clipped.fields) == 4
+        and clipped.height == 1,
+        "裁剪后必须保留 header / 字段布局 / point_step",
+    )
+
+
+def test_clip_below_disabled_is_a_no_op():
+    """默认关（None/NaN）时逐位返回原点云 —— 不能悄悄改变现网行为。"""
+    cloud = _make_cloud([(0.0, 0.0, -5.0, 0.0), (0.0, 0.0, 1.0, 0.0)])
+    for value in (None, float("nan")):
+        out, removed, total = _clip_below(cloud, value)
+        _assert(out is cloud and removed == 0 and total == 0,
+                f"min_z={value!r} 时不应改点云")
+
+
+def test_clip_below_all_below_gives_empty_cloud():
+    """整帧都在地面以下（如掉进地下的极端帧）→ 宽度 0，但不能返回 None。"""
+    cloud = _make_cloud([(0.0, 0.0, -1.0, 0.0), (0.0, 0.0, -0.5, 0.0)])
+    out, removed, total = _clip_below(cloud, -0.15)
+    _assert(
+        removed == 2 and total == 2 and out.width == 0 and out.height == 1
+        and out.row_step == 0 and len(out.data) == 0,
+        "全丢时应该是合法的空点云（width=0, height=1）",
+    )
+
+
+def test_clip_below_keeps_cloud_when_nothing_is_below():
+    """没有点在地面以下 → 返回原对象，不做无谓的拷贝（20 Hz 下别白搬数据）。"""
+    cloud = _make_cloud([(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0)])
+    out, removed, total = _clip_below(cloud, -0.15)
+    _assert(out is cloud and removed == 0 and total == 2,
+            f"没有可丢的点时应原样返回（实际 removed={removed}, total={total}）")
+
+
+def test_floor_clip_config_matches_between_mapping_and_nav():
+    """建图与导航的地面以下裁剪必须同值：地图里固化的与导航实时丢的必须是同一刀。
+
+    建图时打开：避免光面地板的墙面镜像被累积进先验 PCD；导航时打开：RViz/scan-to-map
+    干净。两边 floor_z/margin 不一致会在建图与导航之间制造一个常量高度差，和
+    `pose_body_offset_xyz` 一样属于"必须成对"的参数。
+    """
+    import yaml
+
+    workspace_root = PACKAGE_ROOT.parents[3]
+    real_dir = workspace_root / "src" / "bringup" / "srm27_nav_bringup" / "config" / "real" / "current"
+
+    def clip(name):
+        with open(real_dir / name, encoding="utf-8") as stream:
+            document = yaml.safe_load(stream)
+        section = (document.get("zlio_bridge") or {}).get("ros__parameters") or {}
+        return (
+            bool(section.get("floor_clip_enabled", False)),
+            float(section.get("floor_z", 0.0)),
+            float(section.get("floor_clip_margin", 0.15)),
+        )
+
+    nav = clip("nav2_params_srm_minco_fakeyaw.yaml")
+    mapping = clip("mapping_params.yaml")
+    _assert(nav == mapping, f"建图/导航地面以下裁剪不一致: nav={nav} mapping={mapping}")
+    _assert(nav[0], "实车导航应打开地面以下裁剪（2026-11-27 光面地板镜像）")
+    _assert(nav[2] > 0.0, "floor_clip_margin 应 > 0，否则会切到真实地面/墙脚")
+
+
 def main():
     tests = [
         test_first_frame_pose_is_identity,
         test_old_formula_leaves_a_30_degree_tilt,
         test_relative_motion_is_unaffected,
         test_epoch_anchor_stays_continuous_with_non_identity_r0,
+        test_epoch_anchor_gap_motion_keeps_the_real_rotation,
+        test_epoch_anchor_without_gap_motion_is_the_old_formula,
+        test_joint_gap_motion_is_minus_the_joint_rotation,
+        test_joint_gap_motion_is_identity_when_joint_is_unchanged,
+        test_imu_gap_yaw_integrates_the_gimbal_rotation,
+        test_imu_gap_yaw_interpolates_the_endpoints,
+        test_imu_gap_yaw_reports_a_sampling_hole,
+        test_imu_gap_yaw_needs_coverage,
+        test_imu_gap_yaw_is_zero_for_an_empty_interval,
+        test_epoch_anchor_with_imu_compensation_covers_the_measured_gap,
+        test_anchor_prefers_the_imu_integral,
+        test_anchor_falls_back_to_the_joint_when_the_imu_hole_is_too_big,
+        test_anchor_frozen_when_both_sources_are_missing,
         test_planarize_uses_mount_not_t_off,
         test_pose_body_offset_cancels_the_residual,
         test_mapping_and_nav_share_the_same_pose_body_offset,
         test_frame_jump_limits_account_for_a_single_missing_frame,
+        test_clip_below_drops_floor_reflections_and_keeps_fields,
+        test_clip_below_disabled_is_a_no_op,
+        test_clip_below_all_below_gives_empty_cloud,
+        test_clip_below_keeps_cloud_when_nothing_is_below,
+        test_floor_clip_config_matches_between_mapping_and_nav,
     ]
     for test in tests:
         test()

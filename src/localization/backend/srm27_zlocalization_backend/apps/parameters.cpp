@@ -22,6 +22,7 @@ NodeConfig ParameterReader::load() {
     loadMapTrajectoryAndRegistration();
     loadTracking();
     loadRecovery();
+    loadCorrectionAnchor();
     loadUwb();
     loadLoopAndGraph();
     loadResetAndStartup();
@@ -158,6 +159,10 @@ void ParameterReader::loadTracking() {
     getParam<double>("tracking/max_rotation_correction_deg", max_rotation_correction_deg, 15.0);
     parameters_.runtime.tracking.max_rotation_correction_rad =
         degreesToRadians(max_rotation_correction_deg);
+    double tracking_max_body_angular_rate_deg = 0.0;
+    getParam<double>("tracking/max_body_angular_rate_deg", tracking_max_body_angular_rate_deg, 0.0);
+    parameters_.runtime.tracking.max_body_angular_rate_rad =
+        degreesToRadians(tracking_max_body_angular_rate_deg);
     getParam("tracking/suspicious_linear_speed",
              parameters_.runtime.tracking.suspicious_linear_speed);
     getParam("tracking/suspicious_angular_speed",
@@ -167,6 +172,38 @@ void ParameterReader::loadTracking() {
              parameters_.runtime.innovation.rejection_probability);
     getParam("innovation/conflicts_before_suspect",
              parameters_.runtime.innovation.conflicts_before_suspect);
+}
+
+/// 读取 map→odom 相对锚点的累计修正预算。
+///
+/// 逐次上限（tracking/recovery 里的 max_*_correction_deg）只约束"这一步"，
+/// 挡不住"每帧 15°、2 Hz 就 30°/s"这种稳态旋转。这里读的是**累计**口径：
+/// 相对一个不随错误移动的锚点，总偏差超过 max_rotation_deg / max_translation 就拒。
+/// 锚点只在单次修正量 <= reseat_* 时才前移，所以正常的小幅抖动与缓慢真实漂移不受影响。
+void ParameterReader::loadCorrectionAnchor() {
+    auto& anchor = parameters_.runtime.correction_anchor;
+    getParam("correction_anchor/enabled", anchor.enabled);
+    double max_rotation_deg = 10.0;
+    getParam<double>("correction_anchor/max_rotation_deg", max_rotation_deg, 10.0);
+    anchor.max_rotation_rad = degreesToRadians(max_rotation_deg);
+    getParam("correction_anchor/max_translation", anchor.max_translation);
+    double reseat_rotation_deg = 1.0;
+    getParam<double>("correction_anchor/reseat_rotation_deg", reseat_rotation_deg, 1.0);
+    anchor.reseat_rotation_rad = degreesToRadians(reseat_rotation_deg);
+    getParam("correction_anchor/reseat_translation", anchor.reseat_translation);
+    getParam("correction_anchor/reseat_quiet_frames", anchor.reseat_quiet_frames);
+    // 一致证据放行：绝对预算的死锁出口，判据见 backend/correction_anchor.hpp。
+    getParam("correction_anchor/release_enabled", anchor.release_enabled);
+    getParam("correction_anchor/release_frames", anchor.release_frames);
+    getParam("correction_anchor/release_agree_translation", anchor.release_agree_translation);
+    double release_agree_rotation_deg = 1.0;
+    getParam<double>("correction_anchor/release_agree_rotation_deg", release_agree_rotation_deg,
+                     1.0);
+    anchor.release_agree_rotation_rad = degreesToRadians(release_agree_rotation_deg);
+    getParam("correction_anchor/release_max_translation", anchor.release_max_translation);
+    double release_max_rotation_deg = 10.0;
+    getParam<double>("correction_anchor/release_max_rotation_deg", release_max_rotation_deg, 10.0);
+    anchor.release_max_rotation_rad = degreesToRadians(release_max_rotation_deg);
 }
 
 /// 读取 INITIALIZING、SUSPECT 和 LOST 共用的恢复参数。

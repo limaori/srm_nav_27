@@ -164,6 +164,10 @@ tracking:
   max_translation_correction: 1.5
   # 常规全局校正允许的最大旋转变化，单位为度；0 表示不限。
   max_rotation_correction_deg: 15.0
+  # 车体角速度超过它时**跳过**先验观测（0 = 关闭），单位度每秒。
+  # 与 suspicious_angular_speed（直接进 SUSPECT）不同：这里是"这一周期不观测"，
+  # 状态机保持 NORMAL，定位按 odom 递推。实车 profile 打开（60°/s）。
+  max_body_angular_rate_deg: 0.0
   # 直接进入 SUSPECT 的线速度阈值，单位为米每秒。
   suspicious_linear_speed: 10.0
   # 直接进入 SUSPECT 的角速度阈值，单位为弧度每秒。
@@ -217,6 +221,44 @@ recovery:
   suspect_failures_before_lost: 3
   # LOST 状态是否持续自动尝试全局恢复。
   automatic_when_lost: true
+correction_anchor:
+  # ★ 本工作区新增：map→odom 的**累计**修正预算。
+  #
+  # 为什么逐次上限不够：tracking.max_rotation_correction_deg=15 与 correction_period=0.5 s
+  # 等价于允许 30°/s 的稳态旋转（180° 只要 6 秒）；恢复路径 20°/次、一秒内能连提多次
+  # （2026-11-26 实车 2.8 s 内 3 次）。根因是闸门比较的是"本次测量 vs 当前预测"，而预测是
+  # 拿当前 map→odom 算的，上一次吃进去的错误变成了下一次的基准（积分饱和）。
+  # 这里改用**不随错误移动的锚点**判累计偏差，判据见 backend/correction_anchor.hpp。
+  enabled: true
+  # 相对锚点允许的累计旋转，度；0 表示该轴不检查。
+  # 10° 的依据：正常跟踪期的逐次修正都在 1° 量级，10° 足够吸收真实漂移；
+  # 而对"同构走廊选错位置"这类错解，10° 会在 1~2 次提交内撞线。
+  max_rotation_deg: 10.0
+  # 相对锚点允许的累计平移，米；0 表示该轴不检查。
+  max_translation: 1.0
+  # 单次实际修正量不超过它才算"安静"，此时锚点可以前移。
+  reseat_rotation_deg: 1.0
+  # 单次实际平移修正不超过它才算"安静"，米。
+  reseat_translation: 0.15
+  # 连续多少帧"安静"才允许锚点前移。取 5 是为了掐掉"跳一次 → 安静一帧 → 再跳一次"
+  # 的锯齿：同向连续错解之间插不进足够的安静帧，锚点就不会被追认。
+  reseat_quiet_frames: 5
+  #
+  # ↓ 一致证据放行（2026-11-27 19:39 包之后补的出口）
+  #
+  # 只有上面的绝对预算会死锁：真实漂移一旦超过 0.8 m，就再没有"安静帧"可以让锚点前移，
+  # 跟踪和恢复两条路都被同一道闸拒 —— 实测 real_zloc_1127_193946 连拒 70 s、0 次提交，
+  # 位姿纯递推，包尾点云相对先验图歪 1.8 m / ≥9.5°。
+  # 判据：越界候选连续 release_frames 帧彼此一致（平移差 ≤ 12 cm、旋转差 ≤ 1°）
+  # 且幅度不超过 release_max_*，放行一次；提交后**强制重落锚**。
+  release_enabled: true
+  release_frames: 5
+  release_agree_translation: 0.12
+  release_agree_rotation_deg: 1.0
+  # 放行半径：超过它就只拒不放（"一致得再多也不放"）。必须 <= 单次闸，否则等于绕过
+  # 单次幅度检查 —— config.cpp 会按 recovery.max_*_correction 再夹一次。
+  release_max_translation: 1.6
+  release_max_rotation_deg: 10.0
 uwb:
   # 是否接入 UWB 位置观测，入口 --zloc-uwb 显式开启。
   # 下列外参/时间偏置沿用迁入基线，须按现场硬件核对；开关不代表已完成标定。

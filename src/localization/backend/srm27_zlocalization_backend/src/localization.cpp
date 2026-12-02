@@ -198,10 +198,41 @@ void Localization::initialize() {
         odometry_connected_ = !config_.prior_map_enabled && !config_.uwb.enabled;
         active_epoch_ = 0;
         poses_.initialize();
+        // initialize() 会清掉锚点；阈值必须重新注入，否则累计预算会退化成默认值。
+        poses_.setCorrectionAnchorConfig(config_.correction_anchor);
+        // 现场第一件事是确认这道闸到底有没有生效，所以启动时把生效值打出来。
+        BACKEND_INFO_STREAM("map->odom cumulative correction anchor: enabled="
+                            << std::boolalpha << config_.correction_anchor.enabled
+                            << ", max_rotation_deg="
+                            << config_.correction_anchor.max_rotation_rad * 180.0 / M_PI
+                            << ", max_translation=" << config_.correction_anchor.max_translation
+                            << "m, reseat=" << config_.correction_anchor.reseat_rotation_rad * 180.0 / M_PI
+                            << "deg/" << config_.correction_anchor.reseat_translation << "m x"
+                            << config_.correction_anchor.reseat_quiet_frames << " frames");
+        // 一致证据放行：没有它，真实漂移一旦超过上面的预算就永久冻结（见 correction_anchor.hpp）。
+        BACKEND_INFO_STREAM("map->odom consistent-evidence release: enabled="
+                            << std::boolalpha << config_.correction_anchor.release_enabled
+                            << ", frames=" << config_.correction_anchor.release_frames
+                            << ", agree="
+                            << config_.correction_anchor.release_agree_translation << "m/"
+                            << config_.correction_anchor.release_agree_rotation_rad * 180.0 / M_PI
+                            << "deg, cap=" << config_.correction_anchor.release_max_translation
+                            << "m/" << config_.correction_anchor.release_max_rotation_rad * 180.0 / M_PI
+                            << "deg");
+        // 自转闸：现场要能一眼确认它开着（0 = 关闭，等于退化为"转起来就冲突"）。
+        BACKEND_INFO_STREAM("prior scan-to-map body-rate gate: "
+                            << (config_.tracking.max_body_angular_rate_rad > 0.0
+                                    ? std::to_string(static_cast<long>(std::lround(
+                                          config_.tracking.max_body_angular_rate_rad * 180.0 /
+                                          M_PI))) +
+                                          " deg/s (skip observation)"
+                                    : std::string("disabled (0 = always observe)")));
         next_manual_relocalization_request_id_ = 0;
         clearManualRelocalizationRequestLocked();
         frames_.clear();
         uwb_.resetAll();
+        body_rate_gate_until_ = 0.0;
+        body_rate_gate_epoch_ = 0;
         last_lidar_observation_runtime_index_ = -1;
         last_global_observation_cycle_time_ = Timestamp();
         last_recovery_cycle_time_ = Timestamp();

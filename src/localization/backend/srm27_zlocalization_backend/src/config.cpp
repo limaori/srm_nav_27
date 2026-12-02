@@ -218,6 +218,7 @@ void normalizeObservationNumerics(Config& c, const Config& d) {
         {&TrackingConfig::correction_period, &TrackingConfig::target_radius,
          &TrackingConfig::nearest_reference_radius, &TrackingConfig::target_hysteresis_distance,
          &TrackingConfig::max_translation_correction, &TrackingConfig::max_rotation_correction_rad,
+         &TrackingConfig::max_body_angular_rate_rad,
          &TrackingConfig::suspicious_linear_speed, &TrackingConfig::suspicious_angular_speed},
         nonnegativeOr);
     c.tracking.target_keyframes = std::max<std::size_t>(1, c.tracking.target_keyframes);
@@ -236,6 +237,35 @@ void normalizeObservationNumerics(Config& c, const Config& d) {
     source(c.recovery.source, d.recovery.source);
     source(c.loop.source, d.loop.source);
     c.recovery.global_fallback_candidates = std::max(0, c.recovery.global_fallback_candidates);
+
+    // 累计修正预算：两个上限 0 表示"该轴不检查"，两个 reseat 阈值 0 表示"永不跟随"，
+    // 都是非负语义，因此统一走 nonnegativeOr（非有限值退回默认）。
+    fields(c.correction_anchor, d.correction_anchor,
+           {&CorrectionAnchorConfig::max_rotation_rad, &CorrectionAnchorConfig::max_translation,
+            &CorrectionAnchorConfig::reseat_rotation_rad,
+            &CorrectionAnchorConfig::reseat_translation,
+            &CorrectionAnchorConfig::release_agree_translation,
+            &CorrectionAnchorConfig::release_agree_rotation_rad,
+            &CorrectionAnchorConfig::release_max_translation,
+            &CorrectionAnchorConfig::release_max_rotation_rad},
+           nonnegativeOr);
+    c.correction_anchor.reseat_quiet_frames =
+        std::max(1, c.correction_anchor.reseat_quiet_frames);
+    c.correction_anchor.release_frames = std::max(1, c.correction_anchor.release_frames);
+    // 放行半径不得超过对应单次闸：否则"一致证据放行"就等于绕过单次幅度检查，
+    // 一次提交能把车搬过单次预算（那是 2026-11-26 传送事故的拦口）。
+    if (c.correction_anchor.release_max_translation > 0.0 &&
+        c.recovery.max_translation_correction > 0.0) {
+        c.correction_anchor.release_max_translation =
+            std::min(c.correction_anchor.release_max_translation,
+                     c.recovery.max_translation_correction);
+    }
+    if (c.correction_anchor.release_max_rotation_rad > 0.0 &&
+        c.recovery.max_rotation_correction_rad > 0.0) {
+        c.correction_anchor.release_max_rotation_rad =
+            std::min(c.correction_anchor.release_max_rotation_rad,
+                     c.recovery.max_rotation_correction_rad);
+    }
 }
 
 /// 规范化 UWB 时空参数、位置协方差及依赖其数值的启动标定。
