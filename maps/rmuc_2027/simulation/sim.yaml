@@ -15,6 +15,7 @@ velocity:
   command_timeout: 2.0
   publish_rate: 200.0
 navigation_map: navigation.yaml
+zloc_bundle: rmuc_2027
 trajectory_source: topic
 map_to_odom:
   x: 3.825

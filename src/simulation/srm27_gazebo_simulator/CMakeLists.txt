@@ -79,7 +79,13 @@ foreach(map_file IN LISTS map_files)
   endif()
 endforeach()
 if(IS_DIRECTORY "${maps_dir}/pcd")
-  install(DIRECTORY "${maps_dir}/pcd" DESTINATION "${installed_maps}" FILES_MATCHING PATTERN "*.pcd")
+  install(DIRECTORY "${maps_dir}/pcd" DESTINATION "${installed_maps}"
+    FILES_MATCHING PATTERN "*.pcd" PATTERN "map_bundles" EXCLUDE)
+  # 只安装随官方仿真场地版本化的完整地图包。
+  foreach(field IN ITEMS rmuc_2027 rmul_2027)
+    install(DIRECTORY "${maps_dir}/pcd/map_bundles/${field}"
+      DESTINATION "${installed_maps}/pcd/map_bundles")
+  endforeach()
 endif()
 
 install(FILES LICENSE RESOURCE_SOURCES.md DESTINATION share/${PROJECT_NAME})

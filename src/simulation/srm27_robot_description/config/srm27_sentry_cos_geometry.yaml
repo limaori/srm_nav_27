@@ -67,7 +67,7 @@ lidar:
   vertical_samples: 48
   vertical_min_angle: -0.12217304764
   vertical_max_angle: 0.90757121104
-  range_min: 0.1
+  range_min: 0.3
   range_max: 40.0
   noise_stddev: 0.01
 
