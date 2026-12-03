@@ -31,6 +31,7 @@
 不启动任何节点：只展开 xacro、读 YAML、读脚本。
 """
 
+import struct
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -145,10 +146,19 @@ def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
     velocity = sdf.find("plugin[@filename='libsrm_velocity_system.so']")
     assert float(velocity.findtext("actuation_delay")) == geometry["control"]["sim_actuation_delay"]
     assert float(velocity.findtext("braking_deceleration")) == geometry["control"]["sim_braking_deceleration"]
-    collider = sdf.find("link[@name='gimbal_yaw']/collision")
-    upper_z = yaw_height + float(collider.findtext("pose").split()[2]) + (
-        float(collider.findtext("geometry/box/size").split()[2]) / 2)
+    for model in (urdf, sdf):
+        assert model.find("link[@name='gimbal_yaw']/collision") is None
+        assert model.find("link[@name='gimbal_yaw']/visual") is not None
+    collider = sdf.find("link[@name='base_link']/collision[@name='chassis_collision']")
+    filename = collider.findtext("geometry/mesh/uri")
+    assert urdf.find("link[@name='base_link']/collision/geometry/mesh").get("filename").endswith(
+        geometry["chassis"]["collision_mesh"])
+    stl = Path(filename.removeprefix("file://")).read_bytes()
+    upper_z = max(max(face[5], face[8], face[11])
+                  for face in struct.iter_unpack("<12fH", stl[84:]))
+    upper_z += float(collider.findtext("pose").split()[2])
     assert abs(upper_z - geometry["collision"]["overall_height"]) < 1e-6
+    assert upper_z < geometry["collision"]["terrain_vehicle_height"] < 0.2495
 
 
 def test_launch_string_flags_are_parsed_as_booleans():

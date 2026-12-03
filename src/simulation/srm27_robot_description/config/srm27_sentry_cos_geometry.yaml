@@ -87,13 +87,12 @@ imu:
 yaw_envelope:
   enabled: true
   link_name: gimbal_yaw
-  # 【来源：cos哨.STEP 1:1 实测】大 yaw 轴承中面与装配包络，碰撞盒中心相对 yaw 轴。
+  # 【来源：cos哨.STEP 1:1 实测】大 yaw 轴承中面与外观装配包络。
   origin_xyz: [0.0, 0.0, 0.07335]
   radius: 0.312
   length: 0.230066566
-  collision_box:
-    center_xyz: [0.007863295, -0.000002148, 0.116118589]
-    size_xyz: [0.437912568, 0.426132438, 0.227895954]
+  # 降高配置的物理外廓以底盘为准，保留云台关节、雷达外参和 CAD 外观。
+  collision_enabled: false
   movable: true
   # 【来源：暂沿用老哨兵参数（待实车称重/标定）】云台质量、关节阻尼、静摩擦与限速。
   mass: 0.30
@@ -104,11 +103,11 @@ yaw_envelope:
   transparency: 0.55
 
 collision:
-  # 【来源：cos哨.STEP 1:1 实测】整车最高点及放圆至毫米后的绕转包络，含网格近似余量。
-  overall_height: 0.303416566
+  # 【来源：chassis_collision.stl】除云台最高点与向上取整后的绕转包络。
+  overall_height: 0.244942
   envelope_radius: 0.388
-  # 现有双图投影按 0.390 m 验证，保留该高度带用于坡面、横梁与老配置回退。
-  terrain_vehicle_height: 0.390
+  # 同一净高用于 STEP 投影和在线近、远场地形分析。
+  terrain_vehicle_height: 0.246
 
 control:
   # 仿真指令执行延迟（秒），初值沿用当前实车配置，等待阶跃辨识。

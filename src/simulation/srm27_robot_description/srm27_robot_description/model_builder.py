@@ -364,7 +364,7 @@ def _yaw_visual_sdf(config, base_link, mesh_directory):
         inertial_block = ""
 
     collision = ""
-    if "collision_box" in yaw:
+    if yaw.get("collision_enabled", True) and "collision_box" in yaw:
         box = yaw["collision_box"]
         collision = f"""
       <collision name="gimbal_collision">
@@ -422,6 +422,7 @@ def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
         "chassis_collision_mesh": chassis.get("collision_mesh", ""),
         # 云台示意包络
         "use_yaw": "true" if yaw.get("enabled") else "false",
+        "yaw_collision_enabled": str(yaw.get("collision_enabled", True)).lower(),
         "use_cad_visuals": str(config.get("cad_visuals", False)).lower(),
         "cad_mesh_directory": config.get("cad_mesh_directory", "sentry/cos"),
         "yaw_origin_xyz": format_vector(yaw_origin(config)),
@@ -714,6 +715,10 @@ def build_sdf(
         <pose>0 0 {chassis_collision_z!r} 0 0 0</pose>
         <geometry>{chassis_collision}</geometry>
       </collision>
+      <sensor name="chassis_contact" type="contact">
+        <always_on>1</always_on>
+        <contact><collision>chassis_collision</collision></contact>
+      </sensor>
 {chassis_marks}
       <sensor name="{imu['sensor_name']}" type="imu">
         <ignition_frame_id>{base_link}</ignition_frame_id>
