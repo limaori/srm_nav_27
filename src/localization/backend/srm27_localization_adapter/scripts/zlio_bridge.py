@@ -159,6 +159,7 @@ best-effort 也能收到 reliable 发布者的数据，所以 reliable 是两边
 
 import math
 import os
+import signal
 import struct
 import sys
 from collections import deque
@@ -170,6 +171,7 @@ from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -177,6 +179,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
     qos_profile_sensor_data,
 )
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import Imu, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
@@ -1442,7 +1445,10 @@ def _cloud_xyz(cloud):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # 先等正在执行的桥接回调退出，再关 ROS 上下文，避免回调仍在发布时销毁发布器。
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         node = ZlioBridge()
     except Exception as ex:  # noqa: BLE001 - 参数错误要让启动直接失败, 不要静默跑空
@@ -1451,6 +1457,7 @@ def main(args=None):
         return 1
     # backend 模式：reset 代理的服务回调要等前端服务回复，回复回调必须在另一个线程
     # 执行，单线程执行器会自锁死。非 backend 模式保持原来的单线程语义不变。
+    executor = None
     if node.backend is not None:
         from rclpy.executors import MultiThreadedExecutor
 
@@ -1461,9 +1468,11 @@ def main(args=None):
         spin = lambda: rclpy.spin(node)  # noqa: E731 - 两种模式只差执行器
     try:
         spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         # Ctrl-C / SIGINT 走后正常落盘（与 Point-LIO 的 pcd_save 同一语义：
         # kill -9 不会执行到这里，这一趟的累积点云就丢了）。
         node.save_pcd_if_enabled()
@@ -1473,8 +1482,7 @@ def main(args=None):
                 f"backend 输入适配统计: 帧={frames} 预测={predictions} reset={resets}"
             )
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
     return 0
 
 

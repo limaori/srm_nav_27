@@ -292,10 +292,12 @@ int main(int argc, char ** argv)
   downSizeFilter.setLeafSize(
     scanVoxelSize, scanVoxelSize, std::min(scanVoxelSize, verticalVoxelSize));
 
+  // 执行器随节点存活，循环中复用等待集，避免关停时重新创建守卫条件。
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(nh);
   rclcpp::Rate rate(100);
-  bool status = rclcpp::ok();
-  while (status) {
-    rclcpp::spin_some(nh);
+  while (rclcpp::ok()) {
+    executor.spin_some();
     if (newlaserCloud) {
       newlaserCloud = false;
 
@@ -634,8 +636,6 @@ int main(int argc, char ** argv)
       pubLaserCloud->publish(terrainCloud2);
     }
 
-    // status = ros::ok();
-    status = rclcpp::ok();
     rate.sleep();
   }
 

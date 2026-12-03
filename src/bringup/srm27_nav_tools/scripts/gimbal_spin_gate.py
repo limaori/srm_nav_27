@@ -40,15 +40,18 @@ Point-LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而�
 
 与真值里程计模式的关系
 ======================
-真值模式（不加 `--lio`）不需要本节点：云台转速由 SDF 里的 `gimbal_spin_rate`
+真值模式（`--ground-truth`）不需要本节点：云台转速由 SDF 里的 `gimbal_spin_rate`
 直接交给 SrmVelocitySystem，起来就匀速转。本节点只在 LIO 模式下启动。
 """
 
+import signal
 import sys
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
 
@@ -151,11 +154,14 @@ class GimbalSpinGate(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # ROS 上下文保持有效，直到退出路径发出最后一条归零命令。
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     node = GimbalSpinGate()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         # 退出前显式归零：JointController 不会因为发布者消失就停。
@@ -164,7 +170,7 @@ def main(args=None):
         except Exception:  # noqa: BLE001 - 退出路径上尽力而为
             pass
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
     return 0
 
 
