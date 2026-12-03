@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "backend/loop_consistency.hpp"
+#include "backend/math.hpp"
 #include "backend/pose_graph.hpp"
 #include "backend/registration.hpp"
 #include "backend/uwb_alignment.hpp"
@@ -240,6 +241,29 @@ TEST(Registration, PlaneConstrainsNormalMotionWithoutInventingFullPoseAnchor) {
     const auto scaled_precision = scaled.measurement_information.sqrt_information.transpose() *
                                   scaled.measurement_information.sqrt_information;
     EXPECT_LT(scaled_precision.trace(), precision.trace());
+}
+
+/// 全步长预算耗尽时，半步长重试仍须满足未缩放的最终增量检验。
+TEST(Registration, DampedRetryConvergesWithinTheOriginalTolerance) {
+    RegistrationConfig config;
+    config.voxel_resolution = 0;
+    config.min_correspondences = 20;
+    config.max_iterations = 1;
+    Registration registration(config);
+    const auto cloud = testing::planeCloud();
+    for (auto& point : *cloud) {
+        point.x -= 1.55F;
+        point.y -= .05F;
+        point.z = 0.F;
+    }
+    ASSERT_TRUE(registration.setTarget(cloud, 0));
+    Eigen::Matrix4d initial = Eigen::Matrix4d::Identity();
+    initial.block<3, 3>(0, 0) = rpyDegreesToRotation(8.15, 0, 0);
+
+    const auto result = registration.align(*cloud, initial);
+    ASSERT_TRUE(result.modelValid());
+    EXPECT_LT(rotationAngleFromMatrix(result.source_to_target), degreesToRadians(.1));
+    EXPECT_FALSE(result.anchorValid());
 }
 
 /// 回环候选先按一致集合规模筛选，再在集合内按残差选择。

@@ -112,7 +112,8 @@ private:
     /// 迭代单层点面配准，保留最终对应和正规方程诊断。
     LevelRun runLevel(const PreparedLevel& level, const Cloud& source,
                       const Eigen::Matrix4d& initial_guess, int max_iterations,
-                      std::vector<PlaneCorrespondence> initial_correspondences) const;
+                      std::vector<PlaneCorrespondence> initial_correspondences,
+                      double step_scale = 1.0) const;
     /// 结合残差、覆盖和谱分析计算几何及可观性质量。
     ObservabilityQuality evaluateQuality(const std::vector<PlaneCorrespondence>& correspondences,
                                          int source_points,
@@ -129,7 +130,7 @@ private:
     Eigen::Matrix4d solveOnce(const std::vector<PlaneCorrespondence>& correspondences,
                               double huber_delta, double max_correspondence_distance,
                               PoseHessianAnalysis* analysis, bool* solved,
-                              PoseLinearSolveReport* report = nullptr) const;
+                              PoseLinearSolveReport* report = nullptr, double step_scale = 1.0) const;
 
     /// 当前生效的配准配置。
     RegistrationConfig config_;
