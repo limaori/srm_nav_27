@@ -182,7 +182,7 @@ from sensor_msgs.msg import Imu, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import UInt32, UInt64
 from tf2_ros import Buffer, TransformException, TransformListener
-from tf2_sensor_msgs import do_transform_cloud
+from tf2_sensor_msgs import do_transform_cloud, transform_points
 
 from localization_interfaces.msg import FrontendFrame, FrontendSession
 
@@ -328,6 +328,32 @@ def _clip_below(cloud, min_z):
     clipped.is_dense = cloud.is_dense
     clipped.data = rows[keep].tobytes()
     return clipped, removed, usable
+
+
+def _registered_scan(cloud, transform, min_z):
+    """ZLIO 的 XYZ 帧在 NumPy 内完成变换和裁剪，只序列化一次 XYZI。"""
+    fields = tuple((field.name, field.datatype, field.count) for field in cloud.fields)
+    xyz_fields = tuple((name, PointField.FLOAT32, 1) for name in ("x", "y", "z"))
+    if fields != xyz_fields or cloud.height != 1 or cloud.is_bigendian:
+        output = _with_intensity(do_transform_cloud(cloud, transform))
+        output.header = transform.header
+        return _clip_below(output, min_z)
+
+    local = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"))
+    world = transform_points(local, transform.transform).astype(np.float32)
+    removed = total = 0
+    if min_z is not None and math.isfinite(min_z):
+        total = len(world)
+        z = world[:, 2]
+        keep = np.isfinite(z) & (z >= min_z)
+        removed = total - int(keep.sum())
+        if removed:
+            world = world[keep]
+    xyzi = np.zeros((len(world), 4), dtype=np.float32)
+    xyzi[:, :3] = world
+    output_fields = [PointField(name=name, offset=index * 4, datatype=PointField.FLOAT32, count=1)
+                     for index, name in enumerate(("x", "y", "z", "intensity"))]
+    return point_cloud2.create_cloud(transform.header, output_fields, xyzi), removed, total
 
 
 class _Rigid:
@@ -1281,26 +1307,13 @@ class ZlioBridge(Node):
         stamped.transform.rotation.z = cloud_pose.q[3]
 
         try:
-            cloud = do_transform_cloud(msg.cloud, stamped)
+            cloud, clipped, total = _registered_scan(msg.cloud, stamped, self.floor_clip_min_z)
         except Exception as ex:  # noqa: BLE001 - 库异常类型不稳定, 一律按"整帧丢弃"处理
             self._warn_throttle("cloud_transform", f"点云变换失败, 丢弃该帧: {ex}")
             self.dropped += 1
             return False
 
-        # 方案 §4.5：这两项必须显式设置，不依赖库对 header 的处理
-        # （实测 do_transform_cloud 会把 stamp 清成 0，而 sensor_scan_generation 的
-        #  message_filters 是按 stamp 配对 lidar_odometry 与 registered_scan 的）。
-        cloud.header.frame_id = self.odom_frame
-        cloud.header.stamp = odometry.header.stamp
-
-        # ZLIO 的点云只有 x/y/z；补一个 intensity 字段，否则 terrain_analysis 会用 PCL 的
-        # "Failed to find match for field 'intensity'" 把终端刷满（见该函数注释）。
-        cloud = _with_intensity(cloud)
-
-        # 地面以下裁剪（2026-11-27）：光面地板把墙面镜像到 z<0，见模块 docstring。
-        # 放在 intensity 补全之后、累积/发布之前 —— 落盘 PCD 与 RViz 同时干净。
         if self.floor_clip_min_z is not None:
-            cloud, clipped, total = _clip_below(cloud, self.floor_clip_min_z)
             if clipped:
                 self.clipped_points += clipped
                 self.clip_total_points += total

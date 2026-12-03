@@ -214,7 +214,7 @@ namespace {
 void reportPriorTracking(const GlobalObservationWork& work,
                          const PriorMapObservation& prior_observation,
                          const GlobalObservationCommit& commit, const Config& config,
-                         double measurement_elapsed_ms) {
+                         double measurement_elapsed_ms, double commit_ms) {
     if (commit.prior_accepted) {
         BACKEND_INFO_STREAM(
             "prior scan-to-map factor accepted: runtime="
@@ -227,7 +227,8 @@ void reportPriorTracking(const GlobalObservationWork& work,
             << ", NIS=" << commit.prior_innovation.nis << "/"
             << commit.prior_innovation.degrees_of_freedom
             << ", p=" << commit.prior_innovation.upper_tail_probability << ", elapsed_ms="
-            << prior_observation.elapsed_ms << ", measurement_ms=" << measurement_elapsed_ms);
+            << prior_observation.elapsed_ms << ", measurement_ms=" << measurement_elapsed_ms
+            << ", commit_ms=" << commit_ms);
     } else if (commit.model_invalid) {
         BACKEND_WARN_STREAM("prior scan-to-map model invalid: runtime="
                             << work.runtime.index << ", " << prior_observation.evidence.reason
@@ -259,13 +260,14 @@ void reportPriorTracking(const GlobalObservationWork& work,
 /// 报告跟踪观测、创新检验和最终图提交的诊断结果。
 void reportTracking(const GlobalObservationWork& work, const PriorMapObservation& prior_observation,
                     const GlobalObservationCommit& commit, const Config& config,
-                    double measurement_elapsed_ms) {
+                    double measurement_elapsed_ms, double commit_ms) {
     if (commit.stale || commit.graph_node_unavailable) {
         return;
     }
 
     if (prior_observation.evidence.configured)
-        reportPriorTracking(work, prior_observation, commit, config, measurement_elapsed_ms);
+        reportPriorTracking(work, prior_observation, commit, config, measurement_elapsed_ms,
+                            commit_ms);
     if (work.uwb) {
         if (commit.uwb_accepted) {
             BACKEND_INFO_STREAM("UWB factor accepted in system transaction: runtime="

@@ -70,7 +70,7 @@ common:
   # 全局地图坐标系名称。
   map_frame: map
   # 后端维护调度周期，单位为秒。
-  maintenance_period: 0.2
+  maintenance_period: 0.05
 prior_map:
   # 是否加载并冻结不可变先验地图；入口 --zloc-prior 显式开启。
   enabled: false
