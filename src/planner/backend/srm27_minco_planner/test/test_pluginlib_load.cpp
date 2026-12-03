@@ -1,15 +1,22 @@
 // Copyright 2026 SRM
 //
-// 插件导出冒烟测试：只验证 pluginlib 能按名字把插件类构造出来。
-// 真实行为由仿真端到端验证覆盖（需要 TF / costmap / 距离场）。
+// 按 Nav2 的插件契约加载规划器，再用真实 ROS 请求检查首条轨迹。
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
+#include "lifecycle_msgs/msg/state.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "pluginlib/class_loader.hpp"
 #include "nav2_core/global_planner.hpp"
+#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
+#include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 
 TEST(MincoPlannerPluginlib, LoadsByClassName)
 {
@@ -18,4 +25,101 @@ TEST(MincoPlannerPluginlib, LoadsByClassName)
   std::shared_ptr<nav2_core::GlobalPlanner> planner;
   ASSERT_NO_THROW(planner = loader.createSharedInstance("srm27_minco_planner::MincoPlanner"));
   EXPECT_NE(planner, nullptr);
+}
+
+TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
+{
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  using srm27_minco_interfaces::msg::MincoPathRequest;
+  using srm27_minco_interfaces::msg::MincoTrajectory;
+
+  rclcpp::init(0, nullptr);
+  const auto shutdown = std::shared_ptr<void>(nullptr, [](void *) {rclcpp::shutdown();});
+  rclcpp::NodeOptions parent_options;
+  parent_options.parameter_overrides({
+    rclcpp::Parameter("Grid.opt_frequency", 1.0),
+    rclcpp::Parameter("Grid.state_timeout", 2.0),
+    rclcpp::Parameter("Grid.follow_path_topic", "test_follow_path")});
+  auto parent = std::make_shared<rclcpp_lifecycle::LifecycleNode>("planner_fixture", parent_options);
+  rclcpp::NodeOptions map_options;
+  map_options.parameter_overrides({
+    rclcpp::Parameter("plugins", std::vector<std::string>{}),
+    rclcpp::Parameter("global_frame", "map"), rclcpp::Parameter("robot_base_frame", "base_link"),
+    rclcpp::Parameter("track_unknown_space", false),
+    rclcpp::Parameter("origin_x", -2.0), rclcpp::Parameter("origin_y", -2.0),
+    rclcpp::Parameter("width", 10), rclcpp::Parameter("height", 10)});
+  auto map = std::make_shared<nav2_costmap_2d::Costmap2DROS>(map_options);
+  ASSERT_EQ(map->configure().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  auto tf = std::make_shared<tf2_ros::Buffer>(parent->get_clock());
+  geometry_msgs::msg::TransformStamped link;
+  link.header.frame_id = "map";
+  link.child_frame_id = "base_link";
+  link.transform.rotation.w = 1.0;
+  ASSERT_TRUE(tf->setTransform(link, "fixture", true));
+  link.child_frame_id = "odom";
+  ASSERT_TRUE(tf->setTransform(link, "fixture", true));
+
+  pluginlib::ClassLoader<nav2_core::GlobalPlanner> loader("nav2_core", "nav2_core::GlobalPlanner");
+  auto planner = loader.createSharedInstance("srm27_minco_planner::MincoPlanner");
+  planner->configure(parent, "Grid", tf, map);
+  auto peer = std::make_shared<rclcpp::Node>("planner_peer");
+  auto odom = peer->create_publisher<nav_msgs::msg::Odometry>("odometry", 10);
+  auto request_pub = peer->create_publisher<MincoPathRequest>("test_follow_path", 1);
+  std::uint64_t received = 0;
+  auto result = peer->create_subscription<MincoTrajectory>(
+    "planning/minco_trajectory", 1,
+    [&received](const MincoTrajectory & msg) {
+      if (msg.goal_epoch == 1 && !msg.piece_durations.empty()) {
+        received = msg.path_version;
+      }
+    });
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(parent->get_node_base_interface());
+  executor.add_node(peer);
+  planner->activate();
+  nav_msgs::msg::Odometry pose;
+  pose.header.frame_id = "odom";
+  pose.child_frame_id = "base_link";
+  pose.pose.pose.orientation.w = 1.0;
+  const auto spin_until = [&](Clock::time_point end, const auto & condition) {
+      while (!condition() && Clock::now() < end) {
+        pose.header.stamp = peer->now();
+        odom->publish(pose);
+        executor.spin_some();
+        std::this_thread::sleep_for(5ms);
+      }
+      return condition();
+    };
+  ASSERT_TRUE(spin_until(Clock::now() + 2s, [&] {
+      return request_pub->get_subscription_count() && result->get_publisher_count();
+    }));
+
+  MincoPathRequest request;
+  request.goal_epoch = 1;
+  request.max_linear_speed = 1.0;
+  request.max_linear_accel = 2.0;
+  request.path.header.frame_id = "map";
+  geometry_msgs::msg::PoseStamped waypoint;
+  waypoint.header.frame_id = "map";
+  waypoint.pose.orientation.w = 1.0;
+  for (double x : {0., 1., 2., 3.}) {
+    waypoint.pose.position.x = x;
+    request.path.poses.push_back(waypoint);
+  }
+  request.path_version = 1;
+  request_pub->publish(request);
+  ASSERT_TRUE(spin_until(Clock::now() + 2s, [&] {return received == 1;}));
+  request.path_version = 2;
+  request.path.poses.back().pose.position.y = 0.1;
+  const auto updated = Clock::now();
+  request_pub->publish(request);
+  const bool woke_on_request = spin_until(updated + 350ms, [&] {return received == 2;});
+  const bool completed = woke_on_request || spin_until(updated + 1500ms, [&] {return received == 2;});
+  RecordProperty("updated_path_latency_ms",
+    static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - updated).count()));
+  EXPECT_TRUE(completed);
+  EXPECT_TRUE(woke_on_request);
+  planner->deactivate();
+  planner->cleanup();
 }

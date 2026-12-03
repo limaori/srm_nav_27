@@ -80,6 +80,9 @@ diagnostic_msgs::msg::DiagnosticArray toDiagnosticArray(
   addString(values, "terminal_reason", _diagnostics.terminal_reason);
   addNumber(values, "terminal_speed", _diagnostics.terminal_speed);
   addNumber(values, "esdf_time_ms", _diagnostics.esdf_time_ms);
+  addNumber(values, "costmap_snapshot_ms", _diagnostics.costmap_snapshot_ms);
+  addNumber(values, "esdf_build_ms", _diagnostics.esdf_build_ms);
+  addString(values, "esdf_reused", _diagnostics.esdf_reused ? "true" : "false");
   addNumber(values, "frontend_time_ms", _diagnostics.frontend_time_ms);
   addNumber(values, "pre_time_ms", _diagnostics.pre_time_ms);
   addNumber(values, "finely_time_ms", _diagnostics.finely_time_ms);

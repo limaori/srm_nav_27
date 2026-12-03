@@ -1002,9 +1002,9 @@ bool MincoMpcController::updatePathInPlanningFrame(double _now_stamp, std::strin
   return true;
 }
 
-void MincoMpcController::refreshMap(double _stamp, const ControllerDiagnostics & _diagnostics)
+void MincoMpcController::refreshMap(double _stamp)
 {
-  (void)_diagnostics;
+  const double start = steadyNow();
   std::string reason;
   srm27_map_core::GridSnapshot snapshot;
   std::uint64_t version = 0;
@@ -1015,15 +1015,23 @@ void MincoMpcController::refreshMap(double _stamp, const ControllerDiagnostics &
     return;
   }
 
+  const double build_start = steadyNow();
+  diagnostics_.costmap_snapshot_ms = (build_start - start) * 1.0e3;
   const bool version_changed = version != map_version_;
-  auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
-  if (!esdf->build(snapshot, esdf_config_)) {
-    RCLCPP_WARN_THROTTLE(
-      (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
-      "MincoMpcController: 距离场建立失败");
-    return;
+  // 快照仍逐次检查，距离场的校验时间戳保留原样，给后续校验预留有效期。
+  diagnostics_.esdf_reused = esdf_ && !version_changed && _stamp >= esdf_->stamp() &&
+    _stamp - esdf_->stamp() < 0.5 * map_timeout_;
+  if (!diagnostics_.esdf_reused) {
+    auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
+    if (!esdf->build(snapshot, esdf_config_)) {
+      RCLCPP_WARN_THROTTLE(
+        (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
+        "MincoMpcController: 距离场建立失败");
+      return;
+    }
+    esdf_ = std::move(esdf);
+    diagnostics_.esdf_build_ms = (steadyNow() - build_start) * 1.0e3;
   }
-  esdf_ = std::move(esdf);
   esdf_received_steady_ = steadyNow();
   map_version_ = version;
   map_stamp_ = _stamp;
@@ -1980,7 +1988,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   }
 
   // 4) 地图与距离场。
-  refreshMap(now_stamp, diagnostics_);
+  refreshMap(now_stamp);
   if (!esdf_ || !esdf_->valid()) {
     return fail("distance field unavailable");
   }

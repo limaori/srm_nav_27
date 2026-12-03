@@ -1060,7 +1060,7 @@ fake_vel_transform:
 velocity_smoother:
   ros__parameters:
     use_sim_time: True                                     # 是否使用仿真时钟
-    smoothing_frequency: 20.0                              # 速度平滑频率（Hz）
+    smoothing_frequency: 50.0                              # 与控制器同频
     scale_velocities: False                                # 超限时是否按比例缩放各速度分量
     feedback: "OPEN_LOOP"                                 # 平滑器反馈方式：开环
     # 速度上下界与加速度上限已移到 config/simulation/speed_limits.yaml

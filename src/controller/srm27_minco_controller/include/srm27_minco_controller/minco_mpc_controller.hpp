@@ -106,7 +106,7 @@ private:
   srm27_minco_core::TrajectoryValidatorConfig makeValidatorConfig() const;
 
   /// \brief 每个控制周期刷新地图快照与距离场。
-  void refreshMap(double _stamp, const ControllerDiagnostics & _diagnostics);
+  void refreshMap(double _stamp);
   void inhibitSpin();
 
   /// \brief 依据重规划策略提交一次后台规划请求。

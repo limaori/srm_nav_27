@@ -36,6 +36,9 @@ struct ControllerDiagnostics
   std::string terminal_reason{"none"};
   double terminal_speed{0.0};
   double esdf_time_ms{0.0};
+  double costmap_snapshot_ms{0.0};
+  double esdf_build_ms{0.0};
+  bool esdf_reused{false};
   double frontend_time_ms{0.0};
   double pre_time_ms{0.0};
   double finely_time_ms{0.0};

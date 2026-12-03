@@ -16,6 +16,7 @@
 #define SRM27_MINCO_PLANNER__MINCO_PLANNER_HPP_
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -156,6 +157,7 @@ private:
   std::uint64_t goal_epoch_{0};
   std::uint64_t path_version_{0};
   std::uint64_t map_version_{0};
+  std::shared_ptr<const srm27_map_core::Esdf2D> esdf_;
 
   // 里程计缓存：只用来算速度（位姿一律走 TF，避免两套位姿不一致）
   nav_msgs::msg::Odometry last_odom_{};
@@ -175,6 +177,9 @@ private:
   bool has_result_{false};
   double last_result_stamp_{0.0};
   double last_diagnostics_stamp_{0.0};
+  double last_snapshot_ms_{0.0};
+  double last_esdf_ms_{0.0};
+  bool last_esdf_reused_{false};
 
   // ---- ROS 接口 ----
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr smoothed_sub_;
@@ -187,6 +192,8 @@ private:
 
   // ---- 线程 ----
   std::thread loop_;
+  std::condition_variable plan_ready_;
+  bool plan_pending_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> active_{false};
 };

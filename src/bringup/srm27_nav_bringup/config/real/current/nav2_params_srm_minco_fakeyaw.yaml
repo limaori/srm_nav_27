@@ -1357,7 +1357,7 @@ waypoint_follower:
 velocity_smoother:
   ros__parameters:
     use_sim_time: False
-    smoothing_frequency: 20.0
+    smoothing_frequency: 50.0  # 与控制器同频，保留速度与加减速约束。
     scale_velocities: False
     feedback: "OPEN_LOOP"
     # 禁止导航控制底盘自转 (ω 恒为 0)，底盘朝向由云台控制。
@@ -1375,7 +1375,7 @@ velocity_smoother:
     # 停止接收控制器命令多久之后不再转发（秒）。
     #
     # 这条直接决定"FollowPath 成功之后底盘还会被喂多久旧速度"。控制器一停发，
-    # smoother 仍会按 20 Hz 重发它手上最后那条速度，直到本超时；随后串口看门狗
+    # smoother 会在每个周期重发手上最后那条速度，直到本超时；随后串口看门狗
     # (srm27_nav_protocol.cmd_timeout_sec = 0.5 s) 才把底盘归零。所以
     #   底盘继续执行最后速度的总时长 = velocity_timeout + 0.5 s
     # 用 2026-10-09 实车日志实测校准过：两次 "Reached the goal!" 与随后串口看门狗触发
