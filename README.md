@@ -28,7 +28,7 @@ srm_cmd_mux ◄── rotation_cmd（决策层底盘自转，只取 angular.z）
           → sensor_scan_generation（odom→gimbal_yaw）→ 代价地图 / Nav2
 
 map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--slam）
-          | srm27_zlocalization_backend（--zloc-backend，实验、默认关闭）
+          | srm27_zlocalization_backend（官方场地仿真默认，实车用 --zloc-backend）
 ```
 
 关键点：
@@ -100,9 +100,10 @@ map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--sla
 # 实车：Omni 回退链
 ./scripts/bringup/start_real_nav.sh --controller omni
 
-# 仿真：默认 Gazebo 真值里程计；接 LIO 用 --lio
+# 仿真：默认 UC 场地、ZLIO 里程计和后端先验定位
 ./scripts/bringup/start_sim_nav.sh
-./scripts/bringup/start_sim_nav.sh --lio --lio-frontend zlio
+./scripts/bringup/start_sim_nav.sh -m rmul_2027
+./scripts/bringup/start_sim_nav.sh --truth-odom
 
 # 规划插件：YAstar 全局规划器**已是默认**；退回 ThetaStar 用 --no-yastar-planner
 ./scripts/bringup/start_real_nav.sh --no-yastar-planner
@@ -136,11 +137,12 @@ map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--sla
 
 | 模式 | 命令 | 说明 |
 |---|---|---|
-| Gazebo 真值 | 默认 | 不接 LIO，验证控制/规划链路 |
-| ZLIO | `--lio`（默认前端） | `frontend` + `zlio_bridge` |
+| ZLIO + 先验定位后端 | 默认 | UC/UL 自动选图，云台等初始化完成后以 −1 rad/s 自转 |
+| Gazebo 真值 | `--truth-odom` 或 `--no-lio` | 用 Gazebo 里程计对照规划和控制 |
+| 纯 ZLIO | `--lio` | `frontend` + `zlio_bridge`，场景提供静态 `map→odom` |
 | Point-LIO | `--lio --lio-frontend point_lio` | 回退前端 |
 | GICP | `--gicp --prior-pcd <pcd>` | 先验点云重定位 |
-| 定位后端 | `--lio --zloc-backend --zloc-prior --zloc-map <目录>` | backend 用先验地图包发布 `map→odom`（实验，默认关闭） |
+| 自定义定位后端 | `--lio --zloc-backend --zloc-prior --zloc-map <目录>` | 显式覆盖先验地图包或选择回环、UWB 开关 |
 
 backend 模式的 TF 所有权、输入契约与 reset 语义见
 [`docs/architecture/localization_backend.md`](docs/architecture/localization_backend.md)。

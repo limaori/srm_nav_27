@@ -49,6 +49,8 @@ import sys
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformListener
 
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64
@@ -67,6 +69,11 @@ class GimbalSpinGate(Node):
         self.declare_parameter("min_messages", 10)
         self.declare_parameter("odom_timeout", 1.0)
         self.declare_parameter("publish_hz", 10.0)
+        self.declare_parameter("require_map_to_odom", False)
+        self.tf_buffer = None
+        if self.get_parameter("require_map_to_odom").value:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.spin_rate = float(self.get_parameter("spin_rate").value)
         odom_topic = str(self.get_parameter("odometry_topic").value)
@@ -100,10 +107,11 @@ class GimbalSpinGate(Node):
 
     def _on_odometry(self, msg: Odometry):
         del msg
-        self.messages += 1
         now = self._now()
-        if self.first_stamp is None:
+        if self.last_recv is None or not 0.0 <= now - self.last_recv <= self.odom_timeout:
+            self.messages = 0
             self.first_stamp = now
+        self.messages += 1
         self.last_recv = now
 
     def _should_spin(self):
@@ -116,7 +124,7 @@ class GimbalSpinGate(Node):
         # 里程计还在来：否则说明 LIO 挂了/停了，不能转。
         if self.last_recv is None or self._now() - self.last_recv > self.odom_timeout:
             return False
-        return True
+        return self.tf_buffer is None or self.tf_buffer.can_transform("map", "odom", Time())
 
     def _publish(self, rate):
         msg = Float64()

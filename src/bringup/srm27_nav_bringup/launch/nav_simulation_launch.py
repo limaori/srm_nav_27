@@ -107,6 +107,9 @@ def generate_launch_description():
         name: LaunchConfiguration(name) for name in _FORWARDED_ARGUMENTS
     }
 
+    forwarded["start_simulation"] = "False"
+    forwarded["use_zlocalization_backend"] = "False"
+
     ld.add_action(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(

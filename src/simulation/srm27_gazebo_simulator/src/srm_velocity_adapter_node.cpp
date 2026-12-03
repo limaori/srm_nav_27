@@ -31,11 +31,15 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <vector>
 #include <thread>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <ignition/msgs/twist.pb.h>
@@ -106,6 +110,31 @@ public:
         topic, qos,
         [this](const geometry_msgs::msg::Twist::SharedPtr _msg) {
           this->onCommand(*_msg);
+        });
+
+    const auto yawAxis = this->declare_parameter<std::vector<double>>(
+        "gimbal_yaw_axis_imu", {0.0, 0.0, 1.0});
+    if (yawAxis.size() != 3 || !std::isfinite(yawAxis[0]) ||
+        !std::isfinite(yawAxis[1]) || !std::isfinite(yawAxis[2]))
+    {
+      throw std::invalid_argument("gimbal_yaw_axis_imu 需要三个有限分量");
+    }
+    this->gimbalYawRatePub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(
+        "gimbal_yaw_rate", rclcpp::QoS(1));
+    this->gimbalImuSub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+        "livox/imu", rclcpp::SensorDataQoS(),
+        [this, yawAxis](const sensor_msgs::msg::Imu &imu) {
+          // 用云台上的陀螺仪测量，保留传感器时间戳，契约与串口反馈一致。
+          const auto &gyro = imu.angular_velocity;
+          const double rate = yawAxis[0] * gyro.x + yawAxis[1] * gyro.y + yawAxis[2] * gyro.z;
+          if (std::isfinite(rate))
+          {
+            geometry_msgs::msg::TwistStamped message;
+            message.header.stamp = imu.header.stamp;
+            message.header.frame_id = "gimbal_yaw";
+            message.twist.angular.z = rate;
+            this->gimbalYawRatePub_->publish(message);
+          }
         });
 
     this->diagnosticsPub_ =
@@ -262,6 +291,8 @@ private:
   ignition::transport::Node gzNode_;
   ignition::transport::Node::Publisher gzPub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr subscription_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr gimbalYawRatePub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr gimbalImuSub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnosticsPub_;
 

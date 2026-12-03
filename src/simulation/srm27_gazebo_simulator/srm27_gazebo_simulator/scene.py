@@ -98,6 +98,13 @@ class Selection:
     def origin(self):
         return self.scene.origin if self.paired else (0.0, 0.0, 0.0)
 
+    def prior_bundle(self, map_root):
+        # 只在通行图与三维场地配对时自动选择先验。
+        name = self.scene.data.get("zloc_bundle") if self.paired else None
+        if name and Path(name).name != name:
+            raise ValueError(f"zloc_bundle 必须是地图包名: {name}")
+        return Path(map_root) / "pcd" / "map_bundles" / name if name else None
+
 
 def select_scene(simulator_share, map_root, legacy_maps, *, world="", map_value="",
                  config_file="", behavior="", require_map=True):
@@ -186,6 +193,7 @@ def main():
             "config": scene.path,
             "world_sdf": scene.resource("world_sdf") or "",
             "map": selection.map_file or "",
+            "prior_bundle": selection.prior_bundle(args.map_root) or "",
             "paired": "True" if selection.paired else "False",
             "trajectory_source": scene.data.get("trajectory_source", "") if selection.paired else "",
             "map_to_odom": " ".join(map(str, selection.origin)),

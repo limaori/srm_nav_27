@@ -27,6 +27,7 @@
   ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=srm_empty
 """
 
+import math
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -43,6 +44,7 @@ from launch.substitutions import LaunchConfiguration, TextSubstitution
 from launch_ros.actions import Node
 from nav2_common.launch import ReplaceString
 
+from srm27_robot_description import load_geometry
 from srm27_robot_description.model_builder import build_sdf, build_urdf
 from srm27_gazebo_simulator.scene import legacy_world_sdf, select_scene
 
@@ -108,7 +110,7 @@ def _launch_setup(context):
     from launch.actions import LogInfo
     if gimbal_driver == "external":
         gimbal_note = (
-            f"云台转速交给外部命令（LIO 模式）：gimbal_spin_gate 会在 Point-LIO 稳定后"
+            f"云台转速交给外部命令（LIO 模式）：gimbal_spin_gate 会在 定位初始化后"
             f"按 {gimbal_spin_rate} rad/s 启动，之前保持锁定"
         )
     elif abs(gimbal_spin_rate) > 0.0:
@@ -116,7 +118,9 @@ def _launch_setup(context):
     else:
         gimbal_note = "云台锁定（转速 0）：不会自转，只跟随底盘"
     launch_note = LogInfo(msg=f"[云台] {gimbal_note}")
+    geometry = load_geometry()
     robot_sdf = build_sdf(
+        geometry=geometry,
         velocity_topic=velocity["gz_command_topic"],
         odometry_topic=velocity["odom_topic"],
         command_timeout=float(velocity["command_timeout"]),
@@ -131,13 +135,19 @@ def _launch_setup(context):
     # 因为 Gazebo /joint_states 的云台角是"云台相对底盘"。机器人参考系变成云台后，
     # odom -> gimbal_yaw 才不经过关节角。
     robot_urdf = build_urdf(
+        geometry=geometry,
         gimbal_is_root=gimbal_frame,
         gimbal_axis_sign=-1.0 if gimbal_frame else 1.0,
     )
 
     bridge_config = os.path.join(pkg_share, "config", "ros_gz_bridge.yaml")
     bridged = ReplaceString(
-        source_file=bridge_config, replacements={"<robot_name>": robot_name}
+        source_file=bridge_config, replacements={
+            "<robot_name>": robot_name,
+            "<lidar_link>": geometry["lidar"]["link_name"],
+            "<chassis_link>": geometry["robot"]["base_link"],
+            "<chassis_imu>": geometry["imu"]["sensor_name"],
+        }
     )
 
     gazebo = IncludeLaunchDescription(
@@ -218,6 +228,10 @@ def _launch_setup(context):
         output="screen",
     )
 
+    # 云台 Z 轴在 IMU 坐标中的分量。转速反馈与外参使用同一车模。
+    roll, pitch, _ = geometry["lidar"]["rpy"]
+    yaw_axis_imu = [-math.sin(pitch), math.cos(pitch) * math.sin(roll),
+                    math.cos(pitch) * math.cos(roll)]
     # 速度适配器：校验 cmd_vel_sim 并转发到 Gazebo Transport，带单调时钟超时清零。
     velocity_adapter = Node(
         package="srm27_gazebo_simulator",
@@ -232,6 +246,7 @@ def _launch_setup(context):
                 "gz_command_topic": velocity["gz_command_topic"],
                 "command_timeout": float(velocity["command_timeout"]),
                 "publish_rate": float(velocity["publish_rate"]),
+                "gimbal_yaw_axis_imu": yaw_axis_imu,
             }
         ],
     )
@@ -261,7 +276,7 @@ def generate_launch_description():
                 description=(
                     "云台转速由谁决定：system=仿真插件按 gimbal_spin_rate 直接驱动（默认）；"
                     "external=不驱动，改由 ROS 话题 /cmd_gimbal_vel + gz JointController 控制"
-                    "（LIO 模式用，由 gimbal_spin_gate 在 Point-LIO 稳定后才发）"
+                    "（LIO 模式用，由 gimbal_spin_gate 在 定位初始化后才发）"
                 ),
             ),
             DeclareLaunchArgument(

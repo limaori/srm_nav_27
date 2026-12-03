@@ -38,7 +38,7 @@ from xml.sax.saxutils import escape
 
 import xacro
 
-from srm27_robot_description import get_share_directory, load_geometry
+from srm27_robot_description import get_share_directory, load_geometry, sim_control
 
 __all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path"]
 
@@ -461,6 +461,25 @@ def build_urdf(geometry=None, gimbal_is_root=False, gimbal_axis_sign=1.0):
     ).toxml()
 
 
+def _imu_noise_sdf(config):
+    """生成三轴独立的白噪声和每次启动的随机零偏。"""
+    fields = []
+    for kind in ("angular_velocity", "linear_acceleration"):
+        if kind not in config:
+            continue
+        noise = config[kind]
+        values = {key: float(noise.get(key, 0.0))
+                  for key in ("mean", "stddev", "bias_mean", "bias_stddev")}
+        if any(not math.isfinite(value) for value in values.values()) or any(
+                values[key] < 0.0 for key in ("stddev", "bias_stddev")):
+            raise ValueError(f"无效的 IMU 噪声参数 {kind}: {values}")
+        parameters = "".join(f"<{key}>{value}</{key}>" for key, value in values.items())
+        axes = "".join(f'<{axis}><noise type="gaussian">{parameters}</noise></{axis}>'
+                       for axis in ("x", "y", "z"))
+        fields.append(f"<{kind}>{axes}</{kind}>")
+    return "<imu>" + "".join(fields) + "</imu>" if fields else ""
+
+
 def build_sdf(
     geometry=None,
     plugin_library=DEFAULT_PLUGIN_LIBRARY,
@@ -499,20 +518,29 @@ def build_sdf(
     ``odom_link``：真值里程计输出哪个 link 的位姿/速度。留空 = 底盘；
     云台系导航填 ``gimbal_yaw``，使 ``odom -> gimbal_yaw`` 与导航参考系一致。
     """
+    config = geometry or load_geometry()
+    control = sim_control(config)
+    dynamics = {
+        "speed_response_time": (control["sim_speed_response_time"] if speed_response_time is None
+                                else speed_response_time),
+        "max_drive_acceleration": (control["sim_max_drive_acceleration"] if max_drive_acceleration is None
+                                   else max_drive_acceleration),
+        "actuation_delay": control["sim_actuation_delay"],
+        "braking_deceleration": control["sim_braking_deceleration"],
+        "yaw_response_time": control["sim_yaw_response_time"],
+        "max_yaw_acceleration": control["sim_max_yaw_acceleration"],
+    }
     planar_drive_params = "".join(
-        f"\n      <{key}>{float(value)!r}</{key}>"
-        for key, value in (("speed_response_time", speed_response_time),
-                           ("max_drive_acceleration", max_drive_acceleration))
-        if value is not None
+        f"\n      <{key}>{float(value)!r}</{key}>" for key, value in dynamics.items()
     )
 
-    config = geometry or load_geometry()
     model_name = config["robot"]["name"]
     base_link = config["robot"]["base_link"]
     chassis = config["chassis"]
     wheel = config["wheel"]
     lidar = config["lidar"]
     imu = config["imu"]
+    lidar_imu = lidar.get("imu", {})
     cad_visuals = config.get("cad_visuals", False)
     mesh_directory = config.get("cad_mesh_directory", "sentry/cos") if cad_visuals else None
 
@@ -691,6 +719,7 @@ def build_sdf(
         <ignition_frame_id>{base_link}</ignition_frame_id>
         <always_on>1</always_on>
         <update_rate>{imu['update_rate']!r}</update_rate>
+        {_imu_noise_sdf(imu)}
       </sensor>
     </link>
 {''.join(wheel_blocks)}
@@ -711,7 +740,8 @@ def build_sdf(
       <sensor name="{lidar['link_name']}_imu" type="imu">
         <ignition_frame_id>{lidar['link_name']}</ignition_frame_id>
         <always_on>1</always_on>
-        <update_rate>200</update_rate>
+        <update_rate>{lidar_imu.get('update_rate', 200)!r}</update_rate>
+        {_imu_noise_sdf(lidar_imu)}
         <visualize>true</visualize>
       </sensor>
       <sensor name="{lidar['link_name']}_lidar" type="gpu_lidar">

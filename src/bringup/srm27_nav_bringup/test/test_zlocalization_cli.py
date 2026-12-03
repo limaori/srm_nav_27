@@ -12,13 +12,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[4]
 
 
-def run_cli(platform, *args, **environment):
+def run_cli(platform, *args, frontend_args=('--lio', '--lio-frontend', 'zlio'), **environment):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('ZLOC_', 'START_', 'USE_', 'MAP_', 'LIO_'))}
     env.update(DRY_RUN='1', PREKILL='0', **environment)
     return subprocess.run(
         ['bash', str(ROOT / f'scripts/bringup/start_{platform}_nav.sh'),
-         '--lio', '--lio-frontend', 'zlio', '--no-rviz', *args],
+         *frontend_args, '--no-rviz', *args],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
 
 
@@ -51,7 +51,8 @@ def check_map_path_and_dependencies(platform, tmp_path):
         result = run_cli(platform, flag)
         assert result.returncode != 0
         assert '需要 --zloc-backend' in result.stderr
-    result = run_cli(platform, '--zloc-backend', '--zloc-prior')
+    extra = ('-m', '227to219_1125') if platform == 'sim' else ()
+    result = run_cli(platform, '--zloc-backend', '--zloc-prior', *extra)
     assert result.returncode != 0
     assert '--zloc-map' in result.stderr
 
@@ -62,6 +63,25 @@ class BackendCliTest(unittest.TestCase):
             for mask in range(8):
                 with self.subTest(platform=platform, mask=mask), tempfile.TemporaryDirectory() as directory:
                     check_independent_feature_switches(platform, mask, Path(directory))
+
+    def test_default_simulation_and_truth_baseline(self):
+        for name in ('rmuc_2027', 'rmul_2027'):
+            for switch in ((), ('--truth-odom',), ('--no-lio',)):
+                with self.subTest(name=name, switch=switch):
+                    result = run_cli('sim', '-m', name, '--no-gui', *switch, frontend_args=())
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if switch:
+                        self.assertIn('truth_odom:=True', result.stdout)
+                        self.assertIn('use_zlocalization_backend:=False', result.stdout)
+                    else:
+                        self.assertIn('use_zlocalization_backend:=True', result.stdout)
+                        self.assertIn('zlocalization_prior_enabled:=1', result.stdout)
+                        self.assertIn(f'/maps/pcd/map_bundles/{name}', result.stdout)
+                        self.assertIn('gimbal_driver:=external', result.stdout)
+
+        for conflict in ('--gicp', '--lio', '--zloc-backend'):
+            result = run_cli('sim', '--truth-odom', conflict, frontend_args=())
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_simulation_pairs_world_map_and_odometry_origin(self):
         for map_name, world, map_path, origin in (

@@ -12,6 +12,7 @@
 
   <depend>rclcpp</depend>
   <depend>geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
   <depend>diagnostic_msgs</depend>
 
   <exec_depend>srm27_robot_description</exec_depend>

@@ -7,7 +7,7 @@
 > 本文件是 launch 入口的**唯一权威表**。新增/修改入口时先改这里，再改代码；
 > 其他文档里的入口说明若与本表冲突，以本表为准。
 >
-> 定位后端实验模式（`--zloc-backend`，默认关闭）的接口与所有权契约见
+> 定位后端的接口与所有权契约见
 > [localization_backend.md](localization_backend.md)；它不改变本表的四个正式入口。
 
 ## 1. 四个正式入口
@@ -15,7 +15,7 @@
 | # | 用途 | 推荐命令 | 入口 launch | 默认控制器 | 默认定位/前端 | 默认参数 | 速度出口 |
 |---|---|---|---|---|---|---|---|
 | 1 | 实车导航 | `./scripts/bringup/start_real_nav.sh` | `nav_srm_real_launch.py` | MINCO (`srm27_minco_controller::MincoMpcController`) | 未显式指定时走 `--lio`：`zlio` + 静态 `map->odom`；`--reloc` 才用 small_gicp + 先验 PCD；`--zloc-backend` 用 backend（实验） | `config/real/current/nav2_params_srm_minco_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_chassis → srm27_nav_protocol` |
-| 2 | 仿真导航 | `./scripts/bringup/start_sim_nav.sh` | `nav_srm_simulation_launch.py` | MINCO（唯一支持；`-c omni` 已拒绝） | 默认 Gazebo 真值里程计；`--lio` 切 ZLIO（默认前端）或 `--lio-frontend point_lio`；`--gicp` 用先验 PCD；`--zloc-backend --zloc-prior --zloc-map <dir>`（可叠加 `--zloc-loop` / `--zloc-uwb`）用 backend（实验） | `config/simulation/current/nav2_params_srm_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_sim → 适配器 → Gazebo` |
+| 2 | 仿真导航 | `./scripts/bringup/start_sim_nav.sh` | `nav_srm_simulation_launch.py` | MINCO | 默认 ZLIO + 后端先验定位；`--truth-odom` 或 `--no-lio` 跑真值对照；`--lio` 跑纯里程计；`--gicp --prior-pcd <pcd>` 跑旧先验点云链 | `config/simulation/current/nav2_params_srm_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_sim → 适配器 → Gazebo` |
 | 3 | 实车建图 | `./scripts/bringup/start_real_slam.sh` | `real_mapping_launch.py` | 不涉及（建图链路） | `zlio`（`--lio-frontend point_lio` 回退） | `config/real/current/mapping_params.yaml` + `zlio_mid360.yaml` | 不涉及导航；底盘串口由 `srm27_nav_protocol` 单独启动 |
 | 4 | 仿真建图 | `./scripts/bringup/start_sim_slam.sh` | `sim_slam_launch.py` | 不涉及（建图链路） | Point-LIO | `config/simulation/current/nav2_params_srm.yaml` + Point-LIO `mid360.yaml` | 不涉及导航；Gazebo 由脚本单独拉起 |
 
@@ -43,8 +43,16 @@
 **2）仿真导航**
 
 - 脚本默认场地 `rmuc_2027`，按 `simulation/sim.yaml` 加载世界和通行图；参数文件固定 `nav2_params_srm_fakeyaw.yaml`（MINCO + fakeyaw）。
-- 默认不使用 LIO（Gazebo 真值里程计）；`--lio` 才接 ZLIO/Point-LIO。仿真里控制器只出平移，
-  底盘 `wz` 由 `rotation_cmd` 在 `srm_cmd_mux` 合成。
+- 默认由 ZLIO、IMU 饱和保护与 `zlio_bridge` 提供里程计，后端校验场景先验并独占 `map→odom`。
+  独立真值话题 `chassis_odometry_gt` 使用 `gazebo_world`。切换到真值对照时传 `--truth-odom`，
+  直接 launch 用 `truth_odom:=True`。
+- `simulation/sim.yaml` 的 `zloc_bundle` 选择先验地图包。两张官方图的重建命令见
+  [先验地图包](../../maps/pcd/map_bundles/README.md)。
+- 控制器只出平移，底盘 `wz` 由 `rotation_cmd` 在 `srm_cmd_mux` 合成。
+  默认云台门控在 LIO 稳定且后端提供 `map→odom` 后释放，`--no-gimbal-spin` 锁定云台。
+- COS 车模 YAML 的 `control` 提供执行延迟、制动减速度、反应余量和 yaw 响应。
+  `fake_vel_transform` 用同一个执行延迟外推云台方向，Gazebo 在物理步应用到期指令，
+  Nav2 制动模型使用执行延迟加反应余量。
 - 默认命名空间 `red_standard_robot1`；Gazebo 与导航分两个标签页启动。
 - 规划插件：全局规划器**默认** `srm27_nav_planner::YAstarGlobalPlanner`
   （`--no-yastar-planner` 回 ThetaStar）；平滑器默认 `SimpleSmoother`，

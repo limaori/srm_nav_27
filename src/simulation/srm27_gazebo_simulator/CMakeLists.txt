@@ -13,6 +13,7 @@ find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 
 # Gazebo Fortress 对应的版本：ignition-gazebo6 / ignition-transport11 / ignition-msgs8
@@ -42,6 +43,7 @@ add_executable(srm_velocity_adapter src/srm_velocity_adapter_node.cpp)
 target_link_libraries(srm_velocity_adapter
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ignition-transport${IGN_TRANSPORT_VER}::core
   ignition-msgs${IGN_MSGS_VER}::ignition-msgs${IGN_MSGS_VER}

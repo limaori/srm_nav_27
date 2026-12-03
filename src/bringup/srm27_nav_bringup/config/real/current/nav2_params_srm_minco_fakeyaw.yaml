@@ -1454,11 +1454,7 @@ zlio_bridge:
     # ---- Z-Localization backend 实验模式（默认关闭，2026-11-16 迁入）----
     # 只在 launch 的 use_zlocalization_backend:=True 时由 launch 注入
     #   backend_enabled / backend_sensor_frame(= 上面的 lidar_frame)
-    # 2026-11-27：实车 nav_srm_real_launch.py 另外注入 backend_stabilized_body:=True。
-    #   云台正常导航时持续自转（2/5 rad/s）、自瞄时小幅左右摆；backend 改吃
-    #   gimbal_yaw_fake（导航稳定体）的位姿 + “世界点云相对车体”的相对点云，
-    #   body-rate 闸门看到的是车体运动而不是云台自转，先验观测不再被整段跳过。
-    #   输出链（lidar_odometry / registered_scan / TF）不变，仿真入口不打开。
+    # 后端使用同一批同步的传感系位姿、点云以及转速观测。
     # 打开后本节点额外发布 frontend/frame|odometry|session 给 backend，并代理 reset 事务
     # （把前端的坐标边界改写成"适配后 odom 连续"的恒等边界）。其余 backend 参数
     # （话题/服务/队列深度）用节点内默认值，见

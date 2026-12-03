@@ -194,6 +194,7 @@ def test_params_file_topics_match_the_launch_wiring():
     fake = cfg["fake_vel_transform"]["ros__parameters"]
     nav2 = _nav2_include_arguments(includes, context)
     chassis = _chassis_include_arguments(includes, context)
+    _assert(chassis["decision_required"] == "false", "直接启动仿真应允许手动 Nav2 目标")
 
     _assert(fake["input_cmd_vel_topic"] == nav2["cmd_vel_nav_topic"],
             f"fake 输入 {fake['input_cmd_vel_topic']} != Nav2 输出 {nav2['cmd_vel_nav_topic']}")

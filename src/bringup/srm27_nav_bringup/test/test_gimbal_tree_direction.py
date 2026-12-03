@@ -131,6 +131,20 @@ def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
     scan = urdf.find("joint[@name='front_mid360_to_scan']/origin")
     assert sensor.findtext("ignition_frame_id") == "front_mid360_scan"
     assert float(sensor.findtext("pose").split()[2]) == float(scan.get("xyz").split()[2]) == 0.03
+    # 两套 IMU 都按车模生成三轴噪声与上电零偏。
+    for name, values in (("front_mid360_imu", geometry["lidar"]["imu"]),
+                         ("chassis_imu", geometry["imu"])):
+        imu = sdf.find(f".//sensor[@name='{name}']")
+        assert float(imu.findtext("update_rate")) == values["update_rate"]
+        for kind in ("angular_velocity", "linear_acceleration"):
+            for axis in ("x", "y", "z"):
+                noise = imu.find(f"imu/{kind}/{axis}/noise")
+                assert noise.get("type") == "gaussian"
+                for key in ("stddev", "bias_stddev"):
+                    assert float(noise.findtext(key)) == values[kind][key] > 0.0
+    velocity = sdf.find("plugin[@filename='libsrm_velocity_system.so']")
+    assert float(velocity.findtext("actuation_delay")) == geometry["control"]["sim_actuation_delay"]
+    assert float(velocity.findtext("braking_deceleration")) == geometry["control"]["sim_braking_deceleration"]
     collider = sdf.find("link[@name='gimbal_yaw']/collision")
     upper_z = yaw_height + float(collider.findtext("pose").split()[2]) + (
         float(collider.findtext("geometry/box/size").split()[2]) / 2)

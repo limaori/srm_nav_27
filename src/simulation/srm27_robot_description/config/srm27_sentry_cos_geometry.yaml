@@ -70,11 +70,19 @@ lidar:
   range_min: 0.3
   range_max: 40.0
   noise_stddev: 0.01
+  imu:
+    update_rate: 200
+    # 200 Hz 下的逐样本白噪声与每次上电随机常值零偏；按同类 MEMS 量级给仿真初值。
+    angular_velocity: {stddev: 0.0015, bias_stddev: 0.0005}       # rad/s
+    linear_acceleration: {stddev: 0.025, bias_stddev: 0.020}     # m/s²
 
 imu:
   # 【来源：暂沿用老哨兵参数（待实车称重/标定）】底盘 IMU 帧名与采样率。
   sensor_name: chassis_imu
   update_rate: 200
+  # 底盘 IMU 的独立采样和上电零偏，数值待装机静态采样及温漂标定。
+  angular_velocity: {stddev: 0.002, bias_stddev: 0.001}         # rad/s
+  linear_acceleration: {stddev: 0.030, bias_stddev: 0.030}     # m/s²
 
 yaw_envelope:
   enabled: true
@@ -103,10 +111,14 @@ collision:
   terrain_vehicle_height: 0.390
 
 control:
-  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】仿真和当前实车指令执行延迟（秒）。
+  # 仿真指令执行延迟（秒），初值沿用当前实车配置，等待阶跃辨识。
   sim_actuation_delay: 0.05
-  real_actuation_delay: 0.05
-  # 【来源：暂沿用老哨兵参数（待实车称重/标定）】仿真反应窗口与制动减速度。
-  # 实车参数按现有入口沿用，装机后必须重测制动减速度才能替换仿真或实车整定值。
-  sim_reaction_latency: 0.15
+  # 制动预测窗口 = 执行延迟 + 规划/采样余量。
+  sim_reaction_margin: 0.10
+  # 沿用仿真制动辨识和原有平移响应基线。加速度单位 m/s²，时间单位秒。
   sim_braking_deceleration: 4.949
+  sim_max_drive_acceleration: 12.0
+  sim_speed_response_time: 0.025
+  # 云台/底盘分开执行；底盘电机 yaw 响应初值，待实车阶跃标定。
+  sim_yaw_response_time: 0.04
+  sim_max_yaw_acceleration: 25.0  # rad/s²
