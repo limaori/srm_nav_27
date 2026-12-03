@@ -18,7 +18,7 @@ from passage_rotation import PassageRotation
 
 class TestPassageRotation(unittest.TestCase):
     def test_action_lifecycle_and_rotation_arbitration(self):
-        rclpy.init(args=["--ros-args", "-r", "__ns:=/passage_test"])
+        rclpy.init(args=["--ros-args", "-r", "__ns:=/passage_test", "-p", "require_map_to_odom:=true"])
         source = rclpy.create_node("source")
         rotation = PassageRotation()
         executor = SingleThreadedExecutor()
@@ -70,6 +70,18 @@ class TestPassageRotation(unittest.TestCase):
         odom.header.frame_id = "odom"
         odom.header.stamp = source.get_clock().now().to_msg()
         odometry.publish(odom)
+        wait(lambda: rotation.odometry_ready)
+        incoming.publish(original)
+        checkpoint = len(selected)
+        wait(lambda: len(selected) > checkpoint)
+        self.assertEqual(selected[-1], 0.0)
+        map_transform = TransformStamped()
+        map_transform.header.frame_id = "map"
+        map_transform.child_frame_id = "odom"
+        map_transform.header.stamp = source.get_clock().now().to_msg()
+        map_transform.transform.rotation.w = 1.0
+        tf.sendTransform(map_transform)
+        incoming.publish(original)
         wait(lambda: selected[-1] == 6.0)
         status(follow, GoalStatus.STATUS_EXECUTING, 1)
         wait(lambda: rotation.follow_goal is not None)

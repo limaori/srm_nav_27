@@ -30,7 +30,7 @@
 # 模式说明 (本脚本只做导航):
 #   默认使用 ZLIO 与先验定位后端。官方 UC/UL 地图自动选取对应地图包。
 #   云台等待里程计与 map->odom 到位后以 -1.0 rad/s 转动；底盘自转由参数或决策请求。
-#   --truth-odom / --no-lio 启用静态 map->odom 和 Gazebo 真值 odom->gimbal_yaw。
+#   --ground-truth（别名 --truth-odom、--no-lio）启用静态 map->odom 和 Gazebo 真值 odom->gimbal_yaw。
 #   建图使用 start_sim_slam.sh。
 #
 #   自定义后端模式:
@@ -93,7 +93,7 @@
 #                            (--omni / -c omni 已随独立自转链一起删除, 见下)
 #       默认                     ZLIO + 后端先验定位，官方 UC/UL 地图包自动选择。
 #       --lio                    纯 ZLIO 里程计，场景提供静态 map->odom。
-#       --truth-odom / --no-lio   真值里程计，用于空场与规划控制对照。
+#       --ground-truth            真值里程计，用于空场与规划控制对照（别名 --truth-odom、--no-lio）。
 #       --lio-frontend <point_lio|zlio>
 #                                --lio 的前端选择，默认 zlio，缺少所选前端时直接报错。
 #       --zloc-backend            自定义 ZLIO 后端组合，可独立开启先验、回环和 UWB。
@@ -331,10 +331,10 @@ while [ $# -gt 0 ]; do
     --zloc-map)   ZLOC_MAP="${2:?--zloc-map 需要先验地图包目录}"; shift 2 ;;
     --zloc-trajectory) ZLOC_TRAJECTORY_DIR="${2:?--zloc-trajectory 需要目录}"; shift 2 ;;
     --lio)
-                  [ "$LIO_CLI_GIVEN" = "truth" ] && { echo "[错误] --lio 与 --truth-odom/--no-lio 互斥。" >&2; exit 2; }
+                  [ "$LIO_CLI_GIVEN" = "truth" ] && { echo "[错误] --lio 与 --ground-truth / --truth-odom / --no-lio 互斥。" >&2; exit 2; }
                   USE_LIO_ODOMETRY=1; LIO_CLI_GIVEN=lio; shift ;;
-    --truth-odom|--no-lio)
-                  [ "$LIO_CLI_GIVEN" = "lio" ] && { echo "[错误] --lio 与 --truth-odom/--no-lio 互斥。" >&2; exit 2; }
+    --ground-truth|--truth-odom|--no-lio)
+                  [ "$LIO_CLI_GIVEN" = "lio" ] && { echo "[错误] --lio 与 --ground-truth / --truth-odom / --no-lio 互斥。" >&2; exit 2; }
                   USE_LIO_ODOMETRY=0; LIO_CLI_GIVEN=truth; shift ;;
     --lio-frontend) LIO_FRONTEND="${2:?--lio-frontend 需要 point_lio|zlio}"
                     LIO_FRONTEND_CLI_GIVEN=1; shift 2 ;;
@@ -698,7 +698,7 @@ RUN_IMMEDIATELY="$(norm_switch "$RUN_IMMEDIATELY")"
 USE_GICP="$(norm_switch "${USE_GICP:-0}")"
 USE_ZLOC="$(norm_switch "${USE_ZLOC:-0}")"
 if [ "$USE_GICP" = "true" ] && { [ -n "$USE_LIO_ODOMETRY" ] || [ "$LIO_FRONTEND_CLI_GIVEN" = "1" ]; }; then
-  echo "[错误] --gicp 与 --lio / --truth-odom / --no-lio / --lio-frontend 互斥。" >&2
+  echo "[错误] --gicp 与 --lio / --ground-truth / --truth-odom / --no-lio / --lio-frontend 互斥。" >&2
   exit 2
 fi
 # 显式 --lio 保留纯里程计；ZLoc 实验开关保留既有独立组合。
@@ -1154,9 +1154,8 @@ if [ "$USE_YASTAR_PLANNER" = "False" ] \
   echo "            (注意: $PARAMS_FILE 里的 GridBased 本身就是 YAstar；"
   echo "             --no-yastar-planner 只关闭注入，要真回 ThetaStar 请换一份参数文件)"
 fi
-printf 'wz 归属   : 决策层 rotation_cmd -> srm_cmd_mux（导航只出平移, 完全解耦）\n'
+printf 'wz 来源   : rotation_cmd 提供自转请求，通道场景另经 passage_rotation 仲裁\n'
 printf '速度链    : Nav2[cmd_vel_nav_fake] -> fake_vel_transform[cmd_vel_nav_body] -> srm_cmd_mux -> cmd_vel_sim -> Gazebo\n'
-printf '            srm_cmd_mux 第二路: rotation_cmd (只取 angular.z, 停发 0.25 s 停转)\n'
 printf 'TF owner  : odom->gimbal_yaw = 定位/真值里程计;  gimbal_yaw->gimbal_yaw_fake = fake_vel_transform\n'
 printf '航向策略  : %s' "$YAW_MODE"
 case "$YAW_MODE" in

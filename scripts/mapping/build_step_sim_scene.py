@@ -239,14 +239,16 @@ def import_scene(map_name, source, output, definitions, instances, scene, projec
             goals[name] = dict(x=x, y=y, yaw=0.0)
     sim = yaml.safe_load((SIMULATOR / "config/srm_sim.yaml").read_text())
     sim.pop("legacy_world", None)
-    sim.update(world=map_name, world_sdf="world.sdf", navigation_map="navigation.yaml",
-               trajectory_source=scene.get("trajectory_source", "topic"),
+    sim.update(world=map_name, world_sdf="world.sdf", navigation_map="navigation.yaml")
+    if bundle := scene.get("zloc_bundle"):
+        sim["zloc_bundle"] = bundle
+    sim.update(trajectory_source=scene.get("trajectory_source", "topic"),
                map_to_odom=spawn, **projection["overrides"])
     sim["terrain_vehicle_height"] = height
     if passages := scene.get("passage_lanes"):
         sim["passage_lanes"] = passages
-        if walls := scene.get("passage_wall_limits"):
-            sim["passage_wall_limits"] = walls
+        if wall_limits := scene.get("passage_wall_limits"):
+            sim["passage_wall_limits"] = wall_limits
     sim["terrain_max_ground_slope_deg"] = max_slope
     sim["robot"].update(**spawn, z=round(float(elevation[start]) + 0.002, 6))
     (output / "sim.yaml").write_text(yaml.safe_dump(sim, sort_keys=False))

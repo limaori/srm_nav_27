@@ -138,7 +138,7 @@ map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--sla
 | 模式 | 命令 | 说明 |
 |---|---|---|
 | ZLIO + 先验定位后端 | 默认 | UC/UL 自动选图，云台等初始化完成后以 −1 rad/s 自转 |
-| Gazebo 真值 | `--truth-odom` 或 `--no-lio` | 用 Gazebo 里程计对照规划和控制 |
+| Gazebo 真值 | `--ground-truth`（别名 `--truth-odom`、`--no-lio`） | 用 Gazebo 里程计对照规划和控制 |
 | 纯 ZLIO | `--lio` | `frontend` + `zlio_bridge`，场景提供静态 `map→odom` |
 | Point-LIO | `--lio --lio-frontend point_lio` | 回退前端 |
 | GICP | `--gicp --prior-pcd <pcd>` | 先验点云重定位 |

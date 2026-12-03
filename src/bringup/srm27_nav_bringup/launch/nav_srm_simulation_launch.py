@@ -14,7 +14,7 @@
 
 """SRM 仿真导航入口。
 
-数据流（**唯一**链路：fakeyaw 迁移 + 云台系，`wz` 与导航完全解耦）::
+数据流（fakeyaw 转换平移，独立输入底盘角速度）::
 
     MINCO/Nav2（gimbal_yaw_fake，只出 vx/vy）──cmd_vel_nav_fake──► fake_vel_transform
         ──cmd_vel_nav_body──► srm_cmd_mux ◄── rotation_cmd（决策层底盘 wz）
@@ -24,7 +24,8 @@
 2026-11-12：仿真与实车链对齐（云台系）。导航的"车"是云台 `gimbal_yaw`：
 `odom -> gimbal_yaw` 只依赖固定外参，TF 树反过来（URDF `gimbal_is_root:=true`）。
 导航**只出平移**（`yaw_policy.mode=xy_only`），底盘 `wz` 由决策层发
-`rotation_cmd`，在 `srm_cmd_mux` 里合成 —— 不经过 MINCO，也不经过平滑器。
+`rotation_cmd`，在 `srm_cmd_mux` 里合成。有窄段配置时，`passage_rotation` 先仲裁
+决策自转与 MINCO 通道对正请求。
 云台系导航必须走 fakeyaw 转换（`use_fakeyaw_transform:=False` 会直接报错）。
 
 两个开关必须与参数文件一致，本入口按 `params_file` 的文件名给出默认值，并在启动时
@@ -305,11 +306,13 @@ def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
                 "两者必须同时是 gimbal_yaw_fake（fake_vel_transform 转一次），"
                 "否则会重复旋转或完全不旋转。"
             )
+    spin_input = LaunchConfiguration(
+        "selected_spin_topic", default=LaunchConfiguration("mux_spin_topic")).perform(context)
     messages.append(
-        "[速度链] 导航 → fakeyaw 转换（云台系；导航只出平移，wz 归决策层）:\n"
+        "[速度链] 导航 → fakeyaw 转换（云台系）:\n"
         f"    Nav2[{cmd_vel_nav_topic}] → fake_vel_transform"
-        f"[{mux_nav_topic}] → srm_cmd_mux ◄─ rotation_cmd（决策层 wz）"
-        " → cmd_vel_sim → Gazebo\n"
+        f"[{mux_nav_topic}] → srm_cmd_mux → cmd_vel_sim → Gazebo\n"
+        f"    srm_cmd_mux 角速度输入：{spin_input or '导航输入'}\n"
         "    TF owner: odom->gimbal_yaw = 定位/真值里程计；"
         "gimbal_yaw->gimbal_yaw_fake = fake_vel_transform"
     )
@@ -797,7 +800,11 @@ def generate_launch_description():
         executable="passage_rotation.py",
         namespace=namespace,
         condition=IfCondition(LaunchConfiguration("passage_rotation_enabled")),
-        parameters=[{"use_sim_time": use_sim_time, "upstream_topic": mux_spin_topic}],
+        parameters=[{
+            "use_sim_time": use_sim_time,
+            "upstream_topic": mux_spin_topic,
+            "require_map_to_odom": ParameterValue(use_zlocalization_backend, value_type=bool),
+        }],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
         output="screen",
     )

@@ -66,7 +66,7 @@ class BackendCliTest(unittest.TestCase):
 
     def test_default_simulation_and_truth_baseline(self):
         for name in ('rmuc_2027', 'rmul_2027'):
-            for switch in ((), ('--truth-odom',), ('--no-lio',)):
+            for switch in ((), ('--ground-truth',), ('--truth-odom',), ('--no-lio',)):
                 with self.subTest(name=name, switch=switch):
                     result = run_cli('sim', '-m', name, '--no-gui', *switch, frontend_args=())
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -80,7 +80,7 @@ class BackendCliTest(unittest.TestCase):
                         self.assertIn('gimbal_driver:=external', result.stdout)
 
         for conflict in ('--gicp', '--lio', '--zloc-backend'):
-            result = run_cli('sim', '--truth-odom', conflict, frontend_args=())
+            result = run_cli('sim', '--ground-truth', conflict, frontend_args=())
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_simulation_pairs_world_map_and_odometry_origin(self):

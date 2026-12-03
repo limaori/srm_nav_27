@@ -23,6 +23,7 @@ class PassageRotation(Node):
     def __init__(self):
         super().__init__("passage_rotation")
         upstream = self.declare_parameter("upstream_topic", "rotation_cmd").value
+        self.require_map_to_odom = self.declare_parameter("require_map_to_odom", False).value
         self.output = self.create_publisher(Twist, "passage/rotation_cmd", 1)
         self.upstream = None
         self.override = None
@@ -110,7 +111,9 @@ class PassageRotation(Node):
     def publish_selected(self):
         now = time.monotonic()
         command = Twist()
-        if not self.odometry_ready:
+        # 先验配准完成前，底盘和云台都保持静止。
+        if not self.odometry_ready or (
+                self.require_map_to_odom and not self.pose_buffer.can_transform("map", "odom", Time())):
             self.output.publish(command)
             return
         if self.follow_goal is not None and not self.recovering and self.override is not None:
