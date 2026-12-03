@@ -58,8 +58,9 @@
 #     出生点有偏移, 用 --init-pose 直接给 map->odom 初值 (方案 §5 的 T_M_O_init)。
 #
 # 用法:
-#   ./scripts/bringup/start_sim_nav.sh                                  # rmuc_2025 + 隧道地图(默认)
-#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 换成普通场地地图
+#   ./scripts/bringup/start_sim_nav.sh                                  # 默认 2027 UC 官图和配套世界
+#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 显式选择 2025 UC 兼容场景
+#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2027                     # 使用同目录的 2027 配套场景（rmul_2027 同理）
 #   ./scripts/bringup/start_sim_nav.sh -w srm_empty                     # 空场 (Gazebo 起来自动开始运行)
 #   ./scripts/bringup/start_sim_nav.sh                                  # 默认: 云台系导航, 底盘与云台都不转
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin                   # 底盘小陀螺 2.0 rad/s (mux 消费)
@@ -77,9 +78,10 @@
 #   ./scripts/bringup/start_sim_nav.sh --gicp --prior-pcd /abs/prior.pcd \
 #       --init-pose "0,0,0,0,0,0.5236"                          # 手动给 map->odom 初值
 #   DRY_RUN=1 ./scripts/bringup/start_sim_nav.sh                         # 只打印将执行的命令
+#   默认使用 COS 哨兵。SRM27_SENTRY_GEOMETRY 可指定一份自定义几何配置。
 #
 # 参数:
-#   -w, --world   <name>      rmuc_2025 / rmuc_2024 / rmul_2024 / rmul_2025 / srm_empty
+#   -w, --world   <name>      rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
 #   -m, --map     <名字|绝对路径>  地图名(自动补 .yaml)或 YAML 绝对路径
 #   -p, --params  <绝对路径>  Nav2 参数文件; 不给时固定用
 #                             config/simulation/nav2_params_srm_fakeyaw.yaml
@@ -163,6 +165,7 @@
 #       --rviz-config <路径>      用自定义 .rviz 配置 (默认包内 rviz/nav2_default_view.rviz)。
 #                                 例: --rviz-config viz/cloud_only.rviz —— 只看 3D 点云,
 #                                 不显示二维地图与代价地图
+#       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
 #       --gui / --no-gui          Gazebo 是否带 GUI (默认带)
 #       --run / --no-run          Gazebo 是否直接开始运行 (默认直接运行, 即 gz sim -r;
 #                                 --no-run 则保持暂停等你点播放)
@@ -265,6 +268,7 @@ GIMBAL_SPIN_DEFAULT="-1.0"                     # --gimbal-spin 不带数值时�
 # 自定义 RViz 配置（留空 = 用包内 rviz/nav2_default_view.rviz；--rviz-config 覆盖）
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
 BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
+SIM_CONFIG_OVERRIDE="${SIM_CONFIG_FILE:-}"
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
@@ -362,6 +366,7 @@ while [ $# -gt 0 ]; do
     --no-rviz)    USE_RVIZ="False"; shift ;;
     --rviz-config) RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
+    --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
     --run)        RUN_IMMEDIATELY="true"; shift ;;
     --no-run)     RUN_IMMEDIATELY="false"; shift ;;
@@ -510,7 +515,7 @@ if [ "$DRY_RUN" != "1" ] && [ ! -f "$WS_DIR/install/setup.bash" ]; then
   exit 1
 fi
 
-if [ "$DRY_RUN" != "1" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+if [ "$DRY_RUN" != "1" ] && [ "$OPEN_MODE" != "direct" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
   echo "[错误] 未找到终端程序: $TERMINAL" >&2
   echo "[提示] 可用 TERMINAL=konsole 或 TERMINAL=xfce4-terminal 指定。" >&2
   exit 1
@@ -549,6 +554,7 @@ require_pkg_from_ws() {
 
 if [ "$DRY_RUN" != "1" ]; then
   WS_CHECK_PKGS=(srm27_nav_bringup srm27_nav_tools srm27_chassis_control
+                 srm27_robot_description srm27_gazebo_simulator
                  srm27_minco_controller srm27_minco_core srm27_nav_plugins
                  srm27_costmap_plugins srm27_nav_behavior_plugins)
   if [ "$USE_ZLOC" = "true" ]; then
@@ -563,6 +569,14 @@ fi
 if [ "$DRY_RUN" != "1" ] && ! command -v flock >/dev/null 2>&1; then
   echo "[错误] 未找到 flock, 无法保证 Gazebo 单实例启动。" >&2
   exit 1
+fi
+
+if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
+  if [ ! -f "$SIM_CONFIG_OVERRIDE" ]; then
+    echo "[错误] --sim-config 指定的文件不存在: $SIM_CONFIG_OVERRIDE" >&2
+    exit 1
+  fi
+  SIM_CONFIG_OVERRIDE="$(readlink -f "$SIM_CONFIG_OVERRIDE")"
 fi
 
 # ---------- 地图 / 参数文件解析 ----------
@@ -609,122 +623,38 @@ if [ -z "$PARAMS_FILE" ]; then
   fi
 fi
 
-# Gazebo 世界与 SRM 初始位姿由 srm27_gazebo_simulator/config/srm_sim.yaml 给出。
-SIM_CONFIG="$SIM_SRC/config/srm_sim.yaml"
-if [ ! -f "$SIM_CONFIG" ]; then
-  SIM_CONFIG="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator/config/srm_sim.yaml"
+# 场景发现与直接 ros2 launch 共用同一套解析规则。
+SIM_SHARE="$SIM_SRC"
+if [ ! -f "$SIM_SHARE/config/srm_sim.yaml" ]; then
+  SIM_SHARE="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator"
 fi
-GZ_WORLD=""
-if [ -f "$SIM_CONFIG" ]; then
-  GZ_WORLD="$(sed -n 's/^world:[[:space:]]*//p' "$SIM_CONFIG" | head -n 1)"
-  GZ_WORLD="${GZ_WORLD%\"}"; GZ_WORLD="${GZ_WORLD#\"}"
-  GZ_WORLD="${GZ_WORLD%\'}"; GZ_WORLD="${GZ_WORLD#\'}"
+SCENE_RESOLVER="$SIM_SRC/srm27_gazebo_simulator/scene.py"
+if [ ! -f "$SCENE_RESOLVER" ]; then
+  SCENE_RESOLVER="$(bash -c "source '$WS_DIR/install/setup.bash'; python3 -c 'import srm27_gazebo_simulator.scene as scene; print(scene.__file__)'")"
 fi
-
-read_spawn() {
-  python3 - "$SIM_CONFIG" "${1:-x}" <<'PYEOF'
-import sys
-import yaml
-cfg = yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))
-print(cfg.get("robot", {}).get(sys.argv[2], ""))
-PYEOF
-}
-
-
-WORLD="${WORLD_FROM_USER:-${GZ_WORLD:-rmuc_2025}}"
-
-# 地图候选文件: map/simulation/*.yaml、maps/*.yaml、maps/<名字>/<名字>.yaml。
-# 最后一种布局只认"目录名与 yaml 同名"的那份, 否则 rosbag 之类的
-# maps/<bag>/metadata.yaml 会被误当成地图。
-list_map_candidates() {
-  local f
-  for f in "$MAP_DIR"/*.yaml "$MAPS_DIR"/*.yaml "$MAPS_DIR"/*/*.yaml; do
-    [ -f "$f" ] || continue
-    case "$f" in
-      "$MAPS_DIR"/*/*)
-        [ "$(basename "$(dirname "$f")")" = "$(basename "$f" .yaml)" ] || continue
-        ;;
-    esac
-    printf '%s\n' "$f"
-  done
-}
-
-list_maps() {
-  echo "[提示] 可用的地图 (左侧名称即为 -m 的取值, 右侧为实际会加载的文件):" >&2
-  local f name seen="" found=0
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    name="$(basename "$f" .yaml)"
-    case " $seen " in *" $name "*) continue ;; esac
-    seen="$seen $name"
-    printf '  - %-22s %s\n' "$name" "$f" >&2
-    found=1
-  done < <(list_map_candidates)
-  if [ "$found" = "0" ]; then
-    echo "  (未找到任何 .yaml 地图)" >&2
-  fi
-  echo "[提示] 搜索目录: $MAP_DIR" >&2
-  if [ -d "$MAPS_DIR" ]; then
-    echo "[提示]           $MAPS_DIR  (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml)" >&2
-  fi
-}
-
-# 地图名 -> 绝对路径; 也接受绝对路径。
-# 搜索顺序: 包内 map/simulation/<名字>.yaml, 再 maps/<名字>/<名字>.yaml、maps/<名字>.yaml。
-resolve_map() {
-  local value="$1" name cand
-  if [ -z "$value" ]; then
-    return 1
-  fi
-  if [ "${value#/}" != "$value" ]; then
-    if [ -f "$value" ]; then
-      printf '%s\n' "$value"
-      return 0
-    fi
-    echo "[错误] 地图文件不存在: $value" >&2
-    return 1
-  fi
-  if [ "${value#*/}" != "$value" ]; then
-    echo "[错误] 相对路径地图不受支持, 请用绝对路径: $value" >&2
-    return 1
-  fi
-  name="$value"
-  case "$name" in
-    *.yaml) ;;
-    *) name="${name}.yaml" ;;
-  esac
-  for cand in \
-    "$MAP_DIR/$name" \
-    "$MAPS_DIR/${name%.yaml}/${name}" \
-    "$MAPS_DIR/$name"; do
-    if [ -f "$cand" ]; then
-      printf '%s\n' "$cand"
-      return 0
-    fi
-  done
-  echo "[错误] 未找到地图: $name" >&2
-  list_maps
-  return 1
-}
-
-if [ -z "$MAP_FILE" ]; then
-  if [ -z "$MAP_NAME" ]; then
-    for candidate in "${WORLD}_tunnel" "$WORLD"; do
-      if resolve_map "$candidate" >/dev/null 2>&1; then
-        MAP_NAME="$candidate"
-        break
-      fi
-    done
-  fi
-  if [ -z "$MAP_NAME" ]; then
-    echo "[错误] 无法为世界 $WORLD 推断默认地图, 请用 -m 指定。" >&2
-    list_maps
-    exit 1
-  fi
-  MAP_FILE="$MAP_NAME"
+SCENE_SELECTION="$(python3 "$SCENE_RESOLVER" "$SIM_SHARE" "$MAPS_DIR" "$MAP_DIR" \
+  --world "$WORLD_FROM_USER" --map "${MAP_FILE:-$MAP_NAME}" \
+  --config "$SIM_CONFIG_OVERRIDE" --behavior "$BEHAVIOR_TREE")" || exit 2
+declare -A SCENE_FIELDS
+while IFS='=' read -r key value; do
+  SCENE_FIELDS["$key"]="$value"
+done <<< "$SCENE_SELECTION"
+WORLD="${SCENE_FIELDS[world]}"
+GZ_WORLD="${SCENE_FIELDS[config_world]}"
+SIM_CONFIG_OVERRIDE="${SCENE_FIELDS[config]}"
+MAP_FILE="${SCENE_FIELDS[map]}"
+SCENE_FIXED_ODOM_ORIGIN="${SCENE_FIELDS[paired]}"
+SCENE_TRAJECTORY_OVERRIDE=""
+if [ "$PARAMS_FILE_GIVEN" = "0" ] && [ "$USE_YASTAR_PLANNER" = "True" ]; then
+  SCENE_TRAJECTORY_OVERRIDE="${SCENE_FIELDS[trajectory_source]}"
 fi
-
-MAP_FILE="$(resolve_map "$MAP_FILE")" || exit 1
+read -r MAP2ODOM_X MAP2ODOM_Y MAP2ODOM_YAW <<< "${SCENE_FIELDS[map_to_odom]}"
+SPAWN_X="${SCENE_FIELDS[spawn_x]}"
+SPAWN_Y="${SCENE_FIELDS[spawn_y]}"
+SPAWN_YAW="${SCENE_FIELDS[spawn_yaw]}"
+if [ "$SCENE_FIXED_ODOM_ORIGIN" = "True" ]; then
+  echo "[场景] 使用场地配套通行图: $MAP_FILE"
+fi
 
 if [ ! -f "$PARAMS_FILE" ]; then
   echo "[错误] 参数文件不存在: $PARAMS_FILE" >&2
@@ -736,22 +666,28 @@ if [ "${PARAMS_FILE#/}" = "$PARAMS_FILE" ]; then
 fi
 
 # ---------- 局部控制器判定 (auto 由文件内容认, 显式指定则校验文件是否对得上) ----------
-# 判据与 start_real_nav.sh 一致: 参数文件里有没有 MINCO 的 FollowPath 插件。
-if [ "$CONTROLLER" = "auto" ]; then
-  if grep -q "$MINCO_PLUGIN_NAME" "$PARAMS_FILE"; then
-    CONTROLLER="minco"
-  else
-    CONTROLLER="omni"
-  fi
-fi
+FOLLOWPATH_SETTINGS="$(python3 - "$PARAMS_FILE" <<'PYEOF'
+import sys
+import yaml
 
-# 唯一链路要求 MINCO 插件 + fakeyaw 参数文件: 两者缺一就直接失败, 不跑"半条链"。
-if ! grep -q "$MINCO_PLUGIN_NAME" "$PARAMS_FILE"; then
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = yaml.safe_load(stream)
+follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
+print(follow.get("plugin", "missing"), follow.get("trajectory_source", "internal"))
+PYEOF
+)" || exit 2
+read -r FOLLOWPATH_PLUGIN TRAJECTORY_SOURCE <<< "$FOLLOWPATH_SETTINGS"
+TRAJECTORY_SOURCE="${SCENE_TRAJECTORY_OVERRIDE:-$TRAJECTORY_SOURCE}"
+if [ "$FOLLOWPATH_PLUGIN" != "$MINCO_PLUGIN_NAME" ]; then
   echo "[错误] 参数文件里没有 $MINCO_PLUGIN_NAME:" >&2
   echo "[错误]   $PARAMS_FILE" >&2
   echo "[提示] 唯一链路是 MINCO + fakeyaw: 用 -p .../nav2_params_srm_fakeyaw.yaml" >&2
   echo "       (不给 -p 时默认就是它)。Omni/旧链参数文件已随独立自转链一起删除。" >&2
   exit 1
+fi
+CONTROLLER="minco"
+if [ "$DRY_RUN" != "1" ] && [ "$TRAJECTORY_SOURCE" = "topic" ]; then
+  require_pkg_from_ws srm27_minco_planner || exit 1
 fi
 if ! grep -q "gimbal_yaw_fake" "$PARAMS_FILE"; then
   echo "[错误] 参数文件不是云台系 fakeyaw 变体 (找不到 gimbal_yaw_fake): $PARAMS_FILE" >&2
@@ -828,8 +764,6 @@ if [ "$USE_ZLOC" = "true" ]; then
     exit 2
   fi
 fi
-# map->odom 的平移/航向（真值模式下恒为 0；LIO 模式下 = 出生点）
-MAP2ODOM_X="${MAP2ODOM_X:-0}"; MAP2ODOM_Y="${MAP2ODOM_Y:-0}"; MAP2ODOM_YAW="${MAP2ODOM_YAW:-0}"
 if [ "$USE_GICP" = "true" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && [ "$LIO_CLI_GIVEN" = "1" ]; then
   echo "[错误] --gicp 与 --lio 互斥: --gicp 本身就用 LIO + 先验点云重定位。" >&2
   echo "       想要纯 LIO 就只给 --lio; 想要重定位就只给 --gicp --prior-pcd <pcd>。" >&2
@@ -949,7 +883,7 @@ else
   NAV_EXTRA_ARGS=" use_pcd_localization:=False"
   if [ "$USE_LIO_ODOMETRY" = "true" ]; then
     # 空场世界只有地面(平面)，点云在 x/y 上不可观：LIO 只能靠 IMU 推算，必然漂 → 会"跑飞"。
-    if [ "$WORLD" = "srm_empty" ]; then
+    if [ "$WORLD" = "srm_empty" ] && [ -z "${SCENE_FIELDS[world_sdf]}" ]; then
       echo "[警告] -w srm_empty 是空场世界(只有地面，没有任何墙面/障碍)。" >&2
       echo "       Point-LIO 在这种场景下 x/y 不可观，位姿只能靠 IMU 推算，很快就会漂，" >&2
       echo "       表现为导航'跑飞'、净空/轨迹校验失败、到点 ABORT。建议二选一：" >&2
@@ -957,14 +891,8 @@ else
       echo "         · 或加 --no-lio 用真值里程计做控制/决策验收。" >&2
       [ "${ALLOW_LIO_EMPTY_WORLD:-0}" = "1" ] || { echo "[退出] 如确认要这么跑，加 ALLOW_LIO_EMPTY_WORLD=1。" >&2; exit 2; }
     fi
-    # 纯 LIO：odom->base_link 由 sensor_scan_generation 从 LIO 反推。
-    # ⚠ LIO 的 odom 原点 = 出生点（不是地图原点），而 map->odom 在本链路是静态发布，
-    #   所以必须把它设成**出生点在地图里的位姿**，否则机器人会被投影到离真实位置
-    #   一个出生点远的地方（默认真值模式下出生点是 (3.4, 9.5)，错位 10 m 后
-    #   净空/规划全废：实测 minimum_clearance=0.349 < 0.38 → validation_failed → ABORT）。
-    # 地图是以**出生点为原点**建的（GT 模式 map≡odom 才能正常导航），而 LIO 的 odom
-    # 原点同样是出生点 → 所以 map->odom 必须保持恒等，**不要**加出生点偏移。
-    #
+    # LIO 的 odom 原点在出生点；配套场景通过 map_to_odom 给出该点在地图中的位姿。
+    # 旧地图以出生点为原点时，沿用默认恒等变换。
     # odometry_frontend 决定第 ① 层由谁产生：point_lio（旧行为）或 zlio。
     # 第 ② 层（坐标系改写）永远是"非 point_lio 就用 zlio_bridge"，由 launch 里的
     # 条件统一处理，脚本只负责把选择传下去（方案 §6.2）。
@@ -994,6 +922,9 @@ else
     NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_lio_odometry:=False odometry_frontend:=${LIO_FRONTEND}"
     NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_zlocalization_backend:=False"
   fi
+  if [ "$USE_ZLOC" != "true" ]; then
+    NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS map_to_odom_x:=$MAP2ODOM_X map_to_odom_y:=$MAP2ODOM_Y map_to_odom_yaw:=$MAP2ODOM_YAW use_scene_odom_origin:=$SCENE_FIXED_ODOM_ORIGIN"
+  fi
 fi
 
 # ---------- GICP: 由建图清单推导 map->odom 初值 ----------
@@ -1003,7 +934,6 @@ fi
 # odom 与地图在出生点同原点, 因此建图起点 == 出生点 时上面结果就是恒等矩阵;
 # 两者不同原点时, 这个式子正好给出让机器人出现在正确位置所需的初值。
 if [ "$USE_GICP" = "true" ]; then
-  SPAWN_X="$(read_spawn x)"; SPAWN_Y="$(read_spawn y)"; SPAWN_YAW="$(read_spawn yaw)"
 
   if [ -n "$PRIOR_PCD_MANIFEST" ] && [ -f "$PRIOR_PCD_MANIFEST" ]; then
     if [ -z "$INIT_POSE" ]; then
@@ -1197,12 +1127,8 @@ printf '========== SRM27 仿真 NAV 导航 (世界: %s) ==========\n' "$WORLD"
 printf '工作空间  : %s\n' "$WS_DIR"
 printf '地图      : %s\n' "$MAP_FILE"
 printf '参数文件  : %s\n' "$PARAMS_FILE"
-# FollowPath 实际用的插件直接从参数文件里读出来打印 —— 比按名字猜可靠, 选错文件时一眼可见。
-FOLLOWPATH_PLUGIN="$(grep -A3 -E '^[[:space:]]*FollowPath:' "$PARAMS_FILE" 2>/dev/null \
-  | grep -m1 -E '^[[:space:]]*plugin:' \
-  | sed -e 's/^[^"]*"//' -e 's/".*$//')"
-printf '控制器    : %s%s\n' "$CONTROLLER" \
-  "$([ -n "$FOLLOWPATH_PLUGIN" ] && printf '  (FollowPath = %s)' "$FOLLOWPATH_PLUGIN")"
+printf '控制器    : %s  (FollowPath = %s, trajectory_source = %s)\n' \
+  "$CONTROLLER" "$FOLLOWPATH_PLUGIN" "$TRAJECTORY_SOURCE"
 if [ "$USE_ZLOC" = "true" ]; then
   printf '定位方式  : Z-Localization backend (map->odom 由 backend_node 发布, 实验模式)\n'
   printf '先验地图包: %s\n' "$ZLOC_MAP"
@@ -1279,6 +1205,10 @@ prekill_leftovers
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
 SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
+if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
+  SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
+fi
+
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p "$(dirname "$GAZEBO_LOCK_FILE")"
   echo "[1/3] 启动 SRM Gazebo 仿真..."
@@ -1348,6 +1278,12 @@ fi
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
 NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
+if [ -n "$TRAJECTORY_SOURCE" ]; then
+  NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
+fi
+if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
+  NAV_CMD="$NAV_CMD sim_config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
+fi
 # 自动决策模式从 mux 启动即要求许可；普通手动导航和 --test-behavior 显式关闭。
 if [ -n "$BEHAVIOR_TREE" ] && [ "$BEHAVIOR_TEST" != "1" ]; then
   NAV_CMD="$NAV_CMD decision_required:=true"
@@ -1625,7 +1561,7 @@ from rclpy.node import Node
 NS, SPIN_WZ, GOAL_DIST, GOAL_TIMEOUT = (
     sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 )
-# 真值模式恒为 0；LIO 模式下 odom 原点在出生点，所以 map 位姿 = odom 位姿 + 该偏移。
+# odom 原点在出生点；map 位姿由场景的 map→odom 变换换算。
 MAP2ODOM_X, MAP2ODOM_Y, MAP2ODOM_YAW = (
     float(sys.argv[5]), float(sys.argv[6]), float(sys.argv[7])
 )

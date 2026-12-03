@@ -63,6 +63,33 @@ class BackendCliTest(unittest.TestCase):
                 with self.subTest(platform=platform, mask=mask), tempfile.TemporaryDirectory() as directory:
                     check_independent_feature_switches(platform, mask, Path(directory))
 
+    def test_simulation_pairs_world_map_and_odometry_origin(self):
+        for map_name, world, map_path, origin in (
+            ('rmuc_2027', 'rmuc_2027', 'simulation/navigation.yaml', (3.825, 8.025)),
+            ('rmul_2027', 'rmul_2027', 'simulation/navigation.yaml', (1.275, 4.425)),
+            ('227to219_1125', 'srm_empty', '227to219_1125.yaml', (0.175, 1.035)),
+        ):
+            with self.subTest(map_name=map_name):
+                result = run_cli('sim', '-m', map_name, '--no-gui', '--no-behavior',
+                                 OPEN_MODE='direct', WORLD='', MAP='', SIM_CONFIG_FILE='',
+                                 ALLOW_LIO_EMPTY_WORLD='0')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                commands = [shlex.split(line[line.index('ros2 launch '):].removesuffix('; exec bash'))
+                            for line in result.stdout.splitlines() if 'ros2 launch ' in line]
+                gazebo = next(cmd for cmd in commands if cmd[3] == 'srm_sim.launch.py')
+                nav = next(cmd for cmd in commands if cmd[3] == 'nav_srm_simulation_launch.py')
+                gazebo_args = dict(arg.split(':=', 1) for arg in gazebo[4:])
+                nav_args = dict(arg.split(':=', 1) for arg in nav[4:])
+                scene = ROOT / 'maps' / map_name
+                self.assertEqual(gazebo_args['world'], world)
+                self.assertEqual(nav_args['world'], world)
+                self.assertEqual(gazebo_args['config_file'], str(scene / 'simulation/sim.yaml'))
+                self.assertEqual(nav_args['sim_config_file'], gazebo_args['config_file'])
+                self.assertEqual(Path(nav_args['map']).resolve(), scene / map_path)
+                self.assertEqual(nav_args['use_scene_odom_origin'], 'True')
+                self.assertAlmostEqual(float(nav_args['map_to_odom_x']), origin[0])
+                self.assertAlmostEqual(float(nav_args['map_to_odom_y']), origin[1])
+
     def test_map_path_and_dependencies(self):
         for platform in ('real', 'sim'):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:

@@ -49,11 +49,12 @@ class StepFieldProjectionTest(unittest.TestCase):
                          max_slope_deg=None, max_cell_rise=None)
         with patch.dict("os.environ", {"SRM27_SENTRY_GEOMETRY": str(legacy)}):
             params = projection_parameters(args)
-        collision = yaml.safe_load(legacy.read_text())["collision"]
-        self.assertEqual(params["vehicle_height_m"], collision["overall_height"])
+        cos = legacy.with_name("srm27_sentry_cos_geometry.yaml")
+        collision = yaml.safe_load(cos.read_text())["collision"]
+        self.assertEqual(params["vehicle_height_m"], collision["terrain_vehicle_height"])
         self.assertEqual(params["clearance_radius_m"], collision["envelope_radius"])
         self.assertEqual(params["geometry_file"], legacy.name)
-        self.assertEqual(params["geometry_sha256"], hashlib.sha256(legacy.read_bytes()).hexdigest())
+        self.assertEqual(params["geometry_sha256"], hashlib.sha256(cos.read_bytes()).hexdigest())
         self.assertEqual(params["overrides"], {})
 
         args.geometry = legacy

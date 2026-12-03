@@ -184,6 +184,7 @@ def main():
             "world": selection.world,
             "config_world": scene.world,
             "config": scene.path,
+            "world_sdf": scene.resource("world_sdf") or "",
             "map": selection.map_file or "",
             "paired": "True" if selection.paired else "False",
             "trajectory_source": scene.data.get("trajectory_source", "") if selection.paired else "",
