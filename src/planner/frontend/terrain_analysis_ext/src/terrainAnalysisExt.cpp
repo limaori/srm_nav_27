@@ -16,8 +16,11 @@
 
 #include <math.h>
 
+#include <message_filters/subscriber.h>
+#include <message_filters/sync_policies/approximate_time.h>
+#include <message_filters/synchronizer.h>
+
 #include "nav_msgs/msg/odometry.hpp"
-#include "pcl/filters/voxel_grid.h"
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "pcl_conversions/pcl_conversions.h"
@@ -26,8 +29,10 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+
 #include "terrain_analysis/ground_layers.hpp"
 #include "terrain_analysis/ground_seed.hpp"
+#include "terrain_analysis/scan_voxels.hpp"
 
 double scanVoxelSize = 0.1;
 double decayTime = 10.0;
@@ -83,7 +88,7 @@ void odometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr odom)
   double roll, pitch, yaw;
   geometry_msgs::msg::Quaternion geoQuat = odom->pose.pose.orientation;
   tf2::Matrix3x3(tf2::Quaternion(geoQuat.x, geoQuat.y, geoQuat.z, geoQuat.w))
-    .getRPY(roll, pitch, yaw);
+  .getRPY(roll, pitch, yaw);
 
   vehicleRoll = roll;
   vehiclePitch = pitch;
@@ -121,7 +126,8 @@ void laserCloudHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr laser
     if (
       pointZ - vehicleZ > lowerBoundZ - disRatioZ * dis &&
       pointZ - vehicleZ < upperBoundZ + disRatioZ * dis &&
-      dis < terrainVoxelSize * (terrainVoxelHalfWidth + 1)) {
+      dis < terrainVoxelSize * (terrainVoxelHalfWidth + 1))
+    {
       point.x = pointX;
       point.y = pointY;
       point.z = pointZ;
@@ -191,13 +197,25 @@ int main(int argc, char ** argv)
   nh->get_parameter("disRatioZ", disRatioZ);
   nh->get_parameter("localTerrainMapRadius", localTerrainMapRadius);
 
-  auto subOdometry =
-    nh->create_subscription<nav_msgs::msg::Odometry>("lidar_odometry", 5, odometryHandler);
-
-  // QoS 必须与发布端一致（见 terrain_analysis 的同样注释）：
-  // 仿真点云以 BEST_EFFORT 发布，RELIABLE 订阅会不兼容并完全收不到数据。
-  auto subLaserCloud = nh->create_subscription<sensor_msgs::msg::PointCloud2>(
-    "registered_scan", rclcpp::SensorDataQoS(), laserCloudHandler);
+  // ZLIO 同时发布同一时刻的里程计和点云。真值及旧链路按各自频率发布，
+  // 同步器只接受时间接近的一对观测。
+  using ScanPosePolicy = message_filters::sync_policies::ApproximateTime<
+    nav_msgs::msg::Odometry, sensor_msgs::msg::PointCloud2>;
+  message_filters::Subscriber<nav_msgs::msg::Odometry> subOdometry(
+    nh, "lidar_odometry", rclcpp::QoS(8).get_rmw_qos_profile());
+  message_filters::Subscriber<sensor_msgs::msg::PointCloud2> subLaserCloud(
+    nh, "registered_scan", rclcpp::SensorDataQoS().get_rmw_qos_profile());
+  message_filters::Synchronizer<ScanPosePolicy> scanAndPose(
+    ScanPosePolicy(8), subOdometry, subLaserCloud);
+  scanAndPose.setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.05));
+  const auto scanPose = [](const nav_msgs::msg::Odometry::ConstSharedPtr & odom,
+      const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud)
+    {
+      if (odom->header.frame_id != cloud->header.frame_id) {return;}
+      odometryHandler(odom);
+      laserCloudHandler(cloud);
+    };
+  scanAndPose.registerCallback(std::bind(scanPose, std::placeholders::_1, std::placeholders::_2));
 
   auto subJoystick = nh->create_subscription<sensor_msgs::msg::Joy>("joy", 5, joystickHandler);
 
@@ -213,7 +231,13 @@ int main(int argc, char ** argv)
     terrainVoxelCloud[i].reset(new pcl::PointCloud<pcl::PointXYZI>());
   }
 
-  downSizeFilter.setLeafSize(scanVoxelSize, scanVoxelSize, scanVoxelSize);
+  // 高程分辨率单独设定，水平降采样后仍能比较支撑面与悬空物的净高。
+  const double verticalVoxelSize = nh->declare_parameter<double>("scanVerticalVoxelSize", 0.008);
+  if (!std::isfinite(verticalVoxelSize) || verticalVoxelSize <= 0.0) {
+    throw std::invalid_argument("scanVerticalVoxelSize must be positive and finite");
+  }
+  downSizeFilter.setLeafSize(
+    scanVoxelSize, scanVoxelSize, std::min(scanVoxelSize, verticalVoxelSize));
 
   std::vector<int> pointIdxNKNSearch;
   std::vector<float> pointNKNSquaredDistance;
@@ -291,7 +315,7 @@ int main(int argc, char ** argv)
         terrainVoxelCenY = terrainVoxelSize * terrainVoxelShiftY;
       }
 
-      // stack registered laser scans
+      // 滚动体素保留回波的原始高程与观测时刻。
       pcl::PointXYZI point;
       int laserCloudCropSize = laserCloudCrop->points.size();
       for (int i = 0; i < laserCloudCropSize; i++) {
@@ -304,8 +328,8 @@ int main(int argc, char ** argv)
           static_cast<int>((point.y - vehicleY + terrainVoxelSize / 2) / terrainVoxelSize) +
           terrainVoxelHalfWidth;
 
-        if (point.x - vehicleX + terrainVoxelSize / 2 < 0) indX--;
-        if (point.y - vehicleY + terrainVoxelSize / 2 < 0) indY--;
+        if (point.x - vehicleX + terrainVoxelSize / 2 < 0) {indX--;}
+        if (point.y - vehicleY + terrainVoxelSize / 2 < 0) {indY--;}
 
         if (indX >= 0 && indX < terrainVoxelWidth && indY >= 0 && indY < terrainVoxelWidth) {
           terrainVoxelCloud[terrainVoxelWidth * indX + indY]->push_back(point);
@@ -317,12 +341,12 @@ int main(int argc, char ** argv)
         if (
           terrainVoxelUpdateNum[ind] >= voxelPointUpdateThre ||
           laserCloudTime - systemInitTime - terrainVoxelUpdateTime[ind] >= voxelTimeUpdateThre ||
-          clearingCloud) {
+          clearingCloud)
+        {
           pcl::PointCloud<pcl::PointXYZI>::Ptr terrainVoxelCloudPtr = terrainVoxelCloud[ind];
 
           laserCloudDwz->clear();
-          downSizeFilter.setInputCloud(terrainVoxelCloudPtr);
-          downSizeFilter.filter(*laserCloudDwz);
+          terrain_analysis::sampleScanVoxels(downSizeFilter, terrainVoxelCloudPtr, *laserCloudDwz);
 
           terrainVoxelCloudPtr->clear();
           int laserCloudDwzSize = laserCloudDwz->points.size();
@@ -335,7 +359,8 @@ int main(int argc, char ** argv)
               point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
               point.z - vehicleZ < upperBoundZ + disRatioZ * dis &&
               (laserCloudTime - systemInitTime - point.intensity < decayTime || dis < noDecayDis) &&
-              !(dis < clearingDis && clearingCloud)) {
+              !(dis < clearingDis && clearingCloud))
+            {
               terrainVoxelCloudPtr->push_back(point);
             }
           }
@@ -356,9 +381,11 @@ int main(int argc, char ** argv)
       for (const auto & sample : terrainCloud->points) {
         ground.add(sample.x, sample.y, sample.z, systemInitTime + sample.intensity);
       }
-      const float seedZ = lidarOdometry ? groundSeed.height(*lidarOdometry) :
-        std::numeric_limits<float>::quiet_NaN();
-      ground.connect(vehicleX, vehicleY, vehicleZ, seedZ, vehicleHeight);
+      const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
+        terrain_analysis::GroundContact{vehicleX, vehicleY,
+        std::numeric_limits<float>::quiet_NaN()};
+      ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
+      ground.rememberSupport(laserCloudCrop->points, support);
 
       // 近场由 terrain_analysis 提供；远场复用同样的分层支撑逻辑。
       terrainCloudElev->clear();
@@ -366,7 +393,7 @@ int main(int argc, char ** argv)
         const float distance = std::hypot(sample.x - vehicleX, sample.y - vehicleY);
         float height;
         if (distance > localTerrainMapRadius &&
-          ground.height(sample.x, sample.y, sample.z, height) &&
+          ground.height(sample.x, sample.y, sample.z, height, systemInitTime + sample.intensity) &&
           height >= 0.0f && height < vehicleHeight)
         {
           sample.intensity = height;

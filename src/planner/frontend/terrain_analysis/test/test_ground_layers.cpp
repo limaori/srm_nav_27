@@ -1,3 +1,31 @@
+// Copyright 2026 SRM
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//    * Redistributions of source code must retain the above copyright
+//      notice, this list of conditions and the following disclaimer.
+//
+//    * Redistributions in binary form must reproduce the above copyright
+//      notice, this list of conditions and the following disclaimer in the
+//      documentation and/or other materials provided with the distribution.
+//
+//    * Neither the name of the SRM nor the names of its
+//      contributors may be used to endorse or promote products derived from
+//      this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
 #include <cmath>
 #include <limits>
 
@@ -10,12 +38,13 @@ namespace
 using terrain_analysis::GroundLayers;
 constexpr float kVehicleHeight = 0.39f;
 
-void surface(GroundLayers & ground, int x0, int x1, int y0, int y1, float z, float slope = 0)
+void surface(
+  GroundLayers & ground, int x0, int x1, int y0, int y1, float z, float slope = 0, double time = 0)
 {
   for (int ix = x0; ix <= x1; ++ix) {
     for (int iy = y0; iy <= y1; ++iy) {
       const float x = 0.075f * ix, y = 0.075f * iy;
-      ground.add(x, y, z + x * slope);
+      ground.add(x, y, z + x * slope, time);
     }
   }
 }
@@ -44,6 +73,215 @@ TEST(GroundLayers, DetectsOverheadFromLowerLane)
   float height;
   ASSERT_TRUE(ground.height(1.7f, 0.0f, 0.25f, height));
   EXPECT_NEAR(height, 0.25f, 0.01f);
+}
+
+TEST(GroundLayers, LowRoofStillUsesTheConnectedFloorAsItsHeightReference)
+{
+  constexpr float vehicle_height = 0.246f;
+  constexpr float roof_clearance = 0.241f;
+  constexpr float slope = 0.018f;
+  constexpr float x = 1.4f;
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0.0f, 0.0f);
+  surface(ground, -10, 36, -8, 8, 0.0f, slope);
+  surface(ground, 8, 31, -7, 7, roof_clearance, slope);
+  ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+
+  float height;
+  ASSERT_TRUE(ground.height(x, 0.0f, x * slope, height));
+  EXPECT_FLOAT_EQ(height, 0.0f);
+  ASSERT_TRUE(ground.height(x, 0.0f, roof_clearance + x * slope, height));
+  EXPECT_NEAR(height, roof_clearance, 0.002f);
+  EXPECT_LT(height, vehicle_height);
+}
+
+TEST(GroundLayers, CosClearanceHandlesMillimetreJitterAtOverhead)
+{
+  constexpr float vehicle_height = 0.246f;
+  for (const float jitter : {-0.003f, 0.0f, 0.003f}) {
+    for (const float overhead : {0.238f, 0.2495f}) {
+      GroundLayers ground(0.15f, 8.0f, 25.0);
+      ground.reset(0.0f, 0.0f);
+      surface(ground, -10, 24, -8, 8, 0.0f);
+      surface(ground, 14, 21, -5, 5, overhead + jitter);
+      ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+      float height;
+      ASSERT_TRUE(ground.height(1.20f, 0.0f, overhead + jitter, height));
+      EXPECT_EQ(height < vehicle_height, overhead < vehicle_height);
+    }
+  }
+}
+
+TEST(GroundLayers, UsesTheGroundPlaneAtTheOverhangWhenTheFloorIsOccluded)
+{
+  constexpr float vehicle_height = 0.246f;
+  constexpr float slope = -0.032f;
+  constexpr float x = 1.29f;
+  for (const float gap : {0.235f, 0.2495f}) {
+    GroundLayers ground(0.15f, 8.0f, 25.0);
+    ground.reset(0.0f, 0.0f);
+    surface(ground, -10, 14, -8, 8, 0.0f, slope);
+    surface(ground, 17, 21, -5, 5, gap, slope);
+    ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+    float height;
+    ASSERT_TRUE(ground.height(x, 0.0f, gap + x * slope, height));
+    EXPECT_NEAR(height, gap, 0.002f);
+    EXPECT_EQ(height < vehicle_height, gap < vehicle_height);
+  }
+}
+
+TEST(GroundLayers, ClearancePrefersSupportFromTheSameObservationTime)
+{
+  constexpr float vehicle_height = 0.246f;
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0.0f, 0.0f, 2.0);
+  for (int ix = -10; ix <= 24; ++ix) {
+    for (int iy = -9; iy <= 9; ++iy) {
+      const bool stale_patch = ix >= 13 && ix <= 16 && std::abs(iy) <= 1;
+      ground.add(
+        ix * 0.075f, iy * 0.075f, stale_patch ? 0.011f : 0.0f,
+        stale_patch ? 1.0 : 2.0);
+    }
+  }
+  surface(ground, 13, 18, -6, 6, 0.2495f, 0.0f, 2.0);
+  ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+  float height;
+  ASSERT_TRUE(ground.height(1.05f, 0.0f, 0.2495f, height, 2.0));
+  EXPECT_NEAR(height, 0.2495f, 0.002f);
+  EXPECT_GT(height, vehicle_height);
+}
+
+TEST(GroundLayers, BeamEdgeAndLowObstacleUseTheirOwnScansGroundPlane)
+{
+  constexpr float vehicle_height = 0.246f;
+  for (const float clearance : {0.228f, 0.240f, 0.2495f}) {
+    GroundLayers ground(0.15f, 8.0f, 25.0);
+    ground.reset(0.0f, 0.0f, 2.0);
+    // 历史路面与这一帧存在共同的高度及俯仰偏差；梁前缘只有少量本帧回波。
+    surface(ground, -10, 22, -10, 10, 0.010f, 0.016f, 1.0);
+    surface(ground, -10, 17, -10, 10, 0.0f, 0.010f, 2.0);
+    constexpr float x = 1.32f;
+    const float observed_z = clearance + 0.010f * x;
+    ground.add(x, 0.055f, observed_z, 2.0);
+    ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+    float height;
+    ASSERT_TRUE(ground.height(x, 0.055f, observed_z, height, 2.0));
+    EXPECT_NEAR(height, clearance, 0.001);
+    EXPECT_EQ(height >= vehicle_height, clearance >= vehicle_height);
+  }
+}
+
+TEST(GroundLayers, BeamEdgeSharingAWallCellDoesNotInheritTheWallsHeightReference)
+{
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0, 0, 2.0);
+  surface(ground, -10, 26, -8, 8, 0.009f, 0.0f, 1.0);
+  surface(ground, -10, 26, -8, 8, 0.0f, 0.0f, 2.0);
+  for (int i = 7; i < 25; ++i) {
+    for (int z = 1; z < 13; ++z) {
+      ground.add(i * 0.075f, 0.135f, z * 0.029f, 2.0);
+    }
+  }
+  constexpr float beam_x = 1.05f, beam_y = 0.05f, beam_z = 0.2495f;
+  ground.add(beam_x, beam_y, beam_z, 2.0);
+  ground.connect(0, 0, 0.239f, 0, 0.246f);
+  float height;
+  ASSERT_TRUE(ground.height(beam_x, beam_y, beam_z, height, 2.0));
+  EXPECT_GT(height, 0.246f);
+  ASSERT_TRUE(ground.height(beam_x, 0.135f, 0.175f, height, 2.0));
+  EXPECT_LT(height, 0.246f);
+  EXPECT_GT(height, 0.10f);
+}
+
+TEST(GroundLayers, NewFloorSamplesDoNotChangeAnOlderBeamObservationsDatum)
+{
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0, 0, 1.0);
+  surface(ground, -10, 25, -8, 8, 0.0f, 0.0f, 1.0);
+  ground.connect(0, 0, 0.239f, 0, 0.246f);
+  struct Point {float x, y, z;};
+  std::vector<Point> floor;
+  for (int ix = -10; ix < 25; ++ix) {
+    for (int iy = -8; iy < 8; ++iy) {
+      floor.push_back({ix * 0.075f, iy * 0.075f, 0.0f});
+    }
+  }
+  ground.rememberSupport(floor, {0.0f, 0.0f, 0.0f});
+
+  ground.reset(0.2f, 0.0f, 1.1);
+  surface(ground, -10, 25, -8, 8, 0.012f, 0.0f, 1.1);
+  ground.add(1.20f, 0.0f, 0.2495f, 1.0);
+  ground.connect(0.2f, 0, 0.239f, 0, 0.246f);
+  float height;
+  ASSERT_TRUE(ground.height(1.20f, 0.0f, 0.2495f, height, 1.0));
+  EXPECT_NEAR(height, 0.2495, 0.001);
+}
+
+TEST(GroundLayers, ContactPlaneCancelsCoherentPoseErrorWhenTheNearFloorIsOccluded)
+{
+  constexpr float vehicle_height = 0.246f;
+  constexpr float x = 1.25f;
+  constexpr float y = 0.16f;
+  const terrain_analysis::GroundContact contact{0.0f, 0.0f, -0.0105f, -0.002, -0.005};
+  struct Point {float x, y, z;};
+  for (const float clearance : {0.228f, 0.243f, 0.2495f}) {
+    GroundLayers ground(0.15f, 8.0f, 25.0);
+    ground.reset(0, 0, 2.0);
+    surface(ground, -10, 24, -10, 10, 0.0f, 0.0f, 1.0);
+    const float observed = contact.height(x, y) + clearance;
+    ground.add(x, y, observed, 2.0);
+    ground.connect(0, 0, 0.239f, contact.z, vehicle_height);
+    ground.rememberSupport(std::vector<Point>{}, contact);
+    float height;
+    ASSERT_TRUE(ground.height(x, y, observed, height, 2.0));
+    EXPECT_NEAR(height, clearance, 0.001);
+    EXPECT_EQ(height < vehicle_height, clearance < vehicle_height);
+  }
+}
+
+TEST(GroundLayers, DirectlyObservedFloorTakesPrecedenceOverTheContactPlane)
+{
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0, 0, 2.0);
+  surface(ground, -10, 24, -10, 10, 0.0f, 0.0f, 2.0);
+  ground.add(1.2f, 0.0f, 0.241f, 2.0);
+  ground.connect(0, 0, 0.239f, -0.010f, 0.246f);
+  struct Point {float x, y, z;};
+  std::vector<Point> floor;
+  for (int ix = 10; ix < 24; ++ix) {
+    for (int iy = -10; iy < 10; ++iy) {
+      floor.push_back({ix * 0.075f, iy * 0.075f, 0.0f});
+    }
+  }
+  ground.rememberSupport(floor, {0.0f, 0.0f, -0.010f});
+  float height;
+  ASSERT_TRUE(ground.height(1.2f, 0.0f, 0.241f, height, 2.0));
+  EXPECT_NEAR(height, 0.241f, 0.001);
+  EXPECT_LT(height, 0.246f);
+}
+
+TEST(GroundLayers, VerticalFaceUsesTheSameClearanceDatumAsAnOverhang)
+{
+  constexpr float x = 1.20f;
+  constexpr float y = 0.04f;
+  constexpr float vehicle_height = 0.246f;
+  const terrain_analysis::GroundContact contact{0.0f, 0.0f, -0.011f};
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(0, 0, 2.0);
+  surface(ground, -10, 14, -10, 10, 0.0f, 0.0f, 1.0);
+  surface(ground, 19, 28, -10, 10, 0.0f, 0.0f, 1.0);
+  for (const float height : {0.10f, 0.14f, 0.18f, 0.21f, 0.2385f, 0.270f}) {
+    ground.add(x, y, height, 2.0);
+  }
+  ground.connect(0, 0, 0.239f, contact.z, vehicle_height);
+  struct Point {float x, y, z;};
+  ground.rememberSupport(std::vector<Point>{}, contact);
+  float height;
+  ASSERT_TRUE(ground.height(x, y, 0.2385f, height, 2.0));
+  EXPECT_NEAR(height, 0.2495f, 0.001);
+  ASSERT_TRUE(ground.height(x, y, 0.18f, height, 2.0));
+  EXPECT_GT(height, 0.10f);
+  EXPECT_LT(height, vehicle_height);
 }
 
 TEST(GroundLayers, LowerVerticalFaceDoesNotBecomeAnUpperDeckObstacle)
