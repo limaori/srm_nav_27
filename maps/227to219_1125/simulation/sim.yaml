@@ -1,6 +1,5 @@
 world: srm_empty
-world_sdf: world.sdf
-navigation_map: ../227to219_1125.yaml
+world_sdf: /home/srm/srm_nav_27/maps/227to219_1125/simulation/world.sdf
 gui_config: ''
 gui: false
 robot:
