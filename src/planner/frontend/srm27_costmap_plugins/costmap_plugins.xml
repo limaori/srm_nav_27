@@ -3,5 +3,8 @@
     <class type="srm27_nav_costmap::IntensityVoxelLayer"     base_class_type="nav2_costmap_2d::Layer">
       <description>Similar to obstacle costmap, but uses 3D voxel grid to store data.</description>
     </class>
+    <class type="srm27_nav_costmap::PassageLayer" base_class_type="nav2_costmap_2d::Layer">
+      <description>Configuration-space obstacle costs for aligned passage traversal.</description>
+    </class>
   </library>
 </class_libraries>

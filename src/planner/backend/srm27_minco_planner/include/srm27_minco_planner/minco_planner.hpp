@@ -114,6 +114,7 @@ private:
 
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double esdf_footprint_offset_{0.0};
 
   // ---- 参数值 ----
   std::string map_frame_{"map"};

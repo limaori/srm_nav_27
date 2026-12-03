@@ -18,6 +18,7 @@
 #include <Eigen/Core>
 #include <atomic>
 #include <cstdint>
+#include <geometry_msgs/msg/polygon_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
@@ -34,16 +35,14 @@
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
 
-#include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
+#include "srm27_map_core/esdf_2d.hpp"
+#include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_minco_controller/diagnostics.hpp"
-#include "srm27_minco_pipeline/planning_worker.hpp"
-#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
-#include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_controller/passage_preview.hpp"
 #include "srm27_minco_controller/state_adapter.hpp"
 #include "srm27_minco_controller/terminal_stop.hpp"
 #include "srm27_minco_controller/yaw_policy.hpp"
-#include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_minco_core/minco_optimizer.hpp"
 #include "srm27_minco_core/mpc_solver.hpp"
 #include "srm27_minco_core/recovery_decider.hpp"
@@ -51,6 +50,9 @@
 #include "srm27_minco_core/tracking_reference.hpp"
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
+#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
+#include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_pipeline/planning_worker.hpp"
 
 namespace srm27_minco_controller
 {
@@ -117,7 +119,8 @@ private:
   /// \brief 取回并提交后台规划结果。
   ///
   /// `_state` 只用于规划失败时的脱困分诊（读自身净空），不参与轨迹提交。
-  void refreshExternalTrajectory(const srm27_minco_core::State2D & state, double now_stamp);
+  void refreshExternalTrajectory(
+    const srm27_minco_core::State2D & state, double now_stamp, double linear_speed);
   void harvestPlanningResult(const State2D & _state, double _now_stamp);
 
   /// \brief 把里程计坐标系下的路径转换到规划坐标系。
@@ -184,6 +187,28 @@ private:
 
   /// \brief 在读取输入之前清理控制调用长时间中断后留下的恢复状态。
   bool abortStaleRecovery(double _now_stamp, double _call_gap_sec);
+
+  double passageSpeedLimit(const rclcpp::Time & stamp);
+  void releasePassage(const rclcpp::Time & stamp);
+  Eigen::Vector2d centerInPassage(
+    const Eigen::Vector2d & velocity, const Eigen::Vector2d & measured_velocity,
+    bool escaping = false) const;
+
+  std::vector<PassageLane> passage_lanes_;
+  std::vector<PassageLane> passage_walls_;
+  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr
+    passage_rotation_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PolygonStamped>::SharedPtr
+    passage_occupancy_pub_;
+  std::optional<PassagePreview> passage_preview_;
+  bool passage_aligned_{false};
+  bool passage_occupied_{false};
+  double passage_center_error_{0.0};
+  double passage_entrance_gap_{0.0};
+  Eigen::Vector2d passage_normal_{Eigen::Vector2d::UnitY()};
+  double passage_pose_stamp_{-1.0};
+  double passage_yaw_{0.0};
+  double passage_yaw_rate_{0.0};
 
   // 插件与生命周期
   rclcpp_lifecycle::LifecycleNode::WeakPtr parent_{};
@@ -315,6 +340,7 @@ private:
   srm27_minco_core::MincoOptimizerConfig minco_config_{};
   srm27_minco_core::TrajectoryInitializer::Config initializer_config_{};
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double esdf_footprint_offset_{0.0};
   srm27_minco_core::TrackingReferenceConfig reference_config_{};
 
   // 运行状态

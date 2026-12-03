@@ -110,6 +110,12 @@ def _resolve_simulation_scene(context):
         config_file=settings["sim_config_file"], require_map=not _as_bool(settings["slam"]))
     values = {"world": selected.world, "map": str(selected.map_file or ""),
               "sim_config_file": str(selected.scene.path)}
+    has_passages = bool(selected.scene.data.get("passage_lanes"))
+    if has_passages and not settings["mux_spin_topic"]:
+        raise ValueError("狗洞地图需要 rotation_cmd 输入以仲裁底盘航向")
+    values["passage_rotation_enabled"] = str(has_passages)
+    values["selected_spin_topic"] = (
+        "passage/rotation_cmd" if has_passages else settings["mux_spin_topic"])
     for axis, value in zip(("x", "y", "yaw"), selected.origin):
         name = f"map_to_odom_{axis}"
         values[name] = settings[name] or str(value)
@@ -435,6 +441,25 @@ class SimPlannerSmootherParams(RewrittenYaml):
 
         if trajectory_source:
             follow["trajectory_source"] = trajectory_source
+
+        if lanes := scene_config.get("passage_lanes"):
+            if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
+                raise ValueError("狗洞通行图层要求本入口同时启动底盘控制")
+            follow["passage"] = {"lanes": [float(value) for lane in lanes for value in lane]}
+            if walls := scene_config.get("passage_wall_limits"):
+                follow["passage"]["wall_limits"] = [float(value) for wall in walls for value in wall]
+            follow["safety"]["use_center_space_costmap"] = True
+            size = max(geometry["chassis"]["size_xy"])
+            # 对齐允许 ±0.05 rad，按该范围内最大的车体投影加静态余量。
+            half_extent = size / 2 * (math.cos(0.05) + math.sin(0.05)) + 0.005
+            for name in ("local_costmap", "global_costmap"):
+                costmap = config[name][name]["ros__parameters"]
+                costmap["plugins"].append("passage_layer")
+                costmap["passage_layer"] = {
+                    "plugin": "srm27_nav_costmap::PassageLayer",
+                    "half_extent": half_extent,
+                    "lanes": [float(value) for lane in lanes for value in lane],
+                }
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
@@ -763,8 +788,18 @@ def generate_launch_description():
             "nav_topic": mux_nav_topic,
             # 决策层底盘自转（只取 angular.z）：与实车链同名同义。仿真里
             # --chassis-spin / scripts/manual/spin_control.sh 发的就是这个话题。
-            "spin_topic": mux_spin_topic,
+            "spin_topic": LaunchConfiguration("selected_spin_topic", default=mux_spin_topic),
         }.items(),
+    )
+
+    passage_rotation = Node(
+        package="srm27_nav_tools",
+        executable="passage_rotation.py",
+        namespace=namespace,
+        condition=IfCondition(LaunchConfiguration("passage_rotation_enabled")),
+        parameters=[{"use_sim_time": use_sim_time, "upstream_topic": mux_spin_topic}],
+        remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
+        output="screen",
     )
 
     rviz_cmd = IncludeLaunchDescription(
@@ -1116,6 +1151,7 @@ def generate_launch_description():
     ld.add_action(start_simulation_odometry)
     ld.add_action(start_gimbal_spin_gate)
     ld.add_action(bringup_cmd)
+    ld.add_action(passage_rotation)
     ld.add_action(chassis_control_cmd)
     ld.add_action(rviz_cmd)
 

@@ -231,6 +231,8 @@ zlio:
   ros__parameters:
     # Gazebo 本地 IMU 源支持可靠传输，ZLIO 预积分要求时间连续。
     reliable_imu: True
+    # 10 cm 输出体素会让地面、梁底和前缘共用一个代表点。配准滤波尺度保持原值。
+    output_resolution: 0.035
 
 zlio_bridge:
   ros__parameters:

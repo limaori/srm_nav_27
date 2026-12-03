@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# Copyright 2026 SRM
+# SPDX-License-Identifier: Apache-2.0
+
+"""在导航、窄段脱困和决策自转之间仲裁底盘航向。"""
+
+import math
+import time
+
+from action_msgs.msg import GoalStatus, GoalStatusArray
+from geometry_msgs.msg import PolygonStamped, Twist, TwistStamped
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
+
+
+class PassageRotation(Node):
+    def __init__(self):
+        super().__init__("passage_rotation")
+        upstream = self.declare_parameter("upstream_topic", "rotation_cmd").value
+        self.output = self.create_publisher(Twist, "passage/rotation_cmd", 1)
+        self.upstream = None
+        self.override = None
+        self.follow_goal = None
+        self.occupied_region = None
+        self.recovering = False
+        self.odometry_ready = False
+        self.pose_buffer = Buffer(node=self)
+        self.pose_listener = TransformListener(self.pose_buffer, self)
+        self.create_subscription(Odometry, "lidar_odometry", self.on_odometry, 1)
+        self.create_subscription(Twist, upstream, self.on_upstream, 1)
+        self.create_subscription(TwistStamped, "passage/rotation_override", self.on_override, 1)
+        self.create_subscription(PolygonStamped, "passage/occupied_region", self.on_occupied, 1)
+        status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            GoalStatusArray, "follow_path/_action/status", self.on_follow_path, status_qos)
+        self.create_subscription(GoalStatusArray, "backup/_action/status", self.on_backup, status_qos)
+        self.create_timer(0.04, self.publish_selected, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def on_odometry(self, msg):
+        # 首次 LIO 定位前自转会让地图锚点朝向偏离出生朝向。
+        if msg.header.frame_id and (msg.header.stamp.sec or msg.header.stamp.nanosec):
+            self.odometry_ready = True
+
+    def on_follow_path(self, msg):
+        executing = (status.goal_info for status in msg.status_list
+                     if status.status == GoalStatus.STATUS_EXECUTING)
+        newest = max(executing, key=lambda goal: Time.from_msg(goal.stamp).nanoseconds, default=None)
+        if newest != self.follow_goal:
+            self.follow_goal = newest
+            self.override = None
+            self.publish_selected()
+
+    def on_backup(self, msg):
+        self.recovering = any(s.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING,
+                                           GoalStatus.STATUS_CANCELING) for s in msg.status_list)
+        if self.recovering:
+            self.override = None
+            self.publish_selected()
+
+    def on_upstream(self, msg):
+        self.upstream = (time.monotonic(), msg.angular.z) if math.isfinite(msg.angular.z) else None
+        self.publish_selected()
+
+    def on_override(self, msg):
+        if self.recovering or self.follow_goal is None:
+            return
+        stamp = Time.from_msg(msg.header.stamp)
+        if stamp < Time.from_msg(self.follow_goal.stamp):
+            return
+        if msg.header.frame_id and math.isfinite(msg.twist.angular.z):
+            self.override = (time.monotonic(), stamp, msg.twist.angular.z)
+        else:
+            self.override = None
+        self.publish_selected()
+
+    def on_occupied(self, msg):
+        points = msg.polygon.points
+        age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
+        if msg.header.frame_id and len(points) == 4 and -0.05 <= age <= 0.25:
+            self.occupied_region = (
+                msg.header.frame_id, min(p.x for p in points), max(p.x for p in points),
+                min(p.y for p in points), max(p.y for p in points))
+
+    def occupied_rotation(self):
+        if self.occupied_region is None:
+            return None
+        frame, xmin, xmax, ymin, ymax = self.occupied_region
+        try:
+            pose = self.pose_buffer.lookup_transform(frame, "base_link", Time())
+        except TransformException:
+            return 0.0
+        age = (self.get_clock().now() - Time.from_msg(pose.header.stamp)).nanoseconds / 1e9
+        if age < -0.05 or age > 0.25:
+            return 0.0
+        p = pose.transform.translation
+        if not (xmin <= p.x <= xmax and ymin <= p.y <= ymax):
+            self.occupied_region = None
+            return None
+        # 车身未离开窄段时，取消或 BackUp 只改变平移的控制者。
+        q = pose.transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
+        return max(-1.5, min(1.5, -3.0 * math.remainder(yaw, math.pi)))
+
+    def publish_selected(self):
+        now = time.monotonic()
+        command = Twist()
+        if not self.odometry_ready:
+            self.output.publish(command)
+            return
+        if self.follow_goal is not None and not self.recovering and self.override is not None:
+            receipt, stamp, wz = self.override
+            age = (self.get_clock().now() - stamp).nanoseconds / 1e9
+            if now - receipt <= 0.25 and -0.05 <= age <= 0.25:
+                command.angular.z = wz
+                self.output.publish(command)
+                return
+        occupied = self.occupied_rotation()
+        if occupied is not None:
+            command.angular.z = occupied
+        elif self.upstream is not None and now - self.upstream[0] <= 0.25:
+            command.angular.z = self.upstream[1]
+        self.output.publish(command)
+
+
+def main():
+    rclpy.init()
+    node = PassageRotation()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

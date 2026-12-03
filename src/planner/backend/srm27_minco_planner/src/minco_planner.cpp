@@ -92,7 +92,7 @@ void MincoPlanner::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
-  costmap_config.occupied_cost_threshold = 253;
+  costmap_config.occupied_cost_threshold = esdf_footprint_offset_ > 0.0 ? 252 : 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw std::runtime_error("MincoPlanner: costmap adapter: " + reason);
   }
@@ -190,6 +190,7 @@ void MincoPlanner::loadParameters()
   declare("safety.robot_radius", 0.33);
   declare("safety.clearance_margin", 0.05);
   declare("safety.unknown_is_obstacle", true);
+  declare("safety.use_center_space_costmap", false);
   declare("safety.braking_deceleration", 0.0);
   declare("safety.reaction_latency", 0.0);
 
@@ -258,6 +259,10 @@ void MincoPlanner::loadParameters()
   get("safety.robot_radius", minco_config_.robot_radius);
   get("safety.clearance_margin", minco_config_.clearance_margin);
   get("safety.unknown_is_obstacle", esdf_config_.unknown_is_seed);
+  bool use_center_space_costmap = false;
+  get("safety.use_center_space_costmap", use_center_space_costmap);
+  esdf_footprint_offset_ =
+    use_center_space_costmap ? minco_config_.robot_radius + minco_config_.clearance_margin : 0.0;
 
   double braking = 0.0;
   double reaction = 0.0;
@@ -742,7 +747,7 @@ void MincoPlanner::tick()
     state.sample_stamp - esdf_->stamp() < 0.5 * validator_config_.map_timeout;
   if (!reuse_esdf) {
     auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
-    if (!esdf->build(snapshot, esdf_config_)) {
+    if (!esdf->build(snapshot, esdf_config_, esdf_footprint_offset_)) {
       RCLCPP_WARN_THROTTLE(
         node->get_logger(), *clock_, 2000, "MincoPlanner: 距离场构建失败");
       return;

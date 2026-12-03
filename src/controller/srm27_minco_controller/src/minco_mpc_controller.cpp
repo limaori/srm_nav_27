@@ -85,6 +85,7 @@ constexpr int kDiagnosticWarn = 1;
 /// **已知限制**：取消后重新下发**完全相同坐标**的目标会得到同一个会话编号，
 /// 无法与普通路径刷新区分；真正的 Action 级会话守护属于方案 §8.3 的 P4 工作。
 constexpr double kGoalChangeThresholdMeters = 0.10;
+constexpr double kPassagePlanSpeed = 0.55;
 
 }  // namespace
 
@@ -116,6 +117,50 @@ void MincoMpcController::configure(
     throw MincoMpcControllerError("MincoMpcController: " + reason);
   }
 
+  const auto passage_param = plugin_name_ + ".passage.lanes";
+  declare_parameter_if_not_declared(
+    node, passage_param, rclcpp::ParameterValue(std::vector<double>{}));
+  const auto lanes = node->get_parameter(passage_param).as_double_array();
+  if (lanes.size() % 4 != 0) {
+    throw MincoMpcControllerError(
+      "passage.lanes expects [xmin, xmax, center_y, half_width] groups");
+  }
+  passage_lanes_.clear();
+  for (std::size_t i = 0; i < lanes.size(); i += 4) {
+    if (
+      !std::all_of(
+        lanes.begin() + i, lanes.begin() + i + 4,
+        [](double value) { return std::isfinite(value); }) ||
+      lanes[i] >= lanes[i + 1] || lanes[i + 3] <= 0.0) {
+      throw MincoMpcControllerError("invalid passage lane dimensions");
+    }
+    passage_lanes_.push_back({lanes[i], lanes[i + 1], lanes[i + 2], lanes[i + 3]});
+  }
+  const auto wall_param = plugin_name_ + ".passage.wall_limits";
+  declare_parameter_if_not_declared(
+    node, wall_param, rclcpp::ParameterValue(std::vector<double>{}));
+  const auto walls = node->get_parameter(wall_param).as_double_array();
+  passage_walls_ = passage_lanes_;
+  if (!walls.empty()) {
+    if (walls.size() != 2 * passage_walls_.size()) {
+      throw MincoMpcControllerError("passage.wall_limits expects two values per lane");
+    }
+    for (std::size_t i = 0; i < passage_walls_.size(); ++i) {
+      const double first = walls[2 * i], last = walls[2 * i + 1];
+      if (!std::isfinite(first) || !std::isfinite(last) || first >= last) {
+        throw MincoMpcControllerError("invalid passage wall limits");
+      }
+      passage_walls_[i][0] = first;
+      passage_walls_[i][1] = last;
+    }
+  }
+  if (!passage_lanes_.empty()) {
+    passage_rotation_pub_ =
+      node->create_publisher<geometry_msgs::msg::TwistStamped>("passage/rotation_override", 1);
+    passage_occupancy_pub_ =
+      node->create_publisher<geometry_msgs::msg::PolygonStamped>("passage/occupied_region", 1);
+  }
+
   StateAdapter::Config state_config;
   state_config.odometry_topic = odom_topic_;
   state_config.base_frame = base_frame_;
@@ -130,6 +175,7 @@ void MincoMpcController::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
+  costmap_config.occupied_cost_threshold = esdf_footprint_offset_ > 0.0 ? 252 : 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw MincoMpcControllerError("MincoMpcController: costmap adapter: " + reason);
   }
@@ -382,6 +428,7 @@ bool MincoMpcController::loadParameters(std::string * _reason)
   declare("safety.robot_radius", 0.33);
   declare("safety.clearance_margin", 0.05);
   declare("safety.unknown_is_obstacle", true);
+  declare("safety.use_center_space_costmap", false);
   declare("safety.braking_deceleration", 0.0);
   // 有效反应延迟（s）。<=0 表示退化为使用 state_timeout。
   declare("safety.reaction_latency", 0.0);
@@ -520,6 +567,10 @@ bool MincoMpcController::loadParameters(std::string * _reason)
   node->get_parameter(name + ".safety.robot_radius", minco_config_.robot_radius);
   node->get_parameter(name + ".safety.clearance_margin", minco_config_.clearance_margin);
   node->get_parameter(name + ".safety.unknown_is_obstacle", esdf_config_.unknown_is_seed);
+  const bool use_center_space_costmap =
+    node->get_parameter(name + ".safety.use_center_space_costmap").as_bool();
+  esdf_footprint_offset_ =
+    use_center_space_costmap ? minco_config_.robot_radius + minco_config_.clearance_margin : 0.0;
   node->get_parameter(name + ".safety.braking_deceleration", braking_deceleration_);
   node->get_parameter(name + ".safety.reaction_latency", reaction_latency_);
 
@@ -715,6 +766,10 @@ bool MincoMpcController::configureSolver(std::string * _reason)
 void MincoMpcController::activate()
 {
   active_ = true;
+  if (passage_rotation_pub_) {
+    passage_rotation_pub_->on_activate();
+    passage_occupancy_pub_->on_activate();
+  }
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
   goal_epoch_ = 0;
   build_start_stamp_ = -1.0;
@@ -762,6 +817,13 @@ void MincoMpcController::activate()
 void MincoMpcController::deactivate()
 {
   active_ = false;
+  if (passage_rotation_pub_) {
+    if (auto node = parent_.lock()) {
+      releasePassage(node->now());
+    }
+    passage_rotation_pub_->on_deactivate();
+    passage_occupancy_pub_->on_deactivate();
+  }
   if (path_request_pub_) {
     path_request_pub_->on_deactivate();
   }
@@ -797,6 +859,8 @@ void MincoMpcController::deactivate()
 void MincoMpcController::cleanup()
 {
   deactivate();
+  passage_rotation_pub_.reset();
+  passage_occupancy_pub_.reset();
   worker_.clear();
   path_request_pub_.reset();
   external_trajectory_sub_.reset();
@@ -885,6 +949,9 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
   }
 
   if (new_goal) {
+    if (auto node = parent_.lock(); node && !passage_occupied_) {
+      releasePassage(node->now());
+    }
     // 新会话：作废轨迹、热启动、重规划状态、终点急停与参考进度。
     ++goal_epoch_;
     replan_manager_.reset();
@@ -1023,7 +1090,7 @@ void MincoMpcController::refreshMap(double _stamp)
     _stamp - esdf_->stamp() < 0.5 * map_timeout_;
   if (!diagnostics_.esdf_reused) {
     auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
-    if (!esdf->build(snapshot, esdf_config_)) {
+    if (!esdf->build(snapshot, esdf_config_, esdf_footprint_offset_)) {
       RCLCPP_WARN_THROTTLE(
         (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
         "MincoMpcController: 距离场建立失败");
@@ -1225,7 +1292,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::makeEscapeCommand(
 {
   // 逃逸和正常跟踪使用同一个命令坐标系；fakeyaw 链只在下游旋转一次。
   // 脱困期间也不再否决底盘 wz：自转只归决策层的 rotation_cmd。
-  Eigen::Vector2d velocity_odom = _escape_velocity;
+  Eigen::Vector2d velocity_odom = centerInPassage(_escape_velocity, _state.velocity, true);
   diagnostics_.applied_speed_scale = 1.0;
   // 2026-11-26：云台转速与导航平移**完全解耦**。平移上限只取配置值，不再按
   // state.omega（云台 yaw 转速）收缩；MINCO 也不控制云台转速（wz 恒 0，自转走
@@ -1622,19 +1689,20 @@ void MincoMpcController::requestReplan(
   worker_.submit(planning_request);
 }
 
-void MincoMpcController::refreshExternalTrajectory(const State2D & state, double now_stamp)
+void MincoMpcController::refreshExternalTrajectory(
+  const State2D & state, double now_stamp, double linear_speed)
 {
   const double now_steady = steadyNow();
-  if (path_request_.max_linear_speed != limits_.max_linear_speed ||
-    path_request_.max_linear_accel != limits_.max_linear_accel)
-  {
+  if (
+    path_request_.max_linear_speed != linear_speed ||
+    path_request_.max_linear_accel != limits_.max_linear_accel) {
     ++path_request_.path_version;
     last_path_request_steady_ = -1.0;
   }
   const bool request_due = now_steady - last_path_request_steady_ >= 0.1;
   if (request_due) {
     path_request_.goal_epoch = goal_epoch_;
-    path_request_.max_linear_speed = limits_.max_linear_speed;
+    path_request_.max_linear_speed = linear_speed;
     path_request_.max_linear_accel = limits_.max_linear_accel;
     path_request_pub_->publish(path_request_);
     last_path_request_steady_ = now_steady;
@@ -1872,6 +1940,134 @@ geometry_msgs::msg::TwistStamped MincoMpcController::stopCommand(
   return command;
 }
 
+void MincoMpcController::releasePassage(const rclcpp::Time & stamp)
+{
+  if (!passage_preview_) {
+    return;
+  }
+  passage_preview_.reset();
+  passage_aligned_ = false;
+  passage_occupied_ = false;
+  passage_pose_stamp_ = -1.0;
+  passage_yaw_rate_ = 0.0;
+  geometry_msgs::msg::TwistStamped release;
+  release.header.stamp = stamp;
+  passage_rotation_pub_->publish(release);
+}
+
+Eigen::Vector2d MincoMpcController::centerInPassage(
+  const Eigen::Vector2d & velocity, const Eigen::Vector2d & measured_velocity, bool escaping) const
+{
+  if (!passage_preview_ || (!passage_occupied_ && (escaping || passage_entrance_gap_ > 0.95))) {
+    return velocity;
+  }
+  const Eigen::Vector2d axis(passage_normal_.y(), -passage_normal_.x());
+  double longitudinal = axis.dot(velocity);
+  const double entry_speed = std::sqrt(1.4 * std::max(0.0, passage_entrance_gap_ - 0.39));
+  if (
+    !escaping && (!passage_aligned_ || std::abs(passage_center_error_) > 0.025) &&
+    longitudinal * passage_preview_->direction > 0.0) {
+    longitudinal = std::clamp(longitudinal, -entry_speed, entry_speed);
+  }
+  const double lateral = std::clamp(
+    -2.5 * passage_center_error_ - 0.25 * passage_normal_.dot(measured_velocity), -0.18, 0.18);
+  return longitudinal * axis + lateral * passage_normal_;
+}
+
+double MincoMpcController::passageSpeedLimit(const rclcpp::Time & stamp)
+{
+  const double unrestricted = limits_.max_linear_speed;
+  if (!passage_rotation_pub_) {
+    return unrestricted;
+  }
+  const auto waitForHeading = [&]() {
+    if (!passage_preview_) {
+      return unrestricted;
+    }
+    passage_aligned_ = false;
+    geometry_msgs::msg::TwistStamped hold;
+    hold.header.stamp = stamp;
+    hold.header.frame_id = "base_link";
+    passage_rotation_pub_->publish(hold);
+    return 0.0;
+  };
+  geometry_msgs::msg::TransformStamped tf;
+  double planning_yaw;
+  try {
+    // 导航速度可以用云台系，窄段约束的角度始终来自真实底盘。
+    tf = tf_->lookupTransform("map", "base_link", tf2::TimePointZero);
+    planning_yaw = tf2::getYaw(
+      tf_->lookupTransform("map", planning_frame_, tf2::TimePointZero).transform.rotation);
+  } catch (const tf2::TransformException &) {
+    return waitForHeading();
+  }
+  const rclcpp::Time pose_stamp(tf.header.stamp, stamp.get_clock_type());
+  const double age = (stamp - pose_stamp).seconds();
+  if (age < -0.05 || age > 0.25) {
+    return waitForHeading();
+  }
+
+  const double x = tf.transform.translation.x, y = tf.transform.translation.y;
+  std::optional<PassagePreview> preview;
+  if (passage_preview_ && overlapsPassage(passage_walls_[passage_preview_->lane], x, y)) {
+    // 车身占用窄段时，即使重规划或开始脱困也须保持航向，直至完全退出。
+    passage_occupied_ = true;
+    preview = passage_preview_;
+    preview->distance = 0.0;
+  } else {
+    passage_occupied_ = false;
+    const std::lock_guard<std::mutex> lock(path_mutex_);
+    if (!recovery_decider_.isRecovering() && raw_path_.header.frame_id == "map") {
+      preview = previewPassage(raw_path_, passage_lanes_, x, y);
+    }
+  }
+  if (!preview) {
+    releasePassage(stamp);
+    return unrestricted;
+  }
+
+  const double pi = std::acos(-1.0);
+  const double yaw = tf2::getYaw(tf.transform.rotation);
+  const double dt = pose_stamp.seconds() - passage_pose_stamp_;
+  if (dt > 0.0) {
+    passage_yaw_rate_ = passage_pose_stamp_ >= 0.0 && dt < 0.25
+                          ? std::remainder(yaw - passage_yaw_, 2.0 * pi) / dt
+                          : 0.0;
+    passage_pose_stamp_ = pose_stamp.seconds();
+    passage_yaw_ = yaw;
+  }
+  const auto & lane = passage_walls_[preview->lane];
+  passage_center_error_ = y - lane[2];
+  passage_entrance_gap_ = preview->direction > 0 ? lane[0] - x : x - lane[1];
+  passage_normal_ = {std::sin(planning_yaw), std::cos(planning_yaw)};
+  const double error = std::remainder(yaw, pi);
+  passage_aligned_ = passage_preview_.has_value() &&
+                     std::abs(error) < (passage_aligned_ ? 0.05 : 0.027) &&
+                     std::abs(passage_yaw_rate_) < (passage_aligned_ ? 0.15 : 0.09);
+  passage_preview_ = preview;
+  geometry_msgs::msg::TwistStamped rotation;
+  rotation.header.stamp = stamp;
+  rotation.header.frame_id = "base_link";
+  rotation.twist.angular.z = std::clamp(-3.0 * error - 0.15 * passage_yaw_rate_, -1.5, 1.5);
+  passage_rotation_pub_->publish(rotation);
+  if (passage_occupied_) {
+    // 将当前车身占用范围交给航向仲裁，FollowPath 结束后它仍能守到车身退出。
+    geometry_msgs::msg::PolygonStamped region;
+    region.header.stamp = stamp;
+    region.header.frame_id = "map";
+    region.polygon.points.resize(4);
+    for (std::size_t i = 0; i < region.polygon.points.size(); ++i) {
+      region.polygon.points[i].x =
+        i == 0 || i == 3 ? lane[0] - kPassageHalfLength : lane[1] + kPassageHalfLength;
+      region.polygon.points[i].y = lane[2] + (i < 2 ? -lane[3] : lane[3]);
+    }
+    passage_occupancy_pub_->publish(region);
+  }
+
+  // 车头抵达窄段前留足制动距离，横向置中与纵向限速分别计算。
+  return std::min(unrestricted, passage_occupied_ ? 0.32 : kPassagePlanSpeed);
+}
+
 geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   const geometry_msgs::msg::PoseStamped & _pose, const geometry_msgs::msg::Twist & _velocity,
   nav2_core::GoalChecker * _goal_checker)
@@ -1925,6 +2121,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       // 本次 FollowPath 也就此结束，下一次调用属于"新的尝试"，必须重新获得完整宽限，
       // 否则恢复行为刚结束就会因为沿用旧计时而在毫秒级再次失败。
       build_start_stamp_ = -1.0;
+      if (!passage_occupied_) {
+        releasePassage(node->now());
+      }
       throw MincoMpcControllerError("MincoMpcController: " + _reason);
     }
     return command;
@@ -2008,9 +2207,15 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // （wz 只归决策层 rotation_cmd），降速档 safety.narrow_linear_speed 一并删除；
   // 平移限速仍由上面的配置上限与下面的净空限幅负责。
 
+  const double passage_speed = passageSpeedLimit(node->now());
+  // 实测车速超过入洞上限时，执行侧先减速，规划侧仍须接受当前车速作为初始状态。
+  const double planning_speed = passage_preview_ && state.velocity.norm() < kPassagePlanSpeed
+                                  ? std::min(planar.speed, kPassagePlanSpeed)
+                                  : planar.speed;
+
   // 5) 取回后台结果（失败会触发脱困判定，所以需要当前状态）。
   if (path_request_pub_) {
-    refreshExternalTrajectory(state, now_stamp);
+    refreshExternalTrajectory(state, now_stamp, planning_speed);
   } else {
     harvestPlanningResult(state, now_stamp);
   }
@@ -2025,6 +2230,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     if (updateRecovery(state, now_stamp, node, &escape_command)) {
       diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
       publishDiagnostics(node, diagnostics_, now_stamp);
+      if (!passage_occupied_) {
+        releasePassage(node->now());
+      }
       return escape_command;
     }
   }
@@ -2057,7 +2265,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
 
   // 7) 重规划请求。
   if (!path_request_pub_) {
-    requestReplan(state, planar, now_stamp, control_begin);
+    requestReplan(
+      state, PlanarCommandLimits{planning_speed, planar.accel}, now_stamp, control_begin);
   }
 
   // 8) 终点停车必须使用 Nav2 实测位姿，与目标检查器的成功区域一致。
@@ -2107,6 +2316,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   if (!trajectory) {
     if (at_goal_stop_) {
       // 受控停车：不算控制失败，不计入建轨宽限，也不会抛异常把成功判成失败。
+      releasePassage(node->now());
       return stopCommand(node, "at_goal", now_stamp);
     }
     return fail("no validated trajectory available yet");
@@ -2229,6 +2439,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
 
   // 13) 输出前检查：合速度、自转与相对上一条命令的变化量。
   diagnostics_.applied_speed_scale = 1.0;
+  velocity_odom = centerInPassage(velocity_odom, state.velocity);
+  velocity_command = velocityInCommandFrame(velocity_odom, yaw_at_actuation, command_frame_mode_);
   const double speed = velocity_command.norm();
   if (speed > planar.speed) {
     const double scale = planar.speed / speed;
@@ -2253,6 +2465,10 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       velocity_odom = previous_odom + delta.normalized() * max_delta;
       velocity_command = velocityInCommandFrame(velocity_odom, yaw_at_actuation, command_frame_mode_);
     }
+  }
+  if (velocity_odom.norm() > passage_speed) {
+    velocity_odom *= passage_speed / velocity_odom.norm();
+    velocity_command = velocityInCommandFrame(velocity_odom, yaw_at_actuation, command_frame_mode_);
   }
   // Check the actual command's braking path as well as the nominal MINCO path.
   const auto execution_clearance = esdf_->query(measured_position.x(), measured_position.y());

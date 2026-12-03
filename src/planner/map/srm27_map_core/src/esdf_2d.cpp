@@ -146,6 +146,11 @@ double Esdf2D::signedFromEdt(double _edt_sq, bool _occupied) const
 
 bool Esdf2D::build(const GridSnapshot & _snapshot, const Config & _config)
 {
+  return build(_snapshot, _config, 0.0);
+}
+
+bool Esdf2D::build(const GridSnapshot & _snapshot, const Config & _config, double _footprint_offset)
+{
   valid_ = false;
   has_seed_ = false;
   signed_distance_.clear();
@@ -155,7 +160,9 @@ bool Esdf2D::build(const GridSnapshot & _snapshot, const Config & _config)
   if (!_snapshot.valid()) {
     return false;
   }
-  if (!std::isfinite(_config.no_obstacle_distance) || _config.no_obstacle_distance <= 0.0) {
+  if (!std::isfinite(_config.no_obstacle_distance) || _config.no_obstacle_distance <= 0.0 ||
+    !std::isfinite(_footprint_offset) || _footprint_offset < 0.0)
+  {
     return false;
   }
 
@@ -202,8 +209,8 @@ bool Esdf2D::build(const GridSnapshot & _snapshot, const Config & _config)
       continue;
     }
     const bool occupied = obstacle_seed[i];
-    signed_distance_[i] =
-      occupied ? signedFromEdt(dist_to_free[i], true) : signedFromEdt(dist_to_obstacle[i], false);
+    signed_distance_[i] = _footprint_offset +
+      (occupied ? signedFromEdt(dist_to_free[i], true) : signedFromEdt(dist_to_obstacle[i], false));
   }
 
   valid_ = true;

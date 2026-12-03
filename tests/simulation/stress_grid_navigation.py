@@ -12,7 +12,7 @@ import time
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, Twist, TwistStamped
 from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
@@ -116,9 +116,10 @@ class Trace:
         self.subscribe(DiagnosticArray, "FollowPath/diagnostics", self.diagnostic)
         self.subscribe(DiagnosticArray, "planning/diagnostics", self.planner_diagnostic)
         self.subscribe(DiagnosticArray, "fake_vel_transform/diagnostics", self.transform_diagnostic)
-        for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd"):
+        for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd", "passage/rotation_cmd"):
             self.subscribe(Twist, topic, lambda m, name=topic: self.command(name, m))
-        for name in ("navigate_to_pose", "navigate_through_poses", "backup", "srm27_behavior"):
+        self.subscribe(TwistStamped, "passage/rotation_override", self.passage_override)
+        for name in ("navigate_to_pose", "navigate_through_poses", "follow_path", "backup", "srm27_behavior"):
             self.subscribe(GoalStatusArray, name + "/_action/status",
                            lambda m, action=name: self.action_status(action, m), qos)
         if check_zlio:
@@ -278,6 +279,10 @@ class Trace:
         v = [message.linear.x, message.linear.y, message.angular.z]
         self.cmd[name].append((self.now, *v))
         self.event("command", topic=name, velocity=v)
+
+    def passage_override(self, msg):
+        self.event("passage_override", active=bool(msg.header.frame_id),
+                   stamp=stamp(msg), wz=msg.twist.angular.z)
 
     def request(self, msg):
         if not msg.path.poses:
@@ -731,6 +736,29 @@ def autonomous(trace, result, seconds):
     result["patrol_motion"] = trace.segment(start_sim, trace.now)
 
 
+def observe_passage(trace, section):
+    beam_start, beam_end, center_y, half_width = section
+    rear_clearance = 0.30
+    origin_side = 0
+    beam_samples = 0
+    for _, xy, *_ in trace.samples:
+        x, y = xy
+        if abs(y - center_y) >= half_width:
+            origin_side = 0
+            beam_samples = 0
+            continue
+        side = -1 if x < beam_start - rear_clearance else (
+            1 if x > beam_end + rear_clearance else 0)
+        if side and origin_side and side != origin_side and beam_samples:
+            return {"crossed": True, "direction": side, "beam_samples": beam_samples}
+        if side:
+            origin_side = side
+            beam_samples = 0
+        elif origin_side and beam_start <= x <= beam_end:
+            beam_samples += 1
+    return {"crossed": False, "direction": 0, "beam_samples": beam_samples}
+
+
 def acceptance(result):
     def reached(leg):
         speed = leg["post_result_peak_speed_mps"]
@@ -813,10 +841,21 @@ def main():
     parser.add_argument("--settle", type=float, default=0.0)
     parser.add_argument("--check-zlio", action="store_true")
     parser.add_argument("--goal", type=float, nargs=2, action="append")
+    parser.add_argument("--route-timeout", type=float, default=34)
     parser.add_argument("--park-seconds", type=float, default=0.8)
+    parser.add_argument("--require-passage", type=float, nargs=4,
+                        metavar=("BEAM_X_MIN", "BEAM_X_MAX", "LANE_Y", "CENTER_TOLERANCE"),
+                        help="route 模式同时要求 Gazebo 真值连续穿过指定梁下截面")
     args = parser.parse_args()
     if not isfinite(args.park_seconds) or args.park_seconds < 0.4:
         parser.error("--park-seconds must be finite and at least 0.4")
+    if not isfinite(args.route_timeout) or args.route_timeout <= 0:
+        parser.error("--route-timeout must be finite and positive")
+    if args.require_passage is not None:
+        xmin, xmax, _, width = args.require_passage
+        if (args.mode != "route" or not all(map(isfinite, args.require_passage))
+                or xmin >= xmax or width <= 0.0):
+            parser.error("--require-passage requires route mode and valid section dimensions")
     name = args.scene.parent.name
     routes = json.loads(Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
     spawn_data = json.loads((args.scene / "goals.json").read_text())["spawn"]
@@ -864,7 +903,8 @@ def main():
             if not args.goal:
                 raise RuntimeError("route mode requires at least one --goal X Y")
             result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target],
-                                       park_seconds=args.park_seconds) for target in args.goal]
+                                       timeout=args.route_timeout, park_seconds=args.park_seconds)
+                              for target in args.goal]
         else:
             autonomous(trace, result, args.seconds)
     except (RuntimeError, subprocess.SubprocessError) as error:
@@ -872,6 +912,10 @@ def main():
     finally:
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
+        if args.require_passage is not None:
+            result["passage"] = observe_passage(trace, args.require_passage)
+            if "error" not in result:
+                result["checks"]["physically_crossed_passage"] = result["passage"]["crossed"]
         if args.check_zlio and result["checks"]:
             if trace.localization_states:
                 result["checks"]["backend_stayed_localized"] = (

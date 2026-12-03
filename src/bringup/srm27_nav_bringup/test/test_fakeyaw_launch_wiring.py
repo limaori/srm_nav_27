@@ -315,6 +315,17 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
         follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
         assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
 
+    lanes = [[2.55, 5.05, 7.76, 0.35]]
+    parameters = read_parameters({"passage_lanes": lanes})
+    follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
+    assert follow["passage"]["lanes"] == lanes[0]
+    assert follow["safety"]["use_center_space_costmap"]
+    assert follow["safety"]["robot_radius"] == radius
+    for name in ("local_costmap", "global_costmap"):
+        costmap = parameters[name][name]["ros__parameters"]
+        assert costmap["plugins"][-2:] == ["inflation_layer", "passage_layer"]
+        assert costmap["passage_layer"]["lanes"] == lanes[0]
+
 
 def test_optional_yastar_and_minisnap_injection():
     """可选规划插件的参数注入：默认不改链路，打开后只替换两段。"""
