@@ -5,7 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 import gzip
 import json
-from math import asin, atan2, cos, hypot, isfinite, sin
+from math import asin, atan2, cos, degrees, hypot, isfinite, sin
 from pathlib import Path
 import subprocess
 import time
@@ -27,6 +27,7 @@ from scipy.ndimage import distance_transform_edt
 from sensor_msgs.msg import Imu, JointState, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -83,10 +84,15 @@ class Trace:
         self.external_validation_results = Counter()
         self.environment = {}
         self.clock_window = []
-        self.tf_buffer = None
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, node)
+        self.check_zlio = check_zlio
+        self.map_corrections = []
+        self.localization_states = Counter()
+        self.localization_latest = None
         self.lio_frames = []
         self.lio_faults = []
-        self.lio_poses = {}
+        self.map_poses = {}
         self.imu_times = defaultdict(list)
         self.joint_yaw = []
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -96,10 +102,13 @@ class Trace:
         self.subscribe(Odometry, "odometry", self.navigation_odometry)
         self.subscribe(Odometry, "chassis_odometry_gt", self.truth_sample)
         self.subscribe(TFMessage, "tf", self.tf_sample)
+        self.subscribe(String, "backend_node/localization_state", self.localization_state, qos)
         self.subscribe(PointCloud2, "livox/lidar", lambda m: self.cloud("raw", m))
         self.subscribe(PointCloud2, "velodyne_points", lambda m: self.cloud("converted", m))
         self.subscribe(PointCloud2, "sensor_scan", lambda m: self.cloud("sensor_scan", m))
         self.subscribe(PointCloud2, "registered_scan", lambda m: self.cloud("registered", m))
+        for topic in ("terrain_map", "terrain_map_ext"):
+            self.subscribe(PointCloud2, topic, lambda m, name=topic: self.cloud(name, m))
         self.subscribe(MincoPathRequest, "planning/follow_path", self.request)
         self.subscribe(MincoTrajectory, "planning/minco_trajectory", self.trajectory)
         self.subscribe(RosPath, "FollowPath/mpc_prediction", self.prediction)
@@ -115,8 +124,6 @@ class Trace:
         if check_zlio:
             from localization_interfaces.msg import FrontendFrame, FrontendSession
 
-            self.tf_buffer = Buffer()
-            self.tf_listener = TransformListener(self.tf_buffer, node)
             self.subscribe(FrontendFrame, "zlio/frame", self.zlio_frame, QoSProfile(depth=64))
             self.subscribe(FrontendSession, "zlio/session", self.zlio_session, qos)
             for topic in ("livox/imu", "livox/imu_saturated"):
@@ -220,18 +227,29 @@ class Trace:
             (self.now, self.xy, self.speed, p["z"], p["yaw"], lateral, clearance, actual_vel, roll, pitch))
         self.event("truth", **p, speed=self.speed, actual_vel=actual_vel.tolist(),
                    lateral=lateral, clearance=clearance, roll=roll, pitch=pitch)
-        if self.tf_buffer is not None:
-            try:
-                tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
-            except TransformException:
-                return
-            t = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
-            if t not in self.lio_poses:
-                self.lio_poses[t] = position(tf.transform.translation)
-                self.event("lio_map_pose", stamp=t, xy=self.lio_poses[t].tolist())
+        try:
+            tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
+        except TransformException:
+            return
+        t = stamp(tf)
+        if t not in self.map_poses:
+            xy = position(tf.transform.translation)
+            angle = yaw(tf.transform.rotation)
+            self.map_poses[t] = (xy, angle)
+            self.event("map_pose", stamp=t, xy=xy.tolist(), yaw=angle)
+
+    def localization_state(self, message):
+        fields = dict(field.split("=", 1) for field in message.data.split(";") if "=" in field)
+        state = fields.get("status", "unknown")
+        self.localization_states[state] += 1
+        self.localization_latest = state
+        self.event("localization_state", **fields)
 
     def tf_sample(self, message):
         for tf in message.transforms:
+            if (tf.header.frame_id, tf.child_frame_id) == ("map", "odom"):
+                self.map_corrections.append(
+                    (stamp(tf), position(tf.transform.translation), yaw(tf.transform.rotation)))
             if tf.child_frame_id not in ("base_link", "gimbal_yaw", "gimbal_yaw_fake"):
                 continue
             t = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
@@ -242,6 +260,8 @@ class Trace:
     def cloud(self, name, message):
         t = message.header.stamp.sec + message.header.stamp.nanosec / 1e9
         self.lidar[name].append(t)
+        if name in ("terrain_map", "terrain_map_ext") and message.width * message.height > 0:
+            self.environment[f"{name}_nonempty"] = self.environment.get(f"{name}_nonempty", 0) + 1
         values = {"name": name, "t": t, "points": message.width * message.height}
         if name == "converted" and len(self.lidar[name]) % 8 == 1 and any(f.name == "time" for f in message.fields):
             offsets = read_points(message, field_names=("time",))["time"]
@@ -365,14 +385,29 @@ class Trace:
                 "commands": {k: {"speed_mps": metrics([hypot(v[1], v[2]) for v in values]),
                                  "yaw_rate_radps": metrics([v[3] for v in values])}
                              for k, values in self.cmd.items()}}
-        if self.tf_buffer is not None:
-            times = np.asarray([row[0] for row in self.samples])
+        times = np.asarray([row[0] for row in self.samples])
+        errors, yaw_errors = [], []
+        if len(times):
             xy = np.asarray([row[1] for row in self.samples])
-            errors = []
-            for t, estimated in self.lio_poses.items():
-                if len(times) and times[0] <= t <= times[-1]:
+            angles = np.unwrap([row[4] for row in self.samples])
+            for t, (estimated, heading) in self.map_poses.items():
+                if times[0] <= t <= times[-1]:
                     truth = [np.interp(t, times, axis) for axis in xy.T]
                     errors.append(float(np.linalg.norm(estimated - truth)))
+                    yaw_errors.append(abs(degrees(wrap(heading - np.interp(t, times, angles)))))
+        correction_pairs = [(a, b) for a, b in zip(self.map_corrections, self.map_corrections[1:])
+                            if b[0] > a[0]]
+        result["map_pose"] = {
+            "xy_error_m": metrics(errors),
+            "yaw_error_deg": metrics(yaw_errors),
+            "map_to_odom_step_m": metrics([float(np.linalg.norm(b[1] - a[1]))
+                                          for a, b in correction_pairs]),
+            "map_to_odom_step_deg": metrics([abs(degrees(wrap(b[2] - a[2])))
+                                            for a, b in correction_pairs]),
+            "backend_states": dict(self.localization_states),
+            "backend_final_state": self.localization_latest,
+        }
+        if self.check_zlio:
             result["zlio"] = {
                 "xy_error_m": metrics(errors),
                 "final_xy_error_m": errors[-1] if errors else None,
@@ -493,7 +528,7 @@ def waypoint_test(trace, to_pose, through, routes, result):
         float(np.linalg.norm(b[7] - a[7]) / (b[0] - a[0]))
         for a, b in zip(transition, transition[1:]) if b[0] - a[0] >= 0.015
     ])
-    if trace.tf_buffer is not None:
+    if trace.check_zlio:
         # RViz 点击发送新的 NavigateToPose 也是通过直接发新目标来抢占当前点击目标。
         _, old, _, _ = begin_goal(trace, to_pose, NavigateToPose, [routes["patrol"][0]])
         trace.wait(lambda: trace.speed >= 1.0 or old.done(), 25, "moving before replacement goal")
@@ -609,7 +644,7 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
                           "first_lethal_delay_s": occupied[0][0] - injected_at if occupied else None,
                           "backup_action_states": recovery, "baseline_lethal_cells": prior_lethal,
                           "first_stopped_delay_s": next((r[0] - injected_at for r in window if r[2] < 0.06), None)}
-    if trace.tf_buffer is not None:
+    if trace.check_zlio:
         from srm27_robot_description import load_geometry
 
         geometry = load_geometry()
@@ -789,7 +824,7 @@ def main():
     rclpy.init()
     ns = "/red_standard_robot1/"
     tf_remaps = ["--ros-args", "-r", "/tf:=" + ns + "tf", "-r", "/tf_static:=" + ns + "tf_static"]
-    node = rclpy.create_node("grid_stress", cli_args=tf_remaps if args.check_zlio else None)
+    node = rclpy.create_node("grid_stress", cli_args=tf_remaps)
     trace = Trace(node, args.output, args.check_zlio)
     to_pose = ActionClient(node, NavigateToPose, trace.ns + "navigate_to_pose")
     through = ActionClient(node, NavigateThroughPoses, trace.ns + "navigate_through_poses")
@@ -804,7 +839,7 @@ def main():
             trace.elapsed(args.settle)
         result["initial"] = pose(trace.truth)
         if args.check_zlio:
-            trace.wait(lambda: len(trace.lio_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
+            trace.wait(lambda: len(trace.map_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
         if args.mode == "spin":
             result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target]) for target in routes["spin"]]
         elif args.mode == "waypoints":
@@ -838,6 +873,9 @@ def main():
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
         if args.check_zlio and result["checks"]:
+            if trace.localization_states:
+                result["checks"]["backend_stayed_localized"] = (
+                    trace.localization_latest == "NORMAL" and trace.localization_states["LOST"] == 0)
             zlio = result["zlio"]
             result["checks"]["zlio_stayed_live"] = (
                 len(zlio["epochs"]) == 1 and not zlio["faults"] and zlio["lidar_updates"] > 0
@@ -845,8 +883,7 @@ def main():
             result["checks"]["localized_with_lidar"] = (
                 zlio["xy_error_m"].get("p95", float("inf")) <= 0.15
                 and set(zlio["truth_subscribers"]) == {node.get_name()})
-        if trace.tf_buffer is not None:
-            trace.tf_listener.unregister()
+        trace.tf_listener.unregister()
         trace.stream.close()
         (args.output / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         node.destroy_node()

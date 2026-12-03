@@ -110,7 +110,10 @@ void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
         } else {
             reason << "prior scan-to-map cannot construct a pose likelihood: ";
         }
-        reason << qualitySummary(observation.registration.quality);
+        reason << qualitySummary(observation.registration.quality)
+               << ", converged=" << (observation.registration.converged ? "true" : "false")
+               << ", iterations=" << observation.registration.iterations
+               << ", information_rank=" << observation.registration.measurement_information.rank;
         const std::string& invalid_reason =
             observation.registration.measurement_information.invalid_reason;
         if (!invalid_reason.empty()) {
