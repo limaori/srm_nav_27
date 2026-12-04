@@ -47,7 +47,6 @@ struct GroundContact
 {
   float x, y, z;
   double sx = 0.0, sy = 0.0;
-
   double height(float px, float py) const
   {
     return z + sx * (px - x) + sy * (py - y);
@@ -87,8 +86,9 @@ public:
       column.ground = -1;
     }
     layers_.clear();
+    clearance_planes_.clear();
     for (const auto & sample : memory_) {
-      if (stamp - sample.stamp <= memory_seconds_) {
+      if (keepSupport(sample.stamp)) {
         add(sample.x, sample.y, sample.z, sample.stamp, false);
       }
     }
@@ -114,7 +114,12 @@ public:
     vehicle_height_ = vehicle_height;
     make_layers();
     for (auto & layer : layers_) {
-      if (vertical_face(columns_[layer.cell], layer.x, layer.y, layer.z)) {
+      const auto & faces = columns_[layer.cell].faces;
+      if (std::any_of(
+          faces.begin(), faces.end(), [&](const Face & face) {
+            return face.projectsTo(layer.x, layer.y, layer.z);
+          }))
+      {
         continue;
       }
       // 使用回波实际位置验证平面有二维延伸。窄立面即使恰好跨过格线也不能成为斜坡。
@@ -198,7 +203,7 @@ public:
     // 只保留沿实测点云连通的支撑面。遮挡期间可用既有观测，过期时不会被读回刷新。
     memory_.clear();
     for (const auto & layer : layers_) {
-      if (std::isfinite(layer.distance) && stamp_ - layer.stamp <= memory_seconds_) {
+      if (std::isfinite(layer.distance) && keepSupport(layer.stamp)) {
         memory_.push_back({layer.x, layer.y, layer.z, layer.stamp});
       }
     }
@@ -210,8 +215,6 @@ public:
     if (!scans_.empty() && scans_.back().stamp == stamp_) {scans_.pop_back();}
     scans_.push_back({origin_x_, origin_y_, stamp_, contact, {}});
     auto & scan = scans_.back();
-    // 支撑点与梁底必须保留同一帧的观测。滚动体素在后续扫描中会替换
-    // 旧地面点，不能因此把已经留下的梁边回波改用另一帧的裸高程比较。
     for (const auto & point : points) {
       const int cell = index(point.x, point.y);
       if (cell < 0 || columns_[cell].ground < 0) {continue;}
@@ -231,7 +234,8 @@ public:
       return false;
     }
     if (!std::isfinite(observation_stamp)) {observation_stamp = stamp_;}
-    const auto * face = vertical_face(columns_[cell], x, y, z);
+    const auto local_face = vertical_face(columns_[cell], x, y, z);
+    const auto * face = local_face.valid() ? &local_face : nullptr;
     int selected = columns_[cell].ground;
     if (selected < 0) {
       float best = std::numeric_limits<float>::infinity();
@@ -265,20 +269,33 @@ public:
         return false;
       }
     }
-    const float support_z = selected >= 0 ? layers_[selected].z : expected_ground_z_;
+    float support_z = selected >= 0 ? layers_[selected].z : expected_ground_z_;
+    const auto * scan = support_scan(observation_stamp);
+    if (selected < 0 && scan && std::isfinite(scan->contact.z) &&
+      std::hypot(x - scan->contact.x, y - scan->contact.y) <= 0.32f)
+    {
+      support_z = scan->contact.height(x, y);
+    }
     above_ground = z - support_z;
     const bool check_clearance =
       selected >= 0 && std::abs(above_ground - vehicle_height_) < 2 * kNoise;
     if (check_clearance) {
-      // 梁前缘也是竖直面。先在正确的参考系中判净高，立面证据才参与障碍投影。
       above_ground = clearance_height(cell, selected, x, y, z, observation_stamp, face);
     }
     if (face && face->top > z - above_ground + kNoise) {
-      // 高些的回波证实了竖直障碍；把同一立面上较低的可见点一起投影到平面。
-      // 停车距离应从立面前缘算，不能等到雷达扫见物体背后的顶面。
-      const float top = above_ground + (face->top - z);
-      if (above_ground < vehicle_height_) {
-        above_ground = std::max(above_ground, std::min(top, vehicle_height_ - kNoise));
+      const float floor = z - above_ground;
+      const float bottom = face->bottom - floor;
+      const float top = face->top - floor;
+      const bool grounded = bottom <= 2.0f * kNoise && top > 2.0f * kNoise;
+      const bool hollow = selected >= 0 && supportAcrossFace(*face, x, y, floor) &&
+        bottom > 3.0f * kNoise;
+      if (grounded) {
+        // 与支撑面接续的立面覆盖整个车身高度带，低回波也应在前缘标障。
+        above_ground = std::min(top, vehicle_height_ - kNoise);
+      } else if (above_ground >= 0.0f && above_ground < vehicle_height_) {
+        // 悬空只描述结构。梁底或侧唇只要进入包络，仍作为碰撞障碍。
+        const float occupied_top = hollow ? above_ground : top;
+        above_ground = std::max(above_ground, std::min(occupied_top, vehicle_height_ - kNoise));
       }
       return true;
     }
@@ -316,6 +333,18 @@ private:
     float bottom, top;
     double x, y, nx, ny;
     double min_tangent, max_tangent;
+    std::size_t first, last;
+
+    bool valid() const {return top > bottom;}
+
+    bool projectsTo(float px, float py, float pz) const
+    {
+      const double dx = px - x, dy = py - y;
+      const double tangent = dx * ny - dy * nx;
+      return pz > bottom + kNoise && pz <= top + kNoise &&
+             std::abs(dx * nx + dy * ny) <= kNoise &&
+             tangent >= min_tangent - kNoise && tangent <= max_tangent + kNoise;
+    }
   };
   struct Column
   {
@@ -331,6 +360,11 @@ private:
     bool supported = false;
     float distance = std::numeric_limits<float>::infinity();
   };
+
+  bool keepSupport(double observed) const
+  {
+    return stamp_ >= observed && stamp_ - observed <= memory_seconds_;
+  }
 
   static int grid_width(float extent, float cell_size)
   {
@@ -435,23 +469,65 @@ private:
            std::abs(contact.height(x, y) - floor.height(x, y)) <= kNoise;
   }
 
+  bool groundVisibleAt(const SupportScan & scan, float x, float y, const Plane & floor) const
+  {
+    constexpr float radius = 0.18f;
+    const int col = std::floor((x - scan.origin_x) / cell_size_);
+    const int row = std::floor((y - scan.origin_y) / cell_size_);
+    const int cells = std::ceil(radius / cell_size_);
+    int observed = 0;
+    for (int dy = -cells; dy <= cells; ++dy) {
+      for (int dx = -cells; dx <= cells; ++dx) {
+        if (!inside(col + dx, row + dy)) {continue;}
+        const auto it = scan.columns.find((row + dy) * width_ + col + dx);
+        if (it != scan.columns.end() && std::any_of(
+            it->second.begin(), it->second.end(),
+            [&](const Sample & point) {
+              return std::hypot(point.x - x, point.y - y) <= radius &&
+              std::abs(point.z - floor.height(point.x, point.y)) <= 0.018f;
+            }))
+        {
+          ++observed;
+          if (observed >= 3) {return true;}
+        }
+      }
+    }
+    return false;
+  }
+
   float clearance_height(
     int cell, int selected, float x, float y, float z, double stamp, const Face * face) const
   {
-    const auto & support = layers_[selected];
-    const auto history = ground_plane(support, stamp);
-    auto same_scan = ground_plane(support, stamp, &history);
+    auto & cached = clearance_planes_[selected];
+    auto entry = cached.find(stamp);
+    if (entry == cached.end()) {
+      const auto & support = layers_[selected];
+      const auto history = ground_plane(support, stamp);
+      auto observation = ground_plane(support, stamp, &history);
+      if (!observation.valid || observation.nearest > 0.18f) {
+        // 低置雷达的近场地面没有回波时，先在同一连通平面内取更远的同帧样本。
+        // 沿历史平面筛选样本，避免将坡折之后的另一层地面当作梁下基准。
+        const int search = static_cast<int>(std::ceil(2.5f / cell_size_));
+        const auto extended = ground_plane(support, stamp, &history, search, true);
+        if (extended.valid) {
+          observation = extended;
+        }
+      }
+      entry = cached.emplace(stamp, std::make_pair(history, observation)).first;
+    }
+    const auto & history = entry->second.first;
+    const auto & observation = entry->second.second;
     const auto * recorded = support_scan(stamp);
-    const bool contact_valid = recorded && contact_matches_floor(recorded->contact, history, x, y);
-    if ((!same_scan.valid || same_scan.nearest > 0.18f) && contact_valid) {
+    // 可见性以待判定的梁底位置为基准。支撑层锚点自身有回波时，梁底周围仍可能被遮挡。
+    if (recorded && contact_matches_floor(recorded->contact, history, x, y) &&
+      !groundVisibleAt(*recorded, x, y, history))
+    {
       const auto & contact = recorded->contact;
       return (z - contact.height(x, y)) / std::hypot(1.0, std::hypot(contact.sx, contact.sy));
     }
-    if (!same_scan.valid) {
-      same_scan = ground_plane(support, stamp, &history, 8);
-    }
-    if (same_scan.valid) {
-      return z - same_scan.height(x, y);
+    if (observation.valid) {
+      const double normal_length = std::hypot(1.0, std::hypot(observation.sx, observation.sy));
+      return (z - observation.height(x, y)) / normal_length;
     }
     if (!face) {
       const auto & column = columns_[cell];
@@ -505,7 +581,7 @@ private:
   // 同帧拟合只用和已连通支撑层一致的原始回波，排除立面和其他高程层。
   Plane ground_plane(
     const Layer & origin, double stamp, const Plane * history = nullptr,
-    int search_cells = kConnectionCells) const
+    int search_cells = kConnectionCells, bool fixed_normal = false) const
   {
     const int row = origin.cell / width_, col = origin.cell % width_;
     const auto * recorded = history ? support_scan(stamp) : nullptr;
@@ -517,6 +593,7 @@ private:
     PlaneFit fit;
     Plane plane{origin.x, origin.y, origin.z};
     int observed_columns = 0;
+    std::vector<float> offsets;
     for (int dy = -search_cells; dy <= search_cells; ++dy) {
       for (int dx = -search_cells; dx <= search_cells; ++dx) {
         if (!inside(col + dx, row + dy)) {continue;}
@@ -558,7 +635,13 @@ private:
             ++count;
           }
           if (count != 0) {
-            fit.add(sx / count, sy / count, sz / count, weight);
+            if (fixed_normal) {
+              offsets.push_back(
+                (sz - history->sx * sx - history->sy * sy) / count +
+                origin.z - history->height(origin.x, origin.y));
+            } else {
+              fit.add(sx / count, sy / count, sz / count, weight);
+            }
             ++observed_columns;
           }
         } else {
@@ -566,6 +649,17 @@ private:
           fit.add(u, v, dz, weight / (1.0 + dt * dt));
         }
       }
+    }
+    if (fixed_normal) {
+      if (offsets.size() < 8 || !history->valid) {
+        return {origin.x, origin.y, origin.z};
+      }
+      // 遮挡时沿既有连通平面的法向拟合平移。单侧远距回波不应重新估计近场坡度。
+      const auto middle = offsets.begin() + offsets.size() / 2;
+      std::nth_element(offsets.begin(), middle, offsets.end());
+      plane = *history;
+      plane.z += *middle;
+      return plane;
     }
     if ((history && observed_columns < 5) || !fit.solve(plane, history ? 1e-5 : 1e-7) ||
       std::hypot(plane.sx, plane.sy) > gradient_)
@@ -575,20 +669,57 @@ private:
     return plane;
   }
 
-  static const Face * vertical_face(const Column & column, float x, float y, float z)
+  bool supportAcrossFace(const Face & face, float x, float y, float floor) const
   {
-    for (const auto & face : column.faces) {
-      const double dx = x - face.x, dy = y - face.y;
-      const double tangent = dx * face.ny - dy * face.nx;
-      // 相同的水平网格可能同时包含侧墙和悬空梁边，只关联到实际立面投影。
-      if (z > face.bottom + kNoise && z <= face.top + kNoise &&
-        std::abs(dx * face.nx + dy * face.ny) <= kNoise &&
-        tangent >= face.min_tangent - kNoise && tangent <= face.max_tangent + kNoise)
-      {
-        return &face;
+    const float offset = 1.5f * cell_size_;
+    for (int sign : {-1, 1}) {
+      const float px = x + sign * offset * face.nx;
+      const float py = y + sign * offset * face.ny;
+      const int cell = index(px, py);
+      if (cell < 0 || columns_[cell].ground < 0) {
+        return false;
+      }
+      const auto & layer = layers_[columns_[cell].ground];
+      if (std::abs(layer.z - floor) > maximum_rise(offset)) {
+        return false;
       }
     }
-    return nullptr;
+    return true;
+  }
+
+  Face vertical_face(const Column & column, float x, float y, float z) const
+  {
+    for (const auto & face : column.faces) {
+      if (!face.projectsTo(x, y, z)) {
+        continue;
+      }
+      Face local = face;
+      int levels = 0;
+      float level_z = 0.0f;
+      const auto matches_height = [&]() {
+          return levels >= 3 && z > local.bottom + kNoise && z <= local.top + kNoise;
+        };
+      for (std::size_t i = face.first; i <= face.last; ++i) {
+        const auto & sample = column.samples[i];
+        // 共面的门柱与梁前缘可能落在同一格，只使用当前侧向位置的连续竖直回波。
+        if (std::abs((sample.x - x) * face.ny - (sample.y - y) * face.nx) > kNoise) {
+          continue;
+        }
+        if (levels == 0 || sample.z - local.top > cell_size_) {
+          if (matches_height()) {return local;}
+          local.bottom = level_z = sample.z;
+          levels = 1;
+        } else if (sample.z - level_z > kNoise) {
+          level_z = sample.z;
+          ++levels;
+        }
+        local.top = sample.z;
+      }
+      if (matches_height()) {
+        return local;
+      }
+    }
+    return {};
   }
 
   void find_vertical_faces(Column & column) const
@@ -611,8 +742,20 @@ private:
       const auto & top = samples[last];
       const float width = std::hypot(top.x - bottom.x, top.y - bottom.y);
       if (levels >= 4 && top.z - bottom.z > maximum_rise(width) + kNoise) {
-        Face face{bottom.z, top.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        if (thin_projection(samples, first, last, face)) {column.faces.push_back(face);}
+        Face face{bottom.z, top.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, first, last};
+        if (!thin_projection(samples, first, last, face)) {
+          // 一列里的地面回波可铺满整个格。用底部地面以上的回波再拟合立面。
+          std::size_t above_floor = first + 1;
+          while (above_floor < last && samples[above_floor].z <= bottom.z + kNoise) {
+            ++above_floor;
+          }
+          face.bottom = samples[above_floor].z;
+          if (last - above_floor < 3 || !thin_projection(samples, above_floor, last, face)) {
+            continue;
+          }
+          face.first = above_floor;
+        }
+        column.faces.push_back(face);
       }
     }
   }
@@ -735,6 +878,8 @@ private:
   float vehicle_height_ = 0.0f;
   float origin_x_ = 0.0f, origin_y_ = 0.0f;
   std::vector<Column> columns_;
+  mutable std::unordered_map<int, std::unordered_map<double, std::pair<Plane, Plane>>>
+  clearance_planes_;
   std::vector<Layer> layers_;
   std::vector<Sample> memory_;
   std::deque<SupportScan> scans_;

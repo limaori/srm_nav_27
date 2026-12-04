@@ -247,6 +247,14 @@ int main(int argc, char ** argv)
   nh->get_parameter("noDataBlockSkipNum", noDataBlockSkipNum);
   nh->get_parameter("minBlockPointNum", minBlockPointNum);
   nh->get_parameter("vehicleHeight", vehicleHeight);
+  const auto passage_profiles = terrain_analysis::parsePassageProfiles(
+    nh->declare_parameter<std::vector<double>>("passage_model", std::vector<double>{}),
+    nh->declare_parameter<std::vector<double>>(
+      "passage_surfaces",
+      std::vector<double>{}), vehicleHeight);
+  const auto passage_obstacle_intensity =
+    nh->declare_parameter<double>("passage_obstacle_intensity", 0.1);
+
   nh->get_parameter("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->get_parameter("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->get_parameter("minRelZ", minRelZ);
@@ -435,10 +443,19 @@ int main(int argc, char ** argv)
         planarPointCount[i] = 0;
       }
 
+      const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
+        terrain_analysis::GroundContact{vehicleX, vehicleY,
+        std::numeric_limits<float>::quiet_NaN()};
+      const auto passages = lidarOdometry ? groundSeed.passageReturns(
+        passage_profiles, support,
+        lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
+      using terrain_analysis::PassageReturn;
       ground.reset(vehicleX, vehicleY, laserCloudTime);
       int terrainCloudSize = terrainCloud->points.size();
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
+        float passage_height;
+        const auto layer = passages.classify(point.x, point.y, point.z, passage_height);
 
         int indX = static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
           planarVoxelHalfWidth;
@@ -449,7 +466,9 @@ int main(int argc, char ** argv)
         if (point.y - vehicleY + planarVoxelSize / 2 < 0) {indY--;}
 
         if (point.z - vehicleZ > minRelZ && point.z - vehicleZ < maxRelZ) {
-          ground.add(point.x, point.y, point.z, systemInitTime + point.intensity);
+          if (layer == PassageReturn::general || layer == PassageReturn::floor) {
+            ground.add(point.x, point.y, point.z, systemInitTime + point.intensity);
+          }
           if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
             ++planarPointCount[planarVoxelWidth * indX + indY];
           }
@@ -521,9 +540,6 @@ int main(int argc, char ** argv)
         }
       }
 
-      const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
-        terrain_analysis::GroundContact{vehicleX, vehicleY,
-        std::numeric_limits<float>::quiet_NaN()};
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
 
@@ -532,6 +548,16 @@ int main(int argc, char ** argv)
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
         if (point.z - vehicleZ > minRelZ && point.z - vehicleZ < maxRelZ) {
+          float passage_height;
+          const auto layer = passages.classify(point.x, point.y, point.z, passage_height);
+          if (layer != PassageReturn::general) {
+            if (layer == PassageReturn::obstacle) {
+              point.intensity = std::max<double>(passage_height, passage_obstacle_intensity);
+              terrainCloudElev->push_back(point);
+              ++terrainCloudElevSize;
+            }
+            continue;
+          }
           int indX =
             static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
             planarVoxelHalfWidth;
@@ -565,8 +591,13 @@ int main(int argc, char ** argv)
 
       if (noDataObstacle && noDataInited == 2) {
         for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointCount[i];
-          if (planarPointElevSize < minBlockPointNum) {
+          const int front = i / planarVoxelWidth - planarVoxelHalfWidth;
+          const int left = i % planarVoxelWidth - planarVoxelHalfWidth;
+          const bool body_shadow = std::isfinite(support.z) &&
+            std::hypot(
+            front * planarVoxelSize + vehicleX - support.x,
+            left * planarVoxelSize + vehicleY - support.y) <= 0.32f;
+          if (!body_shadow && planarPointCount[i] < minBlockPointNum) {
             planarVoxelEdge[i] = 1;
           }
         }

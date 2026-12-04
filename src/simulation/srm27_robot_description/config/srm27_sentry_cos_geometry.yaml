@@ -11,6 +11,8 @@ cad_mesh_directory: sentry/cos
 chassis:
   # 【来源：cos哨.STEP 1:1 实测】含固定护板与导轮的底盘外廓、离地中心和外接半径。
   size_xy: [0.595477591, 0.595477591]
+  # 碰撞网格在水平面上的四角切边，按斜边两端的轴向退让距离保守取整。
+  corner_cut_m: 0.050
   length: 0.220591862
   center_z: 0.134645931
   radius: 0.386754

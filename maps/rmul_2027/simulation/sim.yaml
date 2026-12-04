@@ -22,18 +22,26 @@ map_to_odom:
   y: 4.425
   yaw: 0.0
 terrain_vehicle_height: 0.246
-passage_lanes:
+passage_model:
 - - 2.55
+  - 7.76
   - 5.05
   - 7.76
   - 0.35
+  - 0.38856
+  - 2.11144
+  - 1.075
+  - 1.425
 - - 7.55
+  - 0.84
   - 10.05
   - 0.84
   - 0.35
-passage_wall_limits:
-- - 2.93856
-  - 4.66144
-- - 7.93856
-  - 9.66144
+  - 0.38856
+  - 2.11144
+  - 1.075
+  - 1.425
+passage_surfaces:
+  - [0.0, 0.2495]
+  - [0.0, 0.2495]
 terrain_max_ground_slope_deg: 25.0

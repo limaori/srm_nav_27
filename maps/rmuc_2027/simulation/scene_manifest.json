@@ -251,7 +251,7 @@
     "clearance_radius_m": 0.388,
     "free_cells": 156027,
     "geometry_file": "srm27_sentry_cos_geometry.yaml",
-    "geometry_sha256": "7045efc2e618742672afe033ca33c7e6f5ddeee19eedba92ee75cde906969432",
+    "geometry_sha256": "c49aa43571b0fcce67b915e34f26ae3706fe3258140bcfc0784e965a1abfeb38",
     "goal_clearance_m": 1.153131093341144,
     "max_cell_rise_m": 0.033,
     "max_slope_deg": 25.0,

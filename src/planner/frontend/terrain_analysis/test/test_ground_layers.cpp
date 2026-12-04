@@ -28,9 +28,12 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "terrain_analysis/ground_layers.hpp"
+#include "terrain_analysis/passage_returns.hpp"
 
 namespace
 {
@@ -284,6 +287,34 @@ TEST(GroundLayers, VerticalFaceUsesTheSameClearanceDatumAsAnOverhang)
   EXPECT_LT(height, vehicle_height);
 }
 
+TEST(GroundLayers, CoplanarPillarDoesNotProjectAcrossTheBeam)
+{
+  constexpr float x = 1.23f;
+  constexpr float vehicle_height = 0.246f;
+  for (const float beam_bottom : {0.232f, 0.257f}) {
+    GroundLayers ground(0.15f, 8.0f, 25.0);
+    ground.reset(0.0f, 0.0f);
+    surface(ground, -10, 35, -10, 10, 0.0f);
+    for (const float y : {0.016f, 0.026f, 0.036f}) {
+      for (int level = 1; level <= 6; ++level) {
+        ground.add(x, y, level * 0.04f);
+      }
+    }
+    for (const float y : {0.08f, 0.10f, 0.12f, 0.14f}) {
+      for (int level = 0; level <= 3; ++level) {
+        ground.add(x, y, beam_bottom + level * 0.03f);
+      }
+    }
+    ground.connect(0.0f, 0.0f, 0.25f, 0.0f, vehicle_height);
+    float height;
+    ASSERT_TRUE(ground.height(x, 0.12f, beam_bottom, height));
+    EXPECT_EQ(height >= vehicle_height, beam_bottom >= vehicle_height);
+    ASSERT_TRUE(ground.height(x, 0.026f, 0.12f, height));
+    EXPECT_GT(height, 0.10f);
+    EXPECT_LT(height, vehicle_height);
+  }
+}
+
 TEST(GroundLayers, LowerVerticalFaceDoesNotBecomeAnUpperDeckObstacle)
 {
   GroundLayers ground(0.15f, 12.0f, 25.0);
@@ -351,6 +382,25 @@ TEST(GroundLayers, ConnectsContinuousSlopesWithSparseReturns)
     float height;
     ASSERT_TRUE(ground.height(2.0f, 0.15f, 2.0f * slope, height));
     EXPECT_NEAR(height, 0.0f, 0.05f);
+  }
+}
+
+TEST(GroundLayers, CoincidentOverhangAndGroundedWallHaveDifferentHeightBands)
+{
+  constexpr float vehicle_height = 0.246f;
+  for (bool grounded : {false, true}) {
+    GroundLayers ground(0.15f, 12.0f, 25.0);
+    ground.reset(0.0f, 0.0f, 1.0);
+    surface(ground, -12, 30, -12, 12, 0.0f, 0.0f, 1.0);
+    for (int y = -10; y <= 10; ++y) {
+      for (int i = grounded ? 1 : 9; i <= 15; ++i) {
+        ground.add(1.37f, y * 0.075f, i * 0.03f, 1.0);
+      }
+    }
+    ground.connect(0.0f, 0.0f, 0.239f, 0.0f, vehicle_height);
+    float height;
+    ASSERT_TRUE(ground.height(1.37f, 0.0f, 0.30f, height, 1.0));
+    EXPECT_EQ(height < vehicle_height, grounded);
   }
 }
 
@@ -447,6 +497,50 @@ TEST(GroundLayers, EmptyOrDisconnectedObservationsAreUnknown)
   ground.connect(0.0f, 0.0f, 0.28f, 0.0f, kVehicleHeight);
   float height;
   EXPECT_FALSE(ground.height(2.4f, 0.0f, 0.2f, height));
+}
+
+TEST(PassageReturns, SeparatesOverheadFromLowObstaclesInObliquePassage)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {10, 20, 10, 24, 0.35, 0.1, 3.9, 1.5, 2.0}, {0.10, 0.25, 0}, 0.246);
+  Eigen::Isometry2d map_from_odom = Eigen::Isometry2d::Identity();
+  map_from_odom.rotate(Eigen::Rotation2Dd(std::acos(-1.0) / 2.0));
+  map_from_odom.pretranslate(Eigen::Vector2d(10.0, 20.0));
+  std::vector<std::optional<double>> origins;
+  terrain_analysis::PassageReturns returns(profiles, map_from_odom, {1.2, 0.0, -0.12}, origins);
+  float height = 0;
+  EXPECT_EQ(returns.classify(1.6f, 0.10f, 0.14f, height), PassageReturn::overhead);
+  EXPECT_EQ(returns.classify(1.6f, 0.10f, 0.119f, height), PassageReturn::obstacle);
+  EXPECT_EQ(returns.classify(1.6f, 0.10f, -0.079f, height), PassageReturn::obstacle);
+  EXPECT_EQ(returns.classify(1.6f, 0.10f, -0.11f, height), PassageReturn::floor);
+  EXPECT_EQ(returns.classify(1.6f, 0.36f, 0.04f, height), PassageReturn::general);
+  EXPECT_EQ(returns.classify(1.6f, 0.36f, 0.166f, height), PassageReturn::overhead);
+  EXPECT_EQ(returns.classify(1.6f, 0.46f, 0.166f, height), PassageReturn::general);
+  EXPECT_EQ(returns.classify(2.2f, 0.10f, 0.14f, height), PassageReturn::general);
+  EXPECT_THROW(
+    terrain_analysis::parsePassageProfiles(
+      {10, 20, 10, 24, 0.35, 0.1, 3.9, 1.5, 2.0}, {0.10, 0.228, 0}, 0.246),
+    std::invalid_argument);
+}
+
+TEST(PassageReturns, UsesTheLowerFloorWhenTheRobotIsOnTheApproachRamp)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {0, 0, 4, 0, 0.35, 0.1, 3.9, 2.5, 2.85},
+    {0.0, 0.25, 2, 0.6, 0.20, 1.6, 0.0}, 0.246);
+  std::vector<std::optional<double>> origins;
+  terrain_analysis::PassageReturns high(
+    profiles, Eigen::Isometry2d::Identity(), {0.4, 0, 0.80}, origins);
+  float height = 0;
+  EXPECT_EQ(high.classify(2.6f, 0.0f, 0.85f, height), PassageReturn::overhead);
+  EXPECT_EQ(high.classify(2.6f, 0.0f, 0.78f, height), PassageReturn::obstacle);
+  EXPECT_EQ(high.classify(2.6f, 0.0f, 0.62f, height), PassageReturn::floor);
+  // 坡脚时车底基准抬高，前面锁定的垂直原点仍可识别相同梁底。
+  terrain_analysis::PassageReturns ramp(
+    profiles, Eigen::Isometry2d::Identity(), {1.1, 0, 0.73}, origins);
+  EXPECT_EQ(ramp.classify(2.6f, 0.0f, 0.85f, height), PassageReturn::overhead);
 }
 
 }  // namespace

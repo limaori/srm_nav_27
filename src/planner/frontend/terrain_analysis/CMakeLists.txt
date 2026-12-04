@@ -6,9 +6,9 @@ if(NOT CMAKE_C_STANDARD)
   set(CMAKE_C_STANDARD 99)
 endif()
 
-# Default to C++14
+# Default to C++17
 if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
+  set(CMAKE_CXX_STANDARD 17)
 endif()
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -30,11 +30,13 @@ find_package(tf2 REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(pcl_ros REQUIRED)
+find_package(srm27_map_core REQUIRED)
 
 add_executable(terrainAnalysis src/terrainAnalysis.cpp)
 target_include_directories(terrainAnalysis PRIVATE include)
 install(DIRECTORY include/ DESTINATION include)
 ament_export_include_directories(include)
+ament_export_dependencies(srm27_map_core)
 ament_target_dependencies(
   terrainAnalysis
   rclcpp
@@ -47,7 +49,8 @@ ament_target_dependencies(
   tf2_geometry_msgs
   message_filters
   pcl_ros
-  pcl_conversions)
+  pcl_conversions
+  srm27_map_core)
 
 install(TARGETS terrainAnalysis DESTINATION lib/${PROJECT_NAME})
 
@@ -57,6 +60,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_ground_layers test/test_ground_layers.cpp)
   target_include_directories(test_ground_layers PRIVATE include)
+  ament_target_dependencies(test_ground_layers srm27_map_core)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
 endif()

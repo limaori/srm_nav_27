@@ -1,0 +1,183 @@
+// Copyright 2026 SRM
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//    * Redistributions of source code must retain the above copyright
+//      notice, this list of conditions and the following disclaimer.
+//
+//    * Redistributions in binary form must reproduce the above copyright
+//      notice, this list of conditions and the following disclaimer in the
+//      documentation and/or other materials provided with the distribution.
+//
+//    * Neither the name of the SRM nor the names of its
+//      contributors may be used to endorse or promote products derived from
+//      this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+
+#pragma once
+
+#include <Eigen/Geometry>
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "srm27_map_core/passage.hpp"
+
+namespace terrain_analysis
+{
+
+enum class PassageReturn { general, floor, obstacle, overhead };
+
+struct PassageProfile
+{
+  srm27_map_core::Passage lane;
+  double cross_grade;
+  double clearance;
+  std::vector<Eigen::Vector2d> floor;
+
+  double floorAt(double along) const
+  {
+    if (floor.empty()) {return 0.0;}
+    auto end = std::upper_bound(
+      floor.begin(), floor.end(), along,
+      [](double position, const Eigen::Vector2d & knot) {return position < knot.x();});
+    if (end == floor.begin()) {return floor.front().y();}
+    if (end == floor.end()) {return floor.back().y();}
+    const auto & start = *std::prev(end);
+    return start.y() + (along - start.x()) * (end->y() - start.y()) / (end->x() - start.x());
+  }
+};
+
+inline std::vector<PassageProfile> parsePassageProfiles(
+  const std::vector<double> & model, const std::vector<double> & surfaces, double vehicle_height)
+{
+  const auto lanes = srm27_map_core::parsePassages(model);
+  std::vector<PassageProfile> result;
+  std::size_t offset = 0;
+  for (const auto & lane : lanes) {
+    if (surfaces.size() - offset < 3) {
+      throw std::invalid_argument("每条通道需要标定横坡、净高和支撑面");
+    }
+    const double grade = surfaces[offset++], clearance = surfaces[offset++];
+    const double count = surfaces[offset++];
+    if (std::abs(grade) > 0.5 || !std::isfinite(grade) || !std::isfinite(clearance) ||
+      clearance <= vehicle_height || clearance > 2.0 || !std::isfinite(count) ||
+      count < 0.0 || count != std::floor(count) || count > (surfaces.size() - offset) / 2)
+    {
+      throw std::invalid_argument("通道横坡、标定净高或纵向地面点数无效");
+    }
+    PassageProfile profile{lane, grade, clearance, {}};
+    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+      const double along = surfaces[offset++], z = surfaces[offset++];
+      if (!std::isfinite(along) || !std::isfinite(z) ||
+        (!profile.floor.empty() && along <= profile.floor.back().x()))
+      {
+        throw std::invalid_argument("通道纵向地面点必须沿通道轴严格递增");
+      }
+      profile.floor.emplace_back(along, z);
+    }
+    result.push_back(std::move(profile));
+  }
+  if (offset != surfaces.size()) {
+    throw std::invalid_argument("通道和支撑面数量不一致");
+  }
+  return result;
+}
+
+class PassageReturns
+{
+public:
+  PassageReturns() = default;
+
+  PassageReturns(
+    const std::vector<PassageProfile> & profiles, const Eigen::Isometry2d & map_from_odom,
+    const Eigen::Vector3d & body_contact, std::vector<std::optional<double>> & vertical_origins)
+  {
+    vertical_origins.resize(profiles.size());
+    if (!body_contact.allFinite() || !map_from_odom.matrix().allFinite()) {return;}
+    const Eigen::Vector2d body_map = map_from_odom * body_contact.head<2>();
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+      const auto & profile = profiles[i];
+      const auto body = profile.lane.project(body_map);
+      auto & origin = vertical_origins[i];
+      // 车辆俯仰经过坡折时，车底中点会暂时偏离车轮接触面。入口标定后沿用同一里程计高程。
+      if (std::abs(body.y()) > profile.lane.half_width ||
+        body.x() < -0.65 || body.x() > profile.lane.length + 0.65)
+      {
+        origin.reset();
+        continue;
+      }
+      // 平直通道可持续用车底跟踪里程计的缓慢高程漂移，坡道采用入口锚点。
+      if (!origin || profile.floor.empty()) {
+        origin = body_contact.z() - profile.floorAt(body.x()) - profile.cross_grade * body.y();
+      }
+      const auto axis = map_from_odom.linear().transpose() * profile.lane.axis;
+      sections_.push_back({body_contact.head<2>(), axis, body.x(), body.y(), *origin, profile});
+    }
+  }
+
+  PassageReturn classify(float x, float y, float z, float & height) const
+  {
+    for (const auto & section : sections_) {
+      const auto & profile = section.profile;
+      const auto & lane = profile.lane;
+      const Eigen::Vector2d delta = Eigen::Vector2d(x, y) - section.body;
+      const Eigen::Vector2d normal(-section.axis.y(), section.axis.x());
+      const double lateral = normal.dot(delta);
+      const double along = section.along + section.axis.dot(delta);
+      const double cross = section.lateral + lateral;
+      if (std::abs(cross) > lane.half_width + kRegistrationMargin ||
+        along < lane.portal_begin - kRegistrationMargin ||
+        along > lane.portal_end + kRegistrationMargin)
+      {
+        continue;
+      }
+      height = z - section.vertical_offset - profile.floorAt(along) - profile.cross_grade * cross;
+      // 只给标定梁面留观测公差，公差下方的回波直接保留为实体。
+      if (height >= profile.clearance - kHeightTolerance) {
+        return PassageReturn::overhead;
+      }
+      if (along >= lane.portal_begin && along <= lane.portal_end &&
+        std::abs(cross) <= lane.half_width)
+      {
+        return height >= 0.03f ? PassageReturn::obstacle : PassageReturn::floor;
+      }
+    }
+    return PassageReturn::general;
+  }
+
+private:
+  // 梁缘归属预留平面位姿误差及栅格离散误差。低层障碍保留原通道截面。
+  static constexpr double kRegistrationMargin = 0.10;
+  static constexpr double kHeightTolerance = 0.015;
+
+  struct Section
+  {
+    Eigen::Vector2d body;
+    Eigen::Vector2d axis;
+    double along;
+    double lateral;
+    double vertical_offset;
+    PassageProfile profile;
+  };
+  std::vector<Section> sections_;
+};
+
+}  // namespace terrain_analysis

@@ -190,6 +190,14 @@ int main(int argc, char ** argv)
   nh->get_parameter("noDecayDis", noDecayDis);
   nh->get_parameter("clearingDis", clearingDis);
   nh->get_parameter("vehicleHeight", vehicleHeight);
+  const auto passage_profiles = terrain_analysis::parsePassageProfiles(
+    nh->declare_parameter<std::vector<double>>("passage_model", std::vector<double>{}),
+    nh->declare_parameter<std::vector<double>>(
+      "passage_surfaces",
+      std::vector<double>{}), vehicleHeight);
+  const auto passage_obstacle_intensity =
+    nh->declare_parameter<double>("passage_obstacle_intensity", 0.1);
+
   nh->get_parameter("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->get_parameter("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->get_parameter("lowerBoundZ", lowerBoundZ);
@@ -379,13 +387,21 @@ int main(int argc, char ** argv)
         }
       }
 
-      ground.reset(vehicleX, vehicleY, laserCloudTime);
-      for (const auto & sample : terrainCloud->points) {
-        ground.add(sample.x, sample.y, sample.z, systemInitTime + sample.intensity);
-      }
       const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
         terrain_analysis::GroundContact{vehicleX, vehicleY,
         std::numeric_limits<float>::quiet_NaN()};
+      const auto passages = lidarOdometry ? groundSeed.passageReturns(
+        passage_profiles, support,
+        lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
+      using terrain_analysis::PassageReturn;
+      ground.reset(vehicleX, vehicleY, laserCloudTime);
+      for (const auto & sample : terrainCloud->points) {
+        float height;
+        const auto layer = passages.classify(sample.x, sample.y, sample.z, height);
+        if (layer == PassageReturn::general || layer == PassageReturn::floor) {
+          ground.add(sample.x, sample.y, sample.z, systemInitTime + sample.intensity);
+        }
+      }
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
 
@@ -394,13 +410,21 @@ int main(int argc, char ** argv)
       for (auto sample : terrainCloud->points) {
         const float distance = std::hypot(sample.x - vehicleX, sample.y - vehicleY);
         float height;
-        if (distance > localTerrainMapRadius &&
-          ground.height(sample.x, sample.y, sample.z, height, systemInitTime + sample.intensity) &&
-          height >= 0.0f && height < vehicleHeight)
-        {
-          sample.intensity = height;
+        if (distance <= localTerrainMapRadius) {continue;}
+        const auto layer = passages.classify(sample.x, sample.y, sample.z, height);
+        if (layer == PassageReturn::obstacle) {
+          sample.intensity = std::max<double>(height, passage_obstacle_intensity);
           terrainCloudElev->push_back(sample);
+          continue;
         }
+        if (layer != PassageReturn::general ||
+          !ground.height(sample.x, sample.y, sample.z, height, systemInitTime + sample.intensity) ||
+          height < 0.0f || height >= vehicleHeight)
+        {
+          continue;
+        }
+        sample.intensity = height;
+        terrainCloudElev->push_back(sample);
       }
 
       // merge in local terrain map within localTerrainMapRadius

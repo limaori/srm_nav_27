@@ -29,15 +29,21 @@
 #ifndef TERRAIN_ANALYSIS__GROUND_SEED_HPP_
 #define TERRAIN_ANALYSIS__GROUND_SEED_HPP_
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <stdexcept>
 #include <limits>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "nav_msgs/msg/odometry.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "terrain_analysis/ground_layers.hpp"
+#include "terrain_analysis/passage_returns.hpp"
 
 namespace terrain_analysis
 {
@@ -50,6 +56,32 @@ public:
   : frame_(node->declare_parameter<std::string>("groundFrame", "base_link")),
     buffer_(node->get_clock()), listener_(buffer_, node, true)
   {}
+
+  PassageReturns passageReturns(
+    const std::vector<PassageProfile> & profiles, const GroundContact & contact,
+    const std::string & odom_frame, double stamp)
+  {
+    if (stamp < previous_contact_stamp_ || odom_frame != previous_odom_frame_) {
+      passage_vertical_origins_.clear();
+    }
+    previous_contact_stamp_ = stamp;
+    previous_odom_frame_ = odom_frame;
+    if (profiles.empty() || !std::isfinite(contact.z)) {return {};}
+    try {
+      const auto tf = buffer_.lookupTransform("map", odom_frame, tf2::TimePointZero).transform;
+      const auto & q = tf.rotation;
+      const double yaw = std::atan2(
+        2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      Eigen::Isometry2d map_from_odom = Eigen::Isometry2d::Identity();
+      map_from_odom.linear() = Eigen::Rotation2Dd(yaw).toRotationMatrix();
+      map_from_odom.translation() = Eigen::Vector2d(tf.translation.x, tf.translation.y);
+      return PassageReturns(
+        profiles, map_from_odom, {contact.x, contact.y, contact.z}, passage_vertical_origins_);
+    } catch (const tf2::TransformException &) {
+      return {};
+    }
+  }
 
   GroundContact contact(const nav_msgs::msg::Odometry & odometry) const
   {
@@ -80,6 +112,9 @@ public:
 
 private:
   std::string frame_;
+  std::string previous_odom_frame_;
+  double previous_contact_stamp_{0.0};
+  std::vector<std::optional<double>> passage_vertical_origins_;
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
 };
