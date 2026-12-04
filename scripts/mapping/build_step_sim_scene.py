@@ -248,6 +248,8 @@ def import_scene(map_name, source, output, definitions, instances, scene, projec
     if passages := scene.get("passage_model"):
         sim["passage_model"] = passages
         sim["passage_surfaces"] = scene["passage_surfaces"]
+        if "passage_static_half_width" in scene:
+            sim["passage_static_half_width"] = scene["passage_static_half_width"]
     sim["terrain_max_ground_slope_deg"] = max_slope
     sim["robot"].update(**spawn, z=round(float(elevation[start]) + 0.002, 6))
     (output / "sim.yaml").write_text(yaml.safe_dump(sim, sort_keys=False))

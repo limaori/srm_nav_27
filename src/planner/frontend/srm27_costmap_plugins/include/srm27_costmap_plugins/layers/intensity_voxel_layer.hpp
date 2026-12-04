@@ -15,6 +15,7 @@
 #ifndef SRM27_COSTMAP_PLUGINS__LAYERS__INTENSITY_VOXEL_LAYER_HPP_
 #define SRM27_COSTMAP_PLUGINS__LAYERS__INTENSITY_VOXEL_LAYER_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -58,6 +59,13 @@ public:
   void reset() override;
   bool isClearable() override { return false; }
 
+  // 在代价图锁内读取本周期标障点的边界。只有历史占用时仍按完整栅格检查。
+  const std::array<double, 4> * observedBounds(unsigned int x, unsigned int y) const
+  {
+    const auto it = observed_bounds_.find(getIndex(x, y));
+    return it == observed_bounds_.end() ? nullptr : &it->second;
+  }
+
 protected:
   void resetMaps() override;
   void updateFootprint(
@@ -75,6 +83,8 @@ private:
   static bool pointInFootprint(
     double _x, double _y, const std::vector<geometry_msgs::msg::Point> & _polygon);
 
+  bool retain_point_bounds_{false};
+  std::unordered_map<unsigned int, std::array<double, 4>> observed_bounds_;
   bool publish_voxel_{false};
   bool ground_relative_height_{false};
   rclcpp::Publisher<nav2_msgs::msg::VoxelGrid>::SharedPtr voxel_pub_;

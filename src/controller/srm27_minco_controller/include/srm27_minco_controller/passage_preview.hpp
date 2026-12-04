@@ -36,9 +36,10 @@ struct PassageEgress
       return false;
     }
     const double exit = completed.direction > 0 ? lane.portal_end : lane.portal_begin;
-    return current_path_version == path_version ||
-           (next && next->lane == completed.lane && next->direction != completed.direction &&
-            completed.direction * (lane.project(goal).x() - exit) >= 0.0);
+    return next && next->lane == completed.lane &&
+           (current_path_version == path_version ||
+            (next->direction != completed.direction &&
+             completed.direction * (lane.project(goal).x() - exit) >= 0.0));
   }
 };
 

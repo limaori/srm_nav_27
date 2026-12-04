@@ -22,6 +22,8 @@ map_to_odom:
   y: 4.425
   yaw: 0.0
 terrain_vehicle_height: 0.246
+# 碰撞网格侧壁截面实测最小半宽大于 0.393 m，此处保留测量余量。
+passage_static_half_width: 0.385
 passage_model:
 - - 2.55
   - 7.76

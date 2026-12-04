@@ -34,6 +34,7 @@ public:
     auto node = node_.lock();
     declareParameter("model", rclcpp::ParameterValue(std::vector<double>{}));
     declareParameter("half_size", rclcpp::ParameterValue(std::vector<double>{0.32, 0.32}));
+    declareParameter("static_half_width", rclcpp::ParameterValue(0.0));
     declareParameter("corner_cut", rclcpp::ParameterValue(0.0));
     declareParameter("enabled", rclcpp::ParameterValue(true));
     declareParameter("route_exclusion", rclcpp::ParameterValue(false));
@@ -47,6 +48,10 @@ public:
       throw std::invalid_argument("通道足迹半尺寸无效");
     }
     half_size_ = {size[0], size[1]};
+    static_half_width_ = node->get_parameter(getFullName("static_half_width")).as_double();
+    if (!std::isfinite(static_half_width_) || static_half_width_ < 0.0) {
+      throw std::invalid_argument("标定侧壁半宽无效");
+    }
     corner_cut_ = node->get_parameter(getFullName("corner_cut")).as_double();
     if (!std::isfinite(corner_cut_) || corner_cut_ < 0.0 || corner_cut_ >= half_size_.minCoeff()) {
       throw std::invalid_argument("通道足迹切角无效");
@@ -54,8 +59,11 @@ public:
     enabled_ = node->get_parameter(getFullName("enabled")).as_bool();
     excluded_until_.resize(passages_.size());
     if (node->get_parameter(getFullName("route_exclusion")).as_bool()) {
+      // 代价图位于车名下的子命名空间，控制器在车名下发布封路通知。
+      const std::string costmap_ns = node->get_namespace();
+      const auto topic = costmap_ns.substr(0, costmap_ns.rfind('/')) + "/passage/blocked_lane";
       exclusion_sub_ = node->create_subscription<std_msgs::msg::UInt32>(
-        "passage/blocked_lane", rclcpp::QoS(10), [this](std_msgs::msg::UInt32::ConstSharedPtr msg) {
+        topic, rclcpp::QoS(10), [this](std_msgs::msg::UInt32::ConstSharedPtr msg) {
           std::lock_guard<std::mutex> lock(exclusion_mutex_);
           if (msg->data < excluded_until_.size()) {
             excluded_until_[msg->data] = std::chrono::steady_clock::now() + std::chrono::seconds(12);
@@ -175,12 +183,18 @@ public:
           const auto sl = lane.project(point);
           const bool excluded = now < excluded_until_[k] &&
             sl.x() >= lane.portal_begin - cell_size && sl.x() <= lane.portal_end + cell_size;
+          if (excluded) {
+            // 封路是不可达状态。Nav2 的路径有效性检查与 YAstar 都要能识别。
+            master.setCost(i, j, lethal);
+            break;
+          }
           const Eigen::Vector2d axis = rotation_ * lane.axis;
-          if (observed_shift[k] && std::abs(sl.y()) <= half_size_.y() * 0.5 && !excluded) {
+          if (prior && observed && (observed_shift[k] || static_half_width_ > 0.0) &&
+            std::abs(sl.y()) <= half_size_.y() * 0.5) {
             const Eigen::Vector2d normal(-axis.y(), axis.x());
             // 规划中心分别与静态和实时足迹求交，侧壁横向校正也适用于实时实体。
-            const bool clear = footprintClear(*prior, world, axis, true) &&
-              footprintClear(*observed, world + *observed_shift[k] * normal, axis, false);
+            const bool clear = footprintClear(*prior, world, axis, true, &lane) &&
+              footprintClear(*observed, world + observed_shift[k].value_or(0.0) * normal, axis, false);
             if (clear || cost != lethal) {
               master.setCost(i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) :
                 inflated);
@@ -190,7 +204,7 @@ public:
           if (cost == lethal) {
             break;
           }
-          bool clear = !excluded;
+          bool clear = true;
           for (int dy = -cells; clear && dy <= cells; ++dy) {
             for (int dx = -cells; dx <= cells; ++dx) {
               if (!srm27_map_core::intersectsCell(
@@ -229,7 +243,9 @@ private:
     {
       return std::nullopt;
     }
-    const double inner = std::min(0.25, 0.5 * (lane.wall_end - lane.wall_begin));
+    const double span = lane.wall_end - lane.wall_begin;
+    const double inner = std::min(0.25, 0.45 * span);
+    const double section_offset = std::min(0.20, span / 3.0);
     const double start = lane.wall_begin + inner, end = lane.wall_end - inner;
     const double origin = std::clamp(body.x(), start, end);
     const Eigen::Vector2d axis = rotation_ * lane.axis;
@@ -240,10 +256,10 @@ private:
           std::clamp(origin + section * side * 0.28, start, end)) + translation_;
         const auto a = srm27_map_core::detectSideWalls(
           prior, center, axis, lane.half_width, half_size_.y(), resolution,
-          nav2_costmap_2d::LETHAL_OBSTACLE);
+          nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
         const auto b = srm27_map_core::detectSideWalls(
           observed, center, axis, lane.half_width, half_size_.y(), tolerance,
-          nav2_costmap_2d::LETHAL_OBSTACLE);
+          nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
         const auto match = srm27_map_core::matchSideWalls(a, b, 2.0 * resolution, tolerance);
         if (match && !match->single_wall) {
           return match->observed_shift - match->prior_shift;
@@ -255,7 +271,8 @@ private:
 
   bool footprintClear(
     const nav2_costmap_2d::Costmap2D & grid, const Eigen::Vector2d & center,
-    const Eigen::Vector2d & axis, bool unknown_blocks) const
+    const Eigen::Vector2d & axis, bool unknown_blocks,
+    const srm27_map_core::Passage * surveyed = nullptr) const
   {
     const double half_cell = 0.5 * grid.getResolution();
     const double radius = half_size_.norm() + half_cell;
@@ -281,6 +298,16 @@ private:
             Eigen::Vector2d(x, y) - center, axis, half_size_, half_cell,
             Eigen::Vector2d::Zero(), corner_cut_))
         {
+          if (surveyed && static_half_width_ > 0.0 && cost == nav2_costmap_2d::LETHAL_OBSTACLE) {
+            const auto cell = surveyed->project(rotation_.inverse() * (Eigen::Vector2d(x, y) - translation_));
+            const auto body = surveyed->project(rotation_.inverse() * (center - translation_));
+            // 同控制器按侧壁实测边界复核先验边格。实时占用仍由独立的观测图检查。
+            if (cell.x() >= surveyed->wall_begin && cell.x() <= surveyed->wall_end &&
+              std::abs(cell.y()) >= static_half_width_ - std::sqrt(2.0) * grid.getResolution() &&
+              std::abs(body.y()) + half_size_.y() < static_half_width_) {
+              continue;
+            }
+          }
           return false;
         }
       }
@@ -301,6 +328,7 @@ private:
   std::array<double, 4> bounds_{};
   Eigen::Vector2d half_size_{0.32, 0.32};
   double corner_cut_{0.0};
+  double static_half_width_{0.0};
   Eigen::Vector2d translation_{Eigen::Vector2d::Zero()};
   Eigen::Vector2d robot_position_{Eigen::Vector2d::Zero()};
   Eigen::Rotation2Dd rotation_{0.0};

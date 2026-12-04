@@ -29,7 +29,7 @@ template<typename Grid>
 WallSection detectSideWalls(
   const Grid & grid, const Eigen::Vector2d & center,
   const Eigen::Vector2d & axis, double half_width, double half_body,
-  double registration_range, unsigned char occupied)
+  double registration_range, unsigned char occupied, double section_offset)
 {
   const Eigen::Vector2d normal(-axis.y(), axis.x());
   const double step = grid.getResolution() * 0.5;
@@ -37,7 +37,7 @@ WallSection detectSideWalls(
   std::array<std::array<double, 3>, 2> ranges{};
   std::array<std::size_t, 2> returns{};
   std::size_t count = 0;
-  for (double along : {-0.20, 0.0, 0.20}) {
+  for (double along : {-section_offset, 0.0, section_offset}) {
     std::array<double, 2> walls{};
     for (int side : {-1, 1}) {
       for (double distance = step; distance <= half_width + registration_range + 0.10;
@@ -104,6 +104,7 @@ struct WallMatch
   double observed_shift;
   double prior_shift;
   bool single_wall;
+  int observed_side;
   double heading_offset;
 };
 
@@ -115,7 +116,7 @@ inline std::optional<WallMatch> matchSideWalls(
     prior.pair && live.pair && std::abs(live.pair->width - prior.pair->width) <= width_tolerance &&
     std::abs(live.pair->shift - prior.pair->shift) <= registration_range) {
     return WallMatch{
-      live.pair->shift, prior.pair->shift, false,
+      live.pair->shift, prior.pair->shift, false, 0,
       live.pair->heading_offset - prior.pair->heading_offset};
   }
   const bool left = prior.face[1] && live.face[1];
@@ -129,7 +130,7 @@ inline std::optional<WallMatch> matchSideWalls(
   if (std::abs(shift) > registration_range) {
     return std::nullopt;
   }
-  return WallMatch{shift, 0.0, true, 0.0};
+  return WallMatch{shift, 0.0, true, left ? 1 : -1, 0.0};
 }
 
 }  // namespace srm27_map_core

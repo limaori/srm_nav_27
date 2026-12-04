@@ -18,6 +18,7 @@ from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as RosPath
 import numpy as np
+import yaml
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -26,7 +27,9 @@ from rosgraph_msgs.msg import Clock
 from scipy.ndimage import distance_transform_edt
 from sensor_msgs.msg import Imu, JointState, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
-from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from srm27_minco_interfaces.msg import (
+    MincoPathRequest, MincoTrajectory, PassageHeading, PassageHeadingFeedback,
+)
 from std_msgs.msg import Header, String, UInt32
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -97,6 +100,8 @@ class Trace:
         self.map_poses = {}
         self.imu_times = defaultdict(list)
         self.joint_yaw = []
+        self.wheel_motion = []
+        self.subscribe(TwistStamped, "chassis_speed", self.chassis_speed)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subscribe(OccupancyGrid, "map", self.static_grid, qos)
         self.subscribe(OccupancyGrid, "local_costmap/costmap", self.local_grid, qos)
@@ -129,7 +134,11 @@ class Trace:
                            lambda m, action=name: self.action_status(action, m), qos)
         if check_zlio:
             from localization_interfaces.msg import FrontendFrame, FrontendSession
-
+            self.subscribe(PassageHeading, "passage/heading_request", lambda m: self.event(
+                "heading_request", request_id=m.request_id, enabled=m.enabled, yaw=m.yaw))
+            self.subscribe(PassageHeadingFeedback, "passage/heading_feedback", lambda m: self.event(
+                "heading_feedback", request_id=m.request_id, aligned=m.aligned,
+                yaw_rate_command=m.yaw_rate_command))
             self.subscribe(FrontendFrame, "zlio/frame", self.zlio_frame, QoSProfile(depth=64))
             self.subscribe(FrontendSession, "zlio/session", self.zlio_session, qos)
             for topic in ("livox/imu", "livox/imu_saturated"):
@@ -186,6 +195,18 @@ class Trace:
     def gimbal_joint(self, msg):
         if "gimbal_yaw_joint" in msg.name:
             self.joint_yaw.append((stamp(msg), msg.position[msg.name.index("gimbal_yaw_joint")]))
+
+    def chassis_speed(self, msg):
+        v = msg.twist
+        self.wheel_motion.append((stamp(msg), hypot(v.linear.x, v.linear.y), v.angular.z))
+        self.event("chassis_speed", stamp=stamp(msg), vx=v.linear.x, vy=v.linear.y, wz=v.angular.z)
+
+    def start_rotation_ready(self, rate):
+        window = [wz for t, _, wz in reversed(self.wheel_motion[-32:]) if abs(t - self.now) < 0.4]
+        if len(window) < 12:
+            return False
+        return (max(map(abs, window)) < 0.16 if rate == 0 else
+                all(wz * rate > 0.60 * rate ** 2 for wz in window))
 
     def navigation_odometry(self, msg):
         if self.clock is not None:
@@ -441,6 +462,17 @@ class Trace:
                 "truth_subscribers": [endpoint.node_name for endpoint in
                                       self.node.get_subscriptions_info_by_topic(self.ns + "chassis_odometry_gt")],
             }
+            if self.samples and self.wheel_motion:
+                times = [row[0] for row in self.samples]
+                actual = [row[2] for row in self.samples]
+                paired = [(speed, np.interp(t, times, actual)) for t, speed, _ in self.wheel_motion
+                          if times[0] <= t <= times[-1]]
+                moving = [(speed, truth) for speed, truth in paired if truth >= 0.15]
+                result["wheel_feedback"] = {
+                    "moving_samples": len(moving),
+                    "speed_error_mps": metrics([abs(speed - truth) for speed, truth in moving]),
+                    "speed_ratio": metrics([speed / truth for speed, truth in moving]),
+                }
             result["gimbal_yaw_rate_radps"] = metrics(
                 [wrap(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(self.joint_yaw, self.joint_yaw[1:])
                  if b[0] > a[0]])
@@ -752,13 +784,15 @@ def autonomous(trace, result, seconds):
     result["patrol_motion"] = trace.segment(start_sim, trace.now)
 
 
-def observe_passage(trace, section):
+def observe_passage(trace, section, origin=(0.0, 0.0), axis=(1.0, 0.0)):
     beam_start, beam_end, center_y, half_width = section
     rear_clearance = 0.30
     origin_side = 0
     beam_samples = 0
     for _, xy, *_ in trace.samples:
-        x, y = xy
+        dx, dy = xy - origin
+        x = dx * axis[0] + dy * axis[1]
+        y = dy * axis[0] - dx * axis[1]
         if abs(y - center_y) >= half_width:
             origin_side = 0
             beam_samples = 0
@@ -854,19 +888,34 @@ def main():
     parser.add_argument("--seconds", type=float, default=200)
     parser.add_argument("--speed-limit", type=float)
     parser.add_argument("--probe-limit-point", action="store_true")
+    parser.add_argument("--start-spin-rate", type=float, help="实测轮速达到指定起旋状态后发点")
     parser.add_argument("--settle", type=float, default=0.0)
     parser.add_argument("--check-zlio", action="store_true")
     parser.add_argument("--goal", type=float, nargs=2, action="append")
     parser.add_argument("--route-timeout", type=float, default=34)
     parser.add_argument("--park-seconds", type=float, default=0.8)
-    parser.add_argument("--require-passage", type=float, nargs=4,
+    section_args = parser.add_mutually_exclusive_group()
+    section_args.add_argument("--require-lane", type=int, help="按场景中从零开始的通道编号审计穿梁真值")
+    section_args.add_argument("--require-passage", type=float, nargs=4,
                         metavar=("BEAM_X_MIN", "BEAM_X_MAX", "LANE_Y", "CENTER_TOLERANCE"),
                         help="route 模式同时要求 Gazebo 真值连续穿过指定梁下截面")
     args = parser.parse_args()
+    if args.start_spin_rate is not None and not isfinite(args.start_spin_rate):
+        parser.error("--start-spin-rate 必须为有限数值")
     if not isfinite(args.park_seconds) or args.park_seconds < 0.4:
         parser.error("--park-seconds must be finite and at least 0.4")
     if not isfinite(args.route_timeout) or args.route_timeout <= 0:
         parser.error("--route-timeout must be finite and positive")
+    origin, axis = (0.0, 0.0), (1.0, 0.0)
+    if args.require_lane is not None:
+        lanes = yaml.safe_load((args.scene / "sim.yaml").read_text())["passage_model"]
+        if not 0 <= args.require_lane < len(lanes):
+            parser.error("--require-lane 超出场景通道范围")
+        ax, ay, bx, by, width, _, _, start, end = lanes[args.require_lane]
+        origin = (ax, ay)
+        length = hypot(bx - ax, by - ay)
+        axis = ((bx - ax) / length, (by - ay) / length)
+        args.require_passage = (start, end, 0.0, width)
     if args.require_passage is not None:
         xmin, xmax, _, width = args.require_passage
         if (args.mode != "route" or not all(map(isfinite, args.require_passage))
@@ -892,6 +941,10 @@ def main():
         wait_for_navigation_ready(node, trace.ns, trace.wait)
         if args.settle > 0.0:
             trace.elapsed(args.settle)
+        if args.start_spin_rate is not None:
+            trace.wait(lambda: trace.start_rotation_ready(args.start_spin_rate),
+                       30, "measured chassis starting angular speed")
+            result["initial_chassis_wz_radps"] = trace.wheel_motion[-1][2]
         result["initial"] = pose(trace.truth)
         if args.check_zlio:
             trace.wait(lambda: len(trace.map_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
@@ -929,7 +982,7 @@ def main():
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
         if args.require_passage is not None:
-            result["passage"] = observe_passage(trace, args.require_passage)
+            result["passage"] = observe_passage(trace, args.require_passage, origin, axis)
             if "error" not in result:
                 result["checks"]["physically_crossed_passage"] = result["passage"]["crossed"]
         if args.check_zlio and result["checks"]:

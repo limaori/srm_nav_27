@@ -42,6 +42,9 @@
 #include <ignition/plugin/Register.hh>
 #include <ignition/transport/Node.hh>
 #include <sdf/Element.hh>
+#include <rclcpp/rclcpp.hpp>
+#include <srm27_minco_interfaces/msg/passage_heading.hpp>
+#include <srm27_minco_interfaces/msg/passage_heading_feedback.hpp>
 
 namespace srm27
 {
@@ -56,6 +59,48 @@ class SrmVelocitySystemPrivate
   public: void OnCmdVel(const ignition::msgs::Twist &_msg);
   public: void ClearCommands();
   public: ignition::msgs::Twist CommandAt(const ignition::gazebo::UpdateInfo &_info);
+
+  using Heading = srm27_minco_interfaces::msg::PassageHeading;
+  using Feedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
+  public: rclcpp::Context::SharedPtr rosContext;
+  public: rclcpp::Node::SharedPtr headingNode;
+  public: rclcpp::Subscription<Heading>::SharedPtr headingSub;
+  public: rclcpp::Publisher<Feedback>::SharedPtr headingPub;
+
+  public: uint64_t headingRequestId{0};
+  public: int64_t headingSampleNs{0};
+  public: double headingIntegral{0.0};
+  public: bool headingAligned{false};
+  public: void SampleHeading(std::chrono::steady_clock::duration now, double yaw, double yawRate)
+  {
+    Heading req;
+    rclcpp::MessageInfo info;
+    if (!headingSub || !headingSub->take(req, info)) {return;}
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+    const auto age = ns - rclcpp::Time(req.stamp).nanoseconds();
+    if (!req.enabled || !std::isfinite(req.yaw) || age < -50000000 || age > 150000000) {return;}
+    const double error = std::remainder(req.yaw - yaw, 2.0 * M_PI);
+    const auto dt = (ns - headingSampleNs) * 1e-9;
+    const bool newRequest = req.request_id != headingRequestId || dt <= 0.0 || dt > 0.15;
+    if (newRequest) {headingAligned = false;}
+    if (newRequest || std::abs(error) < 0.015) {
+      headingIntegral = 0.0;
+    } else if (std::abs(error) < 0.3) {
+      // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
+      headingIntegral = std::clamp(headingIntegral + 2.0 * error * dt, -0.45, 0.45);
+    }
+    headingRequestId = req.request_id;
+    headingSampleNs = ns;
+    Feedback feedback;
+    feedback.stamp = rclcpp::Time(ns, RCL_ROS_TIME);
+    feedback.request_id = req.request_id;
+    // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
+    headingAligned = std::abs(error) < 0.05 &&
+      (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
+    feedback.aligned = headingAligned;
+    feedback.yaw_rate_command = std::clamp(3.0 * error + headingIntegral - 0.15 * yawRate, -1.5, 1.5);
+    headingPub->publish(feedback);
+  }
 
   /// \brief 输出真值里程计。
   public: void UpdateOdometry(
@@ -354,6 +399,19 @@ void SrmVelocitySystem::Configure(
     }
   }
 
+  if (_sdf->Get<bool>("passage_alignment", false).first) {
+    auto & d = *this->dataPtr;
+    d.rosContext = std::make_shared<rclcpp::Context>();
+    d.rosContext->init(0, nullptr);
+    rclcpp::NodeOptions options;
+    options.context(d.rosContext).use_global_arguments(false);
+    d.headingNode = std::make_shared<rclcpp::Node>("chassis_heading", "/" + modelName, options);
+    using Heading = srm27_minco_interfaces::msg::PassageHeading;
+    using Feedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
+    d.headingSub = d.headingNode->create_subscription<Heading>("passage/heading_request", 1,
+        [](Heading::ConstSharedPtr) {});
+    d.headingPub = d.headingNode->create_publisher<Feedback>("passage/heading_feedback", 1);
+  }
   const auto resolvedCommandTopic = modelName + "/" + commandTopic;
   const auto resolvedOdomTopic = modelName + "/" + odomTopic;
 
@@ -599,6 +657,7 @@ void SrmVelocitySystem::PreUpdate(
   {
     // 直接覆盖速度时，物理引擎的加速度漏掉驱动分量，IMU 可能只测到反向摩擦。
     // 用有限推力跟踪速度，让加减速经过物理积分并进入原生 IMU。
+    this->dataPtr->SampleHeading(_info.simTime, wpComp->Data().Rot().Yaw(), angularVel.Z());
     const double speedResponseTime = this->dataPtr->speedResponseTime;
     ignition::math::Vector3d acceleration(
         (vxBody - linearVel.X()) / speedResponseTime,

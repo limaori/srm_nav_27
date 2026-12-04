@@ -19,6 +19,7 @@
 #include "srm27_map_adapter/costmap_adapter.hpp"
 #include "srm27_nav_common/path_conversion.hpp"
 #include "srm27_nav_planner/goal_resolver.hpp"
+#include "srm27_map_core/passage.hpp"
 #include "tf2_ros/buffer.h"
 
 namespace srm27_nav_planner
@@ -61,6 +62,7 @@ private:
   rclcpp::Clock::SharedPtr clock_;
   bool active_{false};
   StableGoal stable_goal_;
+  std::vector<srm27_map_core::Passage> passages_;
 
   /// Nav2 代价图 → 地图快照。阈值与未知策略在 configure 时确定。
   srm27_map_adapter::CostmapAdapter costmap_adapter_;

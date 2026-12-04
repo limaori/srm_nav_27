@@ -720,6 +720,9 @@ bool MincoMpcController::configureSolver(std::string * _reason)
 void MincoMpcController::activate()
 {
   active_ = true;
+  if (heading_pub_) {
+    heading_pub_->on_activate();
+  }
   if (passage_rotation_pub_) {
     passage_rotation_pub_->on_activate();
     passage_occupancy_pub_->on_activate();
@@ -774,7 +777,6 @@ void MincoMpcController::deactivate()
 {
   active_ = false;
   passage_egress_.reset();
-  passage_recovery_until_ = 0.0;
   if (passage_rotation_pub_) {
     if (auto node = parent_.lock()) {
       releasePassage(node->now());
@@ -783,6 +785,9 @@ void MincoMpcController::deactivate()
     passage_occupancy_pub_->on_deactivate();
     passage_exclusion_pub_->on_deactivate();
     passage_commit_pub_->on_deactivate();
+  }
+  if (heading_pub_) {
+    heading_pub_->on_deactivate();
   }
   if (path_request_pub_) {
     path_request_pub_->on_deactivate();
@@ -819,6 +824,11 @@ void MincoMpcController::deactivate()
 void MincoMpcController::cleanup()
 {
   deactivate();
+  chassis_speed_sub_.reset();
+  std::atomic_store(&chassis_speed_, geometry_msgs::msg::TwistStamped::ConstSharedPtr{});
+  heading_sub_.reset();
+  heading_pub_.reset();
+  std::atomic_store(&heading_feedback_, HeadingFeedback::ConstSharedPtr{});
   passage_rotation_pub_.reset();
   passage_occupancy_pub_.reset();
   passage_exclusion_pub_.reset();
@@ -1272,7 +1282,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::makeEscapeCommand(
   // 2026-11-26：云台转速与导航平移**完全解耦**。平移上限只取配置值，不再按
   // state.omega（云台 yaw 转速）收缩；MINCO 也不控制云台转速（wz 恒 0，自转走
   // 决策层 rotation_cmd）。旋转帧的加速度预算问题交给下游/执行层处理。
-  const auto planar = planarLimits(_node->now().seconds());
+  const auto planar = planarLimits();
   const double speed = velocity_odom.norm();
   if (speed > planar.speed) {
     diagnostics_.applied_speed_scale = planar.speed / speed;
@@ -1663,8 +1673,7 @@ void MincoMpcController::requestReplan(
   worker_.submit(planning_request);
 }
 
-void MincoMpcController::refreshExternalTrajectory(
-  const State2D & state, double now_stamp, const PlanarCommandLimits & planar)
+bool MincoMpcController::publishExternalRequestIfDue(const PlanarCommandLimits & planar)
 {
   const double now_steady = steadyNow();
   if (
@@ -1681,6 +1690,13 @@ void MincoMpcController::refreshExternalTrajectory(
     path_request_pub_->publish(path_request_);
     last_path_request_steady_ = now_steady;
   }
+  return request_due;
+}
+
+void MincoMpcController::refreshExternalTrajectory(
+  const State2D & state, double now_stamp, const PlanarCommandLimits & planar)
+{
+  const bool request_due = publishExternalRequestIfDue(planar);
   const auto message = std::atomic_exchange(
     &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
   if (!message) {
@@ -2034,7 +2050,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // 2026-11-26：云台转速与导航平移**完全解耦**。平移上限只取配置值，不再按
   // state.omega（云台 yaw 转速）收缩；MINCO 也不控制云台转速（wz 恒 0，自转走
   // 决策层 rotation_cmd）。云台转多快都不会改变这里的 v_max / a_max。
-  const auto planar = planarLimits(now_stamp);
+  const auto planar = planarLimits();
   const auto & safety = validator_.config();
   const double brake_deceleration = std::min(safety.braking_deceleration, planar.accel);
   const double reaction_time = safety.reaction_latency + diagnostics_.state_age;

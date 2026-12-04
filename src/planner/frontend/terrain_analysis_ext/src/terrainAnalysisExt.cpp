@@ -390,9 +390,10 @@ int main(int argc, char ** argv)
       const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
         terrain_analysis::GroundContact{vehicleX, vehicleY,
         std::numeric_limits<float>::quiet_NaN()};
-      const auto passages = lidarOdometry ? groundSeed.passageReturns(
+      auto passages = lidarOdometry ? groundSeed.passageReturns(
         passage_profiles, support,
         lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
+      passages.registerFloor(terrainCloud->points);
       using terrain_analysis::PassageReturn;
       ground.reset(vehicleX, vehicleY, laserCloudTime);
       for (const auto & sample : terrainCloud->points) {

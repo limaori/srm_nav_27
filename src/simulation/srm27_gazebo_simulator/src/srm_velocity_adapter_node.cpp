@@ -25,6 +25,8 @@
 ///   * 守护线程用单调时钟检测输入中断，超时后清零并持续发布零速，
 ///     保证 mux 退出或崩溃后仿真底盘不会沿旧速度继续运动。
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -40,6 +42,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <ignition/msgs/twist.pb.h>
@@ -137,6 +140,38 @@ public:
           }
         });
 
+    wheelNames_ = declare_parameter<std::vector<std::string>>("wheel_names", std::vector<std::string>{});
+    wheelInverse_ = declare_parameter<std::vector<double>>("wheel_inverse", std::vector<double>{});
+    if (wheelInverse_.size() != 3 * wheelNames_.size()) {
+      throw std::invalid_argument("轮速解算矩阵必须为三行，每轮对应一列");
+    }
+    if (!wheelNames_.empty()) {
+      chassisSpeedPub_ = create_publisher<geometry_msgs::msg::TwistStamped>("chassis_speed", 1);
+      wheelSub_ = create_subscription<sensor_msgs::msg::JointState>(
+        "joint_states", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::JointState & msg) {
+          const auto stamp = rclcpp::Time(msg.header.stamp).nanoseconds();
+          if (stamp >= lastWheelStamp_ && stamp - lastWheelStamp_ < 20000000) {return;}
+          if (msg.velocity.size() != msg.name.size()) {return;}
+          std::array<double, 3> twist{};
+          for (size_t i = 0; i < wheelNames_.size(); ++i) {
+            const auto it = std::find(msg.name.begin(), msg.name.end(), wheelNames_[i]);
+            if (it == msg.name.end()) {return;}
+            const auto speed = msg.velocity[it - msg.name.begin()];
+            if (!std::isfinite(speed)) {return;}
+            for (size_t j = 0; j < twist.size(); ++j) {
+              twist[j] += wheelInverse_[j * wheelNames_.size() + i] * speed;
+            }
+          }
+          lastWheelStamp_ = stamp;
+          geometry_msgs::msg::TwistStamped feedback;
+          feedback.header = msg.header;
+          feedback.header.frame_id = "base_link";
+          feedback.twist.linear.x = twist[0];
+          feedback.twist.linear.y = twist[1];
+          feedback.twist.angular.z = twist[2];
+          chassisSpeedPub_->publish(feedback);
+        });
+    }
     this->diagnosticsPub_ =
         this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
             "diagnostics", rclcpp::QoS(10));
@@ -296,6 +331,11 @@ private:
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnosticsPub_;
 
+  std::vector<std::string> wheelNames_;
+  std::vector<double> wheelInverse_;
+  int64_t lastWheelStamp_{0};
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr chassisSpeedPub_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr wheelSub_;
   std::string robotName_;
   std::string gzTopic_;
   double commandTimeout_{0.1};

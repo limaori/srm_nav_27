@@ -453,7 +453,9 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if passages := scene_config.get("passage_model"):
             if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
-            configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []))
+            configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
+                               float(scene_config.get("passage_static_half_width", 0.0)))
+            follow["passage"]["chassis_alignment"] = True
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))

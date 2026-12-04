@@ -31,6 +31,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <optional>
@@ -122,10 +123,29 @@ public:
         body.x() < -0.65 || body.x() > profile.lane.length + 0.65)
       {
         origin.reset();
+        // 接近入口但车体尚未对中时，先用洞口两侧的地面回波验证支撑面。
+        // 缺少匹配证据时维持普通地形分类，以免在相邻的另一高度层误认梁底。
+        if (std::abs(body.y()) < profile.lane.half_width + 0.6 &&
+          body.x() > -2.0 && body.x() < profile.lane.length + 2.0)
+        {
+          const auto axis = map_from_odom.linear().transpose() * profile.lane.axis;
+          const double offset = body_contact.z() - profile.floorAt(body.x()) -
+            profile.cross_grade * body.y();
+          sections_.push_back(
+            {body_contact.head<2>(), axis, body.x(), body.y(), offset, profile, false});
+        }
         continue;
       }
       // 平直通道可持续用车底跟踪里程计的缓慢高程漂移，坡道采用入口锚点。
-      if (!origin || profile.floor.empty()) {
+      // 洞外的均匀坡面可重新锚定里程计高程。坡折及梁下继续沿用入口锚点。
+      const bool outside_wall = body.x() < profile.lane.wall_begin - profile.lane.half_width ||
+        body.x() > profile.lane.wall_end + profile.lane.half_width;
+      const bool uniform_floor = std::none_of(
+        profile.floor.begin(), profile.floor.end(),
+        [&](const Eigen::Vector2d & knot) {
+          return std::abs(knot.x() - body.x()) < profile.lane.half_width;
+        });
+      if (!origin || profile.floor.empty() || (outside_wall && uniform_floor)) {
         origin = body_contact.z() - profile.floorAt(body.x()) - profile.cross_grade * body.y();
       }
       const auto axis = map_from_odom.linear().transpose() * profile.lane.axis;
@@ -133,9 +153,59 @@ public:
     }
   }
 
+  // 按梁前后已知支撑面校正本帧高度基准。分段各取一次中值，避免密集单点或低障碍主导。
+  template<typename Points>
+  void registerFloor(const Points & points)
+  {
+    constexpr double bin_size = 0.25;
+    for (auto & section : sections_) {
+      const auto & profile = section.profile;
+      const auto & lane = profile.lane;
+      const double mid = 0.5 * (lane.portal_begin + lane.portal_end);
+      std::array<std::vector<double>, 12> samples;
+      for (const auto & p : points) {
+        const Eigen::Vector2d delta = Eigen::Vector2d(p.x, p.y) - section.body;
+        const double along = section.along + section.axis.dot(delta);
+        const double cross = section.lateral - section.axis.y() * delta.x() +
+          section.axis.x() * delta.y();
+        const double offset = along - mid + 1.5;
+        if (!(offset >= 0.0 && offset < 3.0 && std::abs(cross) < lane.half_width - 0.04) ||
+          (along >= lane.portal_begin - 0.08 && along <= lane.portal_end + 0.08))
+        {
+          continue;
+        }
+        const double residual = p.z - section.vertical_offset - profile.floorAt(along) -
+          profile.cross_grade * cross;
+        if (std::abs(residual) <= 0.055) {
+          samples[static_cast<std::size_t>(offset / bin_size)].push_back(residual);
+        }
+      }
+      std::vector<double> offsets;
+      for (auto & bin : samples) {
+        if (bin.size() >= 3) {
+          auto median = bin.begin() + bin.size() / 2;
+          std::nth_element(bin.begin(), median, bin.end());
+          offsets.push_back(*median);
+        }
+      }
+      if (offsets.size() >= 3) {
+        std::sort(offsets.begin(), offsets.end());
+        const double offset = offsets[offsets.size() / 2];
+        const auto agree = std::count_if(
+          offsets.begin(), offsets.end(),
+          [offset](double v) {return std::abs(v - offset) <= 0.015;});
+        if (4 * agree >= 3 * static_cast<int>(offsets.size())) {
+          section.vertical_offset += offset;
+          section.support_verified = true;
+        }
+      }
+    }
+  }
+
   PassageReturn classify(float x, float y, float z, float & height) const
   {
     for (const auto & section : sections_) {
+      if (!section.support_verified) {continue;}
       const auto & profile = section.profile;
       const auto & lane = profile.lane;
       const Eigen::Vector2d delta = Eigen::Vector2d(x, y) - section.body;
@@ -176,6 +246,7 @@ private:
     double lateral;
     double vertical_offset;
     PassageProfile profile;
+    bool support_verified{true};
   };
   std::vector<Section> sections_;
 };

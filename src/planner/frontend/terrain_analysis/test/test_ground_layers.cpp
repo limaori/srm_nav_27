@@ -543,4 +543,26 @@ TEST(PassageReturns, UsesTheLowerFloorWhenTheRobotIsOnTheApproachRamp)
   EXPECT_EQ(ramp.classify(2.6f, 0.0f, 0.85f, height), PassageReturn::overhead);
 }
 
+TEST(PassageReturns, ApproachRequiresMeasuredFloorAndRetainsLowObstacles)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {0, 0, 4, 0, 0.35, 0.1, 3.9, 1.8, 2.15}, {0.0, 0.26, 0}, 0.246);
+  std::vector<std::optional<double>> origins;
+  terrain_analysis::PassageReturns returns(
+    profiles, Eigen::Isometry2d::Identity(), {0.5, 0.48, 0.035}, origins);
+  float height = 0.0f;
+  EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.26f, height), PassageReturn::general);
+  struct Point {double x, y, z;};
+  std::vector<Point> points;
+  for (double x : {0.7, 1.0, 1.3, 1.6}) {
+    for (double y : {-0.15, 0.0, 0.15}) {
+      points.push_back({x, y, 0.0});
+    }
+  }
+  returns.registerFloor(points);
+  EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.26f, height), PassageReturn::overhead);
+  EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.12f, height), PassageReturn::obstacle);
+}
+
 }  // namespace

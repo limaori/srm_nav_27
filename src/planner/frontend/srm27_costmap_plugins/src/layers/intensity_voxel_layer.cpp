@@ -100,6 +100,7 @@ void IntensityVoxelLayer::onInitialize()
   }
 
   // 残影保持：0（默认）＝旧语义（每周期重建、无记忆）；> 0 ＝超过该时长未再被观测才擦除。
+  retain_point_bounds_ = read_parameter("retain_point_bounds", false);
   hold_time_ = read_parameter("hold_time", 0.0);
   const auto hold_max_cells = read_parameter("hold_max_cells", 200000);
   if (!std::isfinite(hold_time_) || hold_time_ < 0.0) {
@@ -226,6 +227,7 @@ bool IntensityVoxelLayer::pointInFootprint(
 
 void IntensityVoxelLayer::resetMaps()
 {
+  observed_bounds_.clear();
   ObstacleLayer::resetMaps();
   // This layer publishes a binary obstacle map. The base Costmap2D reset uses
   // its default value (often NO_INFORMATION), which would leave stale or
@@ -363,6 +365,14 @@ void IntensityVoxelLayer::updateBounds(
       }
 
       // 判定收紧：同一格至少命中 min_obstacle_points 个点才标致命格（默认 1 = 旧行为）。
+      if (retain_point_bounds_) {
+        auto & bounds = observed_bounds_.try_emplace(
+          getIndex(mx, my), std::array<double, 4>{px, py, px, py}).first->second;
+        bounds[0] = std::min(bounds[0], px);
+        bounds[1] = std::min(bounds[1], py);
+        bounds[2] = std::max(bounds[2], px);
+        bounds[3] = std::max(bounds[3], py);
+      }
       bool mark = false;
       if (min_obstacle_points_ <= 1) {
         mark = voxel_grid_.markVoxelInMap(mx, my, mz, mark_threshold_);

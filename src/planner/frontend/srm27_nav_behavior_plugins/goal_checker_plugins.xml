@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <class_libraries>
   <library path="srm27_goal_checkers">
+    <class type="srm27_nav_plugins::PassageProgressChecker" base_class_type="nav2_core::ProgressChecker"/>
     <class name="srm27_nav_plugins/OmniStoppedGoalChecker" type="srm27_nav_plugins::OmniStoppedGoalChecker" base_class_type="nav2_core::GoalChecker">
       <description>Omnidirectional stopped goal checker from the SRM navigation plugin package.</description>
     </class>

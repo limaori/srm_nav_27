@@ -494,6 +494,7 @@ def build_sdf(
     odom_link="",
     speed_response_time=None,
     max_drive_acceleration=None,
+    passage_alignment=False,
 ):
     """生成供 Gazebo Fortress 加载的完整 SRM 模型 SDF 文本。
 
@@ -790,6 +791,7 @@ def build_sdf(
       <command_topic>{velocity_topic}</command_topic>
       <odom_topic>{odometry_topic}</odom_topic>
       <odom_publish_frequency>50</odom_publish_frequency>
+      <passage_alignment>{str(passage_alignment).lower()}</passage_alignment>
       <command_timeout>{command_timeout!r}</command_timeout>{yaw_driver_plugin}{frame_plugin_params}{planar_drive_params}
     </plugin>
   </model>

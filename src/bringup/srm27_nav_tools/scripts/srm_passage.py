@@ -9,7 +9,7 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 
 
-def configure_passages(config, passages, geometry, surfaces):
+def configure_passages(config, passages, geometry, surfaces, static_half_width=0.0):
     if not passages:
         return
     model = []
@@ -59,14 +59,19 @@ def configure_passages(config, passages, geometry, surfaces):
     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
     if follow["plugin"] != "srm27_minco_controller::MincoMpcController":
         raise ValueError("过洞需要 MINCO FollowPath 作为执行器")
-    follow["passage"] = {"model": model, "half_size": half_size, "corner_cut": corner_cut}
+    follow["passage"] = {"model": model, "half_size": half_size, "corner_cut": corner_cut,
+                         "static_half_width": static_half_width}
     config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
         "passage_xy_tolerance", 0.28,
     )
+    progress = config["controller_server"]["ros__parameters"].get("progress_checker", {})
+    if progress.get("plugin") == "nav2_controller::SimpleProgressChecker":
+        progress["plugin"] = "srm27_nav_plugins::PassageProgressChecker"
     safety = follow["safety"]
     safety["robot_radius"] = max(safety["robot_radius"], collision["envelope_radius"])
     safety["use_center_space_costmap"] = True
     circle = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
+    config["planner_server"]["ros__parameters"]["passage_model"] = list(model)
     planner = config["planner_server"]["ros__parameters"]["GridBased"]
     if planner.get("plugin") == "srm27_minco_planner::MincoPlanner":
         planner.setdefault("safety", {})["use_center_space_costmap"] = True
@@ -77,6 +82,7 @@ def configure_passages(config, passages, geometry, surfaces):
         if "intensity_voxel_layer" in costmap:
             voxel = costmap["intensity_voxel_layer"]
             voxel["footprint_clearing_enabled"] = False
+            voxel["retain_point_bounds"] = name == "local_costmap"
             obstacle_intensity = max(obstacle_intensity, voxel.get("min_obstacle_intensity", 0.1))
         if "inflation_layer" in costmap:
             inflation = costmap["inflation_layer"]
@@ -88,6 +94,7 @@ def configure_passages(config, passages, geometry, surfaces):
             "half_size": list(size),
             "corner_cut": corner_cut,
             "model": list(model),
+            "static_half_width": static_half_width,
             "route_exclusion": name == "global_costmap",
         }
     for name in ("terrain_analysis", "terrain_analysis_ext"):

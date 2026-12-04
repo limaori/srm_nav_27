@@ -4,3 +4,10 @@ extends: srm27_localization_real.yaml
 
 common:
   sensor_frame: front_mid360
+
+# 同一截面有相距约 0.25 m 的地面和梁底，邻近通道还有另一对侧壁。
+# 限制点面对应及估计法向的邻域，减少相邻表面混入启动与行进中的配准。
+registration:
+  voxel_resolution: 0.12
+  max_correspondence_distance: 0.40
+  max_plane_neighbor_distance: 0.50

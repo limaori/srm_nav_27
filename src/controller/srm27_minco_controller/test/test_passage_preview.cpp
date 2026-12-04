@@ -89,17 +89,30 @@ TEST(PassageFootprint, CalibratedChamferClearsTheLipUntilTheBodySweepsIntoIt)
   EXPECT_TRUE(intersects(lip, axle, body, 0.025, {0.04, 0.0}, 0.05));
 }
 
-TEST(PassageEgress, WaitsForFreshPlanBeforeHandingBackControl)
+TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
 {
   const auto lanes = parsePassages({1, 1, 3, 1, 0.35, 0, 2, 0.7, 1.2});
   const auto & lane = lanes.front();
   const PassageEgress egress{{0.0, 0, 1}, 6, 4.0};
   const PassagePreview reverse{0.15, 0, -1};
-  EXPECT_TRUE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 6, 3.2));
+  EXPECT_FALSE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 6, 3.2));
+  EXPECT_TRUE(egress.waitForPlan(reverse, lane, {4, 1}, 6, 3.2));
   EXPECT_TRUE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {0, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 4.0));
+}
+
+TEST(PassageMotionCheck, RejectsReverseLidarJumpUntilFreshWheelConsistentFrames)
+{
+  srm27_minco_controller::PassageMotionCheck check;
+  EXPECT_TRUE(check.observe(0.0, 1.0, 0.4, 7.0));
+  EXPECT_TRUE(check.observe(0.02, 1.05, 0.4, 7.0));
+  EXPECT_FALSE(check.observe(-0.17, 1.10, 0.4, 7.0));
+  EXPECT_FALSE(check.observe(-0.17, 1.10, 0.4, 7.0));
+  EXPECT_FALSE(check.observe(0.06, 1.15, 0.4, 7.0));
+  EXPECT_FALSE(check.observe(0.08, 1.20, 0.4, 7.0));
+  EXPECT_TRUE(check.observe(0.105, 1.26, 0.4, 7.0));
 }
 
 TEST(PassageProgress, CommitAndHoldToClearanceOfRear)
@@ -132,7 +145,9 @@ TEST(PassageProgress, IsolatedLiveObstacleGetsABoundedStoppedObservationWindow)
   ASSERT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 0.5, true), PassagePhase::traverse);
   EXPECT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 3.5, true), PassagePhase::traverse);
   EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, true, 4.1), PassagePhase::traverse);
-  EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 8.4, true), PassagePhase::reverse);
+  // 中间已恢复通畅，新占用必须重新取得连续观测时间。
+  EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 8.4, true), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 12.7, true), PassagePhase::reverse);
 }
 
 TEST(PassageProgress, StalledEntryReleasesAndAllowsNewSession)

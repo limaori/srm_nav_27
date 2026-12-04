@@ -44,6 +44,9 @@ void YAstarGlobalPlanner::configure(
   costmap_ros_ = costmap_ros;
   plugin_name_ = name;
   clock_ = node->get_clock();
+  declare_parameter_if_not_declared(
+    node, "passage_model", rclcpp::ParameterValue(std::vector<double>{}));
+  passages_ = srm27_map_core::parsePassages(node->get_parameter("passage_model").as_double_array());
   stable_goal_.reset();
 
   declare_parameter_if_not_declared(
@@ -209,7 +212,15 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   setup_ms = (clock_->now() - t_begin).seconds() * 1000.0;
   const auto t_search = clock_->now();
 
-  std::vector<Eigen::Vector2f> path = planner.search(s, g);
+  // 使用快照判为自由的同一格中心搜索，避免 YAstar 的 float 除法将边界点舍入到邻格。
+  const auto cell_center = [&snap](const Eigen::Vector2f & point) {
+    int i, j;
+    double x, y;
+    snap.worldToCell(point.x(), point.y(), i, j);
+    snap.cellToWorld(i, j, x, y);
+    return Eigen::Vector2f(x, y);
+  };
+  std::vector<Eigen::Vector2f> path = planner.search(cell_center(s), cell_center(g));
   search_ms = (clock_->now() - t_search).seconds() * 1000.0;
 
   if (debug_timing_) {
@@ -227,13 +238,42 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   // 前置条件：vendored simplifyPath() 为空时会读 path[0]（越界）。
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: no path (start/goal blocked or search failed)");
+            "YAstarGlobalPlanner: no path between free cells, map_version=" + std::to_string(map_version) +
+            ", start=(" + std::to_string(s.x()) + "," + std::to_string(s.y()) +
+            "), goal=(" + std::to_string(g.x()) + "," + std::to_string(g.y()) + ")");
   }
   path = planner.simplifyPath(path, simplify_epsilon_);
   path = planner.simplifyPathHypot(path);
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
             "YAstarGlobalPlanner: simplification returned a degenerate path");
+  }
+  // 搜索势场会对整段窄通道累加靠墙代价。起终点就在洞两侧时比较可停车的直接通路。
+  const auto length = [](const auto & points) {
+    float sum = 0.0f;
+    for (size_t i = 1; i < points.size(); ++i) {sum += (points[i] - points[i - 1]).norm();}
+    return sum;
+  };
+  if (costmap_ros_->getGlobalFrameID() == "map") {
+    for (const auto & lane : passages_) {
+      const auto a = lane.project(s.cast<double>()), b = lane.project(g.cast<double>());
+      const bool forward = b.x() > a.x();
+      const auto from = forward ? a : b, to = forward ? b : a;
+      // 远距离全场选路仍由图搜索决定。
+      if (from.x() > lane.portal_begin || to.x() < lane.portal_end ||
+        from.x() < lane.wall_begin - 2.0 || to.x() > lane.wall_end + 2.0 ||
+        std::max(std::abs(from.y()), std::abs(to.y())) > 2.0 * lane.half_width) {continue;}
+      const double pad = costmap_ros_->getRobotRadius();
+      const auto entry = lane.point(std::max(from.x(), lane.wall_begin - pad)).cast<float>().eval();
+      const auto exit = lane.point(std::min(to.x(), lane.wall_end + pad)).cast<float>().eval();
+      std::vector<Eigen::Vector2f> candidate{s, forward ? entry : exit, forward ? exit : entry, g};
+      candidate.erase(std::unique(candidate.begin(), candidate.end(), [](const auto & x, const auto & y) {
+        return (x - y).squaredNorm() < 1e-10f;
+      }), candidate.end());
+      if (length(candidate) < length(path) && srm27_map_core::pathIsFree(snap, candidate, true)) {
+        path = std::move(candidate);
+      }
+    }
   }
   return toPath(
     path, costmap_ros_->getGlobalFrameID(), node->now(), orientation_mode_);

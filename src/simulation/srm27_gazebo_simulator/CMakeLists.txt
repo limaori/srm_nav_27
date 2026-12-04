@@ -12,6 +12,7 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 find_package(rclcpp REQUIRED)
+find_package(srm27_minco_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
@@ -34,6 +35,8 @@ target_include_directories(srm_velocity_system PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/plugins/srm_velocity_system
 )
 target_link_libraries(srm_velocity_system
+  rclcpp::rclcpp
+  ${srm27_minco_interfaces_TARGETS}
   ignition-gazebo${IGN_GAZEBO_VER}::ignition-gazebo${IGN_GAZEBO_VER}
 )
 

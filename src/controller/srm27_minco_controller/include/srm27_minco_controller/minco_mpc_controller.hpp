@@ -54,6 +54,8 @@
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_interfaces/msg/passage_heading.hpp"
+#include "srm27_minco_interfaces/msg/passage_heading_feedback.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
 #include "std_msgs/msg/u_int32.hpp"
 
@@ -119,6 +121,7 @@ private:
     const srm27_minco_core::State2D & _state, const PlanarCommandLimits & _planar,
     double _now_stamp, double _now_steady);
 
+  bool publishExternalRequestIfDue(const PlanarCommandLimits & planar);
   /// \brief 取回并提交后台规划结果。
   ///
   /// `_state` 只用于规划失败时的脱困分诊（读自身净空），不参与轨迹提交。
@@ -192,18 +195,25 @@ private:
   bool abortStaleRecovery(double _now_stamp, double _call_gap_sec);
 
   void configurePassages(const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
+  using HeadingRequest = srm27_minco_interfaces::msg::PassageHeading;
+  using HeadingFeedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
+  void publishHeading(const rclcpp::Time & stamp, double yaw, bool enabled);
   void releasePassage(const rclcpp::Time & stamp);
   std::optional<geometry_msgs::msg::TwistStamped> computePassageCommand(
     const State2D & state, double reaction_time, double brake_deceleration,
     const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
   void publishPassageOccupancy(const srm27_map_core::Passage & lane, const rclcpp::Time & stamp);
   void publishPassageCommit(const rclcpp::Time & stamp, bool committed);
-  PlanarCommandLimits planarLimits(double now) const;
+  PlanarCommandLimits planarLimits() const;
 
   std::vector<srm27_map_core::Passage> passage_lanes_;
   std::vector<double> passage_retry_at_;
-  double passage_recovery_until_{0.0};
+  uint64_t passage_heading_id_{0};
+  rclcpp_lifecycle::LifecyclePublisher<HeadingRequest>::SharedPtr heading_pub_;
+  rclcpp::Subscription<HeadingFeedback>::SharedPtr heading_sub_;
+  HeadingFeedback::ConstSharedPtr heading_feedback_;
   Eigen::Vector2d passage_half_size_{0.30, 0.30};
+  double passage_static_half_width_{0.0};
   double passage_corner_cut_{0.0};
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr
     passage_rotation_pub_;
@@ -214,11 +224,15 @@ private:
   std::optional<PassagePreview> passage_preview_;
   std::optional<PassageEgress> passage_egress_;
   PassageProgress passage_progress_;
+  PassageMotionCheck passage_motion_check_;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr chassis_speed_sub_;
+  geometry_msgs::msg::TwistStamped::ConstSharedPtr chassis_speed_;
   struct PassageRegistration
   {
     double live_center;
     double prior_center;
     bool single_wall;
+    int observed_side;
     double heading_offset;
   };
   std::optional<PassageRegistration> passage_registration_;

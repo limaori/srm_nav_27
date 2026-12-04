@@ -45,7 +45,8 @@ from launch_ros.actions import Node
 from nav2_common.launch import ReplaceString
 
 from srm27_robot_description import load_geometry
-from srm27_robot_description.model_builder import build_sdf, build_urdf
+from srm27_robot_description.model_builder import WHEEL_MOUNTING, build_sdf, build_urdf
+import numpy as np
 from srm27_gazebo_simulator.scene import legacy_world_sdf, select_scene
 
 
@@ -130,6 +131,7 @@ def _launch_setup(context):
         odom_link=odom_link,
         speed_response_time=velocity.get("speed_response_time"),
         max_drive_acceleration=velocity.get("max_drive_acceleration"),
+        passage_alignment=bool(config.get("passage_model")),
     )
     # 云台系导航：TF 树反过来（gimbal_yaw 当根、base_link 挂末端），关节轴取反，
     # 因为 Gazebo /joint_states 的云台角是"云台相对底盘"。机器人参考系变成云台后，
@@ -233,6 +235,17 @@ def _launch_setup(context):
     yaw_axis_imu = [-math.sin(pitch), math.cos(pitch) * math.sin(roll),
                     math.cos(pitch) * math.cos(roll)]
     # 速度适配器：校验 cmd_vel_sim 并转发到 Gazebo Transport，带单调时钟超时清零。
+    wheel = geometry["wheel"]
+    wheel_names = list(wheel["positions"])
+    rows = []
+    for name in wheel_names:
+        x, y, _ = wheel["positions"][name]
+        angle = wheel.get("axle_yaw", {}).get(name, WHEEL_MOUNTING[name][0])
+        tx, ty = math.sin(angle), -math.cos(angle)
+        rows.append([tx, ty, x * ty - y * tx])
+    if np.linalg.matrix_rank(rows) < 3:
+        raise ValueError("轮轴布局无法解算平移和自转")
+    wheel_inverse = np.linalg.pinv(rows) * wheel["radius"]
     velocity_adapter = Node(
         package="srm27_gazebo_simulator",
         executable="srm_velocity_adapter",
@@ -247,6 +260,8 @@ def _launch_setup(context):
                 "command_timeout": float(velocity["command_timeout"]),
                 "publish_rate": float(velocity["publish_rate"]),
                 "gimbal_yaw_axis_imu": yaw_axis_imu,
+                "wheel_names": [f"wheel_{name}_joint" for name in wheel_names],
+                "wheel_inverse": wheel_inverse.flatten().tolist(),
             }
         ],
     )
