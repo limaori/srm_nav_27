@@ -507,7 +507,7 @@ TEST(PassageReturns, SeparatesOverheadFromLowObstaclesInObliquePassage)
   Eigen::Isometry2d map_from_odom = Eigen::Isometry2d::Identity();
   map_from_odom.rotate(Eigen::Rotation2Dd(std::acos(-1.0) / 2.0));
   map_from_odom.pretranslate(Eigen::Vector2d(10.0, 20.0));
-  std::vector<std::optional<double>> origins;
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
   terrain_analysis::PassageReturns returns(profiles, map_from_odom, {1.2, 0.0, -0.12}, origins);
   float height = 0;
   EXPECT_EQ(returns.classify(1.6f, 0.10f, 0.14f, height), PassageReturn::overhead);
@@ -530,7 +530,7 @@ TEST(PassageReturns, UsesTheLowerFloorWhenTheRobotIsOnTheApproachRamp)
   const auto profiles = terrain_analysis::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 0.1, 3.9, 2.5, 2.85},
     {0.0, 0.25, 2, 0.6, 0.20, 1.6, 0.0}, 0.246);
-  std::vector<std::optional<double>> origins;
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
   terrain_analysis::PassageReturns high(
     profiles, Eigen::Isometry2d::Identity(), {0.4, 0, 0.80}, origins);
   float height = 0;
@@ -548,7 +548,7 @@ TEST(PassageReturns, ApproachRequiresMeasuredFloorAndRetainsLowObstacles)
   using terrain_analysis::PassageReturn;
   const auto profiles = terrain_analysis::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 0.1, 3.9, 1.8, 2.15}, {0.0, 0.26, 0}, 0.246);
-  std::vector<std::optional<double>> origins;
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
   terrain_analysis::PassageReturns returns(
     profiles, Eigen::Isometry2d::Identity(), {0.5, 0.48, 0.035}, origins);
   float height = 0.0f;
@@ -563,6 +563,22 @@ TEST(PassageReturns, ApproachRequiresMeasuredFloorAndRetainsLowObstacles)
   returns.registerFloor(points);
   EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.26f, height), PassageReturn::overhead);
   EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.12f, height), PassageReturn::obstacle);
+}
+
+TEST(PassageReturns, CarriesTheEntryFloorOrientationThroughTheBeam)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {0, 0, 4, 0, 0.35, 1.6, 2.3, 1.8, 2.1}, {0, 0.26, 2, -1, 0, 5, 0}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  const auto map = Eigen::Isometry2d::Identity();
+  terrain_analysis::PassageReturns entry(profiles, map, {0, 0, 0}, origins, Eigen::Vector2d(
+      -0.02,
+      0));
+  float height;
+  EXPECT_EQ(entry.classify(2, 0, 0.22, height), PassageReturn::overhead);
+  terrain_analysis::PassageReturns inside(profiles, map, {2, 0, -0.04}, origins);
+  EXPECT_EQ(inside.classify(2, 0, 0.14, height), PassageReturn::obstacle);
 }
 
 }  // namespace

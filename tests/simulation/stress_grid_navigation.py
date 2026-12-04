@@ -888,6 +888,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=200)
     parser.add_argument("--speed-limit", type=float)
     parser.add_argument("--probe-limit-point", action="store_true")
+    parser.add_argument("--forbid-contact-with", metavar="MODEL", help="记录底盘与指定 Gazebo 模型的物理接触并判为失败")
     parser.add_argument("--start-spin-rate", type=float, help="实测轮速达到指定起旋状态后发点")
     parser.add_argument("--settle", type=float, default=0.0)
     parser.add_argument("--check-zlio", action="store_true")
@@ -934,6 +935,8 @@ def main():
     through = ActionClient(node, NavigateThroughPoses, trace.ns + "navigate_through_poses")
     backup = ActionClient(node, BackUp, trace.ns + "backup")
     result = {"map": name, "mode": args.mode, "speed_limit_mps": args.speed_limit}
+    contact_monitor = None
+    contact_path = args.output / "chassis-contacts.log"
     try:
         trace.wait(lambda: trace.truth is not None and trace.grid is not None
                    and trace.lidar["raw"] and to_pose.server_is_ready(),
@@ -941,6 +944,15 @@ def main():
         wait_for_navigation_ready(node, trace.ns, trace.wait)
         if args.settle > 0.0:
             trace.elapsed(args.settle)
+        if args.forbid_contact_with:
+            topic = f"/world/default/model/{ns.strip('/')}/link/base_link/sensor/chassis_contact/contact"
+            info = subprocess.check_output(["ign", "topic", "-i", "-t", topic], timeout=5, text=True)
+            if "ignition.msgs.Contacts" not in info:
+                raise RuntimeError(f"底盘接触传感器未发布 {topic}")
+            with contact_path.open("wb") as stream:
+                contact_monitor = subprocess.Popen(["stdbuf", "-oL", "ign", "topic", "-e", "-t", topic],
+                                                   stdout=stream)
+            trace.elapsed(0.5)
         if args.start_spin_rate is not None:
             trace.wait(lambda: trace.start_rotation_ready(args.start_spin_rate),
                        30, "measured chassis starting angular speed")
@@ -981,6 +993,16 @@ def main():
     finally:
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
+        if contact_monitor:
+            listening = contact_monitor.poll() is None
+            if listening:
+                contact_monitor.terminate()
+            contact_monitor.wait(timeout=5)
+            prefix = f'name: "{args.forbid_contact_with}::'.encode()
+            with contact_path.open("rb") as stream:
+                contacts = sum(prefix in line for line in stream)
+            result["chassis_contact"] = {"model": args.forbid_contact_with, "samples": contacts}
+            result["checks"]["no_contact_with_model"] = listening and contacts == 0 and "error" not in result
         if args.require_passage is not None:
             result["passage"] = observe_passage(trace, args.require_passage, origin, axis)
             if "error" not in result:

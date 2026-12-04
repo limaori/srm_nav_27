@@ -102,6 +102,18 @@ inline std::vector<PassageProfile> parsePassageProfiles(
   return result;
 }
 
+struct PassageFloorAnchor
+{
+  double height{0.0};
+  double along_grade{0.0};
+  double cross_grade{0.0};
+
+  double at(double along, double cross) const
+  {
+    return height + along * along_grade + cross * cross_grade;
+  }
+};
+
 class PassageReturns
 {
 public:
@@ -109,7 +121,9 @@ public:
 
   PassageReturns(
     const std::vector<PassageProfile> & profiles, const Eigen::Isometry2d & map_from_odom,
-    const Eigen::Vector3d & body_contact, std::vector<std::optional<double>> & vertical_origins)
+    const Eigen::Vector3d & body_contact,
+    std::vector<std::optional<PassageFloorAnchor>> & vertical_origins,
+    std::optional<Eigen::Vector2d> odom_grade = std::nullopt)
   {
     vertical_origins.resize(profiles.size());
     if (!body_contact.allFinite() || !map_from_odom.matrix().allFinite()) {return;}
@@ -132,7 +146,7 @@ public:
           const double offset = body_contact.z() - profile.floorAt(body.x()) -
             profile.cross_grade * body.y();
           sections_.push_back(
-            {body_contact.head<2>(), axis, body.x(), body.y(), offset, profile, false});
+            {body_contact.head<2>(), axis, body.x(), body.y(), {offset}, profile, false});
         }
         continue;
       }
@@ -146,7 +160,23 @@ public:
           return std::abs(knot.x() - body.x()) < profile.lane.half_width;
         });
       if (!origin || profile.floor.empty() || (outside_wall && uniform_floor)) {
-        origin = body_contact.z() - profile.floorAt(body.x()) - profile.cross_grade * body.y();
+        PassageFloorAnchor anchor;
+        if (!profile.floor.empty() && outside_wall && uniform_floor && odom_grade) {
+          // 在均匀的入口坡面上，轮底平面的坡度与标定坡度之差表征里程计水平面的倾斜。
+          // 坡折、梁下和姿态不符时不从车体俯仰估计坡面。
+          const Eigen::Vector2d measured = map_from_odom.linear() * *odom_grade;
+          const double surveyed = (profile.floorAt(body.x() + 0.1) -
+            profile.floorAt(body.x() - 0.1)) / 0.2;
+          const double along = measured.dot(profile.lane.axis) - surveyed;
+          const double cross = measured.dot(profile.lane.normal()) - profile.cross_grade;
+          if (std::hypot(along, cross) <= 0.07) {
+            anchor.along_grade = along;
+            anchor.cross_grade = cross;
+          }
+        }
+        anchor.height = body_contact.z() - profile.floorAt(body.x()) -
+          profile.cross_grade * body.y() - anchor.at(body.x(), body.y());
+        origin = anchor;
       }
       const auto axis = map_from_odom.linear().transpose() * profile.lane.axis;
       sections_.push_back({body_contact.head<2>(), axis, body.x(), body.y(), *origin, profile});
@@ -174,7 +204,7 @@ public:
         {
           continue;
         }
-        const double residual = p.z - section.vertical_offset - profile.floorAt(along) -
+        const double residual = p.z - section.anchor.at(along, cross) - profile.floorAt(along) -
           profile.cross_grade * cross;
         if (std::abs(residual) <= 0.055) {
           samples[static_cast<std::size_t>(offset / bin_size)].push_back(residual);
@@ -195,7 +225,7 @@ public:
           offsets.begin(), offsets.end(),
           [offset](double v) {return std::abs(v - offset) <= 0.015;});
         if (4 * agree >= 3 * static_cast<int>(offsets.size())) {
-          section.vertical_offset += offset;
+          section.anchor.height += offset;
           section.support_verified = true;
         }
       }
@@ -219,7 +249,8 @@ public:
       {
         continue;
       }
-      height = z - section.vertical_offset - profile.floorAt(along) - profile.cross_grade * cross;
+      height = z -
+        section.anchor.at(along, cross) - profile.floorAt(along) - profile.cross_grade * cross;
       // 只给标定梁面留观测公差，公差下方的回波直接保留为实体。
       if (height >= profile.clearance - kHeightTolerance) {
         return PassageReturn::overhead;
@@ -244,7 +275,7 @@ private:
     Eigen::Vector2d axis;
     double along;
     double lateral;
-    double vertical_offset;
+    PassageFloorAnchor anchor;
     PassageProfile profile;
     bool support_verified{true};
   };

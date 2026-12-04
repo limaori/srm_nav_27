@@ -201,6 +201,8 @@ void MincoMpcController::configurePassages(const rclcpp_lifecycle::LifecycleNode
   if (passage_lanes_.empty()) {
     return;
   }
+  const double frequency = costmap_ros_->get_parameter("update_frequency").as_double();
+  passage_costmap_period_ = frequency > 0.0 ? 1.0 / frequency : 0.0;
   const auto width = plugin_name_ + ".passage.static_half_width";
   nav2_util::declare_parameter_if_not_declared(node, width, rclcpp::ParameterValue(0.0));
   passage_static_half_width_ = node->get_parameter(width).as_double();
@@ -514,6 +516,16 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
   std::optional<double> map_bias;
   double center_shift = 0.0;
   const bool independent_layers = prior_grid && observed_grid;
+  const auto * lidar_layer =
+    dynamic_cast<const srm27_nav_costmap::IntensityVoxelLayer *>(observed_grid.get());
+  if (lidar_layer) {
+    const double sampled = lidar_layer->lastObservationTime();
+    if (sampled <= 0.0 || now - sampled > kPoseTimeout) {
+      return hold();
+    }
+    // 在执行器延迟之外计入标障点云的实测年龄及下一次近场栅格刷新窗口。
+    reaction_time += std::max(0.0, now - sampled) + passage_costmap_period_;
+  }
   const double registration_range = 0.5 * lane.half_width;
   const bool can_sample_walls = std::abs(sample_s - sl.x()) <= 1.2;
   if (can_sample_walls) {
@@ -617,7 +629,7 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
   const Eigen::Vector2d half_size =
     passage_half_size_.array() + passage_half_size_.norm() * std::sin(predicted_yaw_error);
   const ObservedWall observed_wall{
-    dynamic_cast<const srm27_nav_costmap::IntensityVoxelLayer *>(observed_grid.get()),
+    lidar_layer,
     wall_center + center_shift * normal,
     normal,
     lane.half_width - 0.5 * grid->getResolution(),

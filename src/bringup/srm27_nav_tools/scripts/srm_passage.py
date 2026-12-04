@@ -62,7 +62,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     follow["passage"] = {"model": model, "half_size": half_size, "corner_cut": corner_cut,
                          "static_half_width": static_half_width}
     config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
-        "passage_xy_tolerance", 0.28,
+        "passage_xy_tolerance", 0.14,
     )
     progress = config["controller_server"]["ros__parameters"].get("progress_checker", {})
     if progress.get("plugin") == "nav2_controller::SimpleProgressChecker":
@@ -78,6 +78,9 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     obstacle_intensity = 0.03
     for name in ("local_costmap", "global_costmap"):
         costmap = config[name][name]["ros__parameters"]
+        if name == "local_costmap" and "update_rate" in geometry.get("lidar", {}):
+            costmap["update_frequency"] = max(costmap["update_frequency"],
+                                              float(geometry["lidar"]["update_rate"]))
         costmap["robot_radius"] = max(circle, costmap["robot_radius"])
         if "intensity_voxel_layer" in costmap:
             voxel = costmap["intensity_voxel_layer"]

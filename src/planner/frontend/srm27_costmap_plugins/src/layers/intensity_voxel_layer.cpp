@@ -289,6 +289,13 @@ void IntensityVoxelLayer::updateBounds(
   bool current = true;
   std::vector<Observation> observations;
   current = getMarkingObservations(observations) && current;
+  last_observation_time_ = 0.0;
+  for (const auto & obs : observations) {
+    if (obs.cloud_) {
+      last_observation_time_ = std::max(
+        last_observation_time_, rclcpp::Time(obs.cloud_->header.stamp).seconds());
+    }
+  }
 
   // update the global current status
   current_ = current;

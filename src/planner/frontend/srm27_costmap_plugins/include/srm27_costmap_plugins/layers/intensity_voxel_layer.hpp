@@ -59,6 +59,8 @@ public:
   void reset() override;
   bool isClearable() override { return false; }
 
+  double lastObservationTime() const { return last_observation_time_; }
+
   // 在代价图锁内读取本周期标障点的边界。只有历史占用时仍按完整栅格检查。
   const std::array<double, 4> * observedBounds(unsigned int x, unsigned int y) const
   {
@@ -94,6 +96,7 @@ private:
   double min_obstacle_intensity_{0.1}, max_obstacle_intensity_{2.0};
   unsigned int unknown_threshold_{15}, mark_threshold_{0}, size_z_{16};
   rclcpp::Clock::SharedPtr clock_;
+  double last_observation_time_{0.0};
   bool has_previous_bounds_{false};
   double previous_min_x_{0.0}, previous_min_y_{0.0};
   double previous_max_x_{0.0}, previous_max_y_{0.0};

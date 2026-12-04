@@ -77,7 +77,8 @@ public:
       map_from_odom.linear() = Eigen::Rotation2Dd(yaw).toRotationMatrix();
       map_from_odom.translation() = Eigen::Vector2d(tf.translation.x, tf.translation.y);
       return PassageReturns(
-        profiles, map_from_odom, {contact.x, contact.y, contact.z}, passage_vertical_origins_);
+        profiles, map_from_odom, {contact.x, contact.y, contact.z}, passage_vertical_origins_,
+        Eigen::Vector2d(contact.sx, contact.sy));
     } catch (const tf2::TransformException &) {
       return {};
     }
@@ -114,7 +115,7 @@ private:
   std::string frame_;
   std::string previous_odom_frame_;
   double previous_contact_stamp_{0.0};
-  std::vector<std::optional<double>> passage_vertical_origins_;
+  std::vector<std::optional<PassageFloorAnchor>> passage_vertical_origins_;
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
 };

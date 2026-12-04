@@ -213,6 +213,7 @@ private:
   rclcpp::Subscription<HeadingFeedback>::SharedPtr heading_sub_;
   HeadingFeedback::ConstSharedPtr heading_feedback_;
   Eigen::Vector2d passage_half_size_{0.30, 0.30};
+  double passage_costmap_period_{0.0};
   double passage_static_half_width_{0.0};
   double passage_corner_cut_{0.0};
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr
