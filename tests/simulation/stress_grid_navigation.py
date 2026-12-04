@@ -27,7 +27,7 @@ from scipy.ndimage import distance_transform_edt
 from sensor_msgs.msg import Imu, JointState, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
-from std_msgs.msg import String
+from std_msgs.msg import Header, String, UInt32
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -78,6 +78,8 @@ class Trace:
         self.start_wall = time.monotonic()
         self.origin = None
         self.plan = None
+        self.passage_locked = False
+        self.passage_lease_received = 0.0
         self.request_limits = set()
         self.clock = None
         self.clock_leads = []
@@ -119,6 +121,9 @@ class Trace:
         for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd", "passage/rotation_cmd"):
             self.subscribe(Twist, topic, lambda m, name=topic: self.command(name, m))
         self.subscribe(TwistStamped, "passage/rotation_override", self.passage_override)
+        self.subscribe(Header, "passage/commit", self.passage_lease)
+        self.subscribe(UInt32, "passage/blocked_lane",
+                       lambda msg: self.event("passage_blocked", lane=msg.data))
         for name in ("navigate_to_pose", "navigate_through_poses", "follow_path", "backup", "srm27_behavior"):
             self.subscribe(GoalStatusArray, name + "/_action/status",
                            lambda m, action=name: self.action_status(action, m), qos)
@@ -152,6 +157,14 @@ class Trace:
         self.stream.write(json.dumps(dict(event=event, sim=round(self.now, 7),
                                           wall=round(time.monotonic() - self.start_wall, 7),
                                           **values), allow_nan=False) + "\n")
+
+    def passage_lease(self, msg):
+        active = bool(msg.frame_id)
+        self.passage_lease_received = time.monotonic()
+        if active != self.passage_locked:
+            self.passage_locked = active
+            stamped = msg.stamp.sec + msg.stamp.nanosec * 1e-9
+            self.event("passage_lease", active=active, stamp=stamped)
 
     def receive_clock(self, msg):
         self.clock = msg.clock.sec + msg.clock.nanosec / 1e9
@@ -211,6 +224,9 @@ class Trace:
     def truth_sample(self, message):
         old = self.truth
         self.truth = message
+        if self.passage_locked and time.monotonic() - self.passage_lease_received > 0.35:
+            self.passage_locked = False
+            self.event("passage_lease", active=False, expired=True)
         p = pose(message)
         q = message.pose.pose.orientation
         roll = atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x**2 + q.y**2))
