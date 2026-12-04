@@ -84,6 +84,16 @@ bool Localization::bodyRateGateLocked() {
     return newest.timestamp < body_rate_gate_until_;
 }
 
+void Localization::updatePassageLease(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    passage_lease_renewal_ = active ? clock_.nowSteadyTimestamp() : Timestamp{};
+}
+
+bool Localization::passageLeaseActiveLocked() const {
+    return !passage_lease_renewal_.isZero() &&
+           clock_.nowSteadyTimestamp() - passage_lease_renewal_ < 0.35;
+}
+
 /// 冻结当前可信关键帧及其全局观测所需的因果输入。
 std::optional<GlobalObservationWork> Localization::captureTracking() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -102,7 +112,7 @@ std::optional<GlobalObservationWork> Localization::captureTracking() {
     // initialization_only：首次先验匹配验收后，先验不再参与任何全局观测；
     // 若同时启用了 UWB 等独立来源，跟踪周期仍可为它们运行。
     const bool prior_observations_allowed =
-        config_.prior_map_enabled && !spinning_too_fast &&
+        config_.prior_map_enabled && !spinning_too_fast && !passageLeaseActiveLocked() &&
         !(config_.prior_map_initialization_only && prior_initialization_only_done_);
     work.prior_input.configured =
         prior_observations_allowed && work.runtime.index != last_lidar_observation_runtime_index_;
@@ -450,6 +460,11 @@ GlobalObservationCommit Localization::commit(const GlobalObservationWork& work,
     GlobalObservationCommit commit;
     GlobalObservationTransaction transaction;
     withOutputCommit([&] {
+        // 配准在锁外运行。进洞后才完成的旧观测同样不能触发地图校正或重定位。
+        if (work.prior_input.configured && passageLeaseActiveLocked()) {
+            commit.stale = true;
+            return;
+        }
         const ObservationEvidence* invalid_evidence = nullptr;
         if (prior_observation.evidence.configured &&
             prior_observation.evidence.disposition == ObservationDisposition::ModelInvalid) {

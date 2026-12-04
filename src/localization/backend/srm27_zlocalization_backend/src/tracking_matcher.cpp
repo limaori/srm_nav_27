@@ -101,9 +101,25 @@ PriorMapObservation TrackingMatcher::compute(GlobalObservationWork& work) {
 /// 根据似然有效性和物理校正幅度分类先验图观测，并保存地图系测量位姿。
 void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
                                           PriorMapObservation& observation) const {
-    if (!observation.registration.modelValid()) {
+    const auto& registration = observation.registration;
+    observation.measured_map_pose = work.reference.optimized_pose * registration.source_to_target;
+    const Eigen::Matrix4d correction =
+        work.predicted_map_pose.inverse() * observation.measured_map_pose;
+    observation.predicted_translation_delta = correction.block<3, 1>(0, 3).norm();
+    observation.predicted_rotation_delta_rad = rotationAngleFromMatrix(correction);
+    const bool exceeds_correction_cap =
+        !correction.allFinite() ||
+        (config_.tracking.max_translation_correction > 0.0 &&
+         observation.predicted_translation_delta > config_.tracking.max_translation_correction) ||
+        (config_.tracking.max_rotation_correction_rad > 0.0 &&
+         observation.predicted_rotation_delta_rad > config_.tracking.max_rotation_correction_rad);
+    if (!registration.modelValid()) {
+        const bool exhausted_inside_basin =
+            registration.hasSupportedLocalIterate() && !exceeds_correction_cap;
         std::ostringstream reason;
-        if (observation.registration.likelihoodValid()) {
+        if (exhausted_inside_basin) {
+            reason << "prior scan-to-map exhausted iterations within the local-model basin: ";
+        } else if (registration.likelihoodValid()) {
             reason << "prior scan-to-map residual exceeds local-model basin: "
                    << "rmse=" << observation.registration.quality.rmse << " > "
                    << observation.registration.model_validity_rmse_limit << ", ";
@@ -119,21 +135,15 @@ void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
         if (!invalid_reason.empty()) {
             reason << ", information=" << invalid_reason;
         }
-        observation.evidence.disposition = ObservationDisposition::ModelInvalid;
+        // 迭代失败的观测不提交校正。对应支撑、可观性及运动幅度仍有效时，按连续冲突计数。
+        // 支撑不足、非有限位姿、超出局部模型或物理校正范围时直接进入局部恢复。
+        observation.evidence.disposition = exhausted_inside_basin ? ObservationDisposition::Conflict
+                                                                 : ObservationDisposition::ModelInvalid;
         observation.evidence.reason = reason.str();
         return;
     }
 
-    observation.measured_map_pose =
-        work.reference.optimized_pose * observation.registration.source_to_target;
-    const Eigen::Matrix4d correction =
-        work.predicted_map_pose.inverse() * observation.measured_map_pose;
-    observation.predicted_translation_delta = correction.block<3, 1>(0, 3).norm();
-    observation.predicted_rotation_delta_rad = rotationAngleFromMatrix(correction);
-    if ((config_.tracking.max_translation_correction > 0.0 &&
-         observation.predicted_translation_delta > config_.tracking.max_translation_correction) ||
-        (config_.tracking.max_rotation_correction_rad > 0.0 &&
-         observation.predicted_rotation_delta_rad > config_.tracking.max_rotation_correction_rad)) {
+    if (exceeds_correction_cap) {
         std::ostringstream reason;
         reason << "prior scan-to-map physical correction cap: delta_t="
                << observation.predicted_translation_delta

@@ -25,6 +25,8 @@ struct RegistrationResult {
     bool used_coarse_level = false;
     /// 细层与粗层的总迭代次数。
     int iterations = 0;
+    /// 是否实际耗尽细层迭代预算。
+    bool fine_budget_exhausted = false;
     /// 源点云坐标系到目标点云坐标系的变换。
     Eigen::Matrix4d source_to_target = Eigen::Matrix4d::Identity();
     /// 局部配准观测模型的有效 RMSE 上限，m。
@@ -52,6 +54,14 @@ struct RegistrationResult {
     bool modelValid() const {
         return likelihoodValid() && std::isfinite(quality.rmse) &&
                std::isfinite(model_validity_rmse_limit) &&
+               quality.rmse <= model_validity_rmse_limit;
+    }
+
+    /// 局部迭代仍有足够几何支撑，可以短时间等待下一帧，不能据此提交观测。
+    bool hasSupportedLocalIterate() const {
+        return !converged && fine_budget_exhausted && source_to_target.allFinite() &&
+               quality.correspondences_ok && quality.observable && measurement_information.valid &&
+               measurement_information.rank == 6 && std::isfinite(model_validity_rmse_limit) &&
                quality.rmse <= model_validity_rmse_limit;
     }
 

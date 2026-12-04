@@ -244,6 +244,29 @@ TEST(Registration, PlaneConstrainsNormalMotionWithoutInventingFullPoseAnchor) {
 }
 
 /// 全步长预算耗尽时，半步长重试仍须满足未缩放的最终增量检验。
+TEST(Registration, SupportedExhaustedIterateCannotBeFusedAsALikelihood) {
+    RegistrationResult result;
+    result.fine_budget_exhausted = true;
+    result.model_validity_rmse_limit = .36;
+    result.quality.rmse = .19;
+    result.quality.correspondences_ok = true;
+    result.quality.observable = true;
+    result.measurement_information.valid = true;
+    result.measurement_information.rank = 6;
+
+    EXPECT_FALSE(result.quality.geometrySupported());
+    EXPECT_TRUE(result.hasSupportedLocalIterate());
+    EXPECT_FALSE(result.modelValid());
+    result.fine_budget_exhausted = false;
+    EXPECT_FALSE(result.hasSupportedLocalIterate());
+    result.fine_budget_exhausted = true;
+    result.quality.rmse = .37;
+    EXPECT_FALSE(result.hasSupportedLocalIterate());
+    result.quality.rmse = .19;
+    result.measurement_information.rank = 5;
+    EXPECT_FALSE(result.hasSupportedLocalIterate());
+}
+
 TEST(Registration, DampedRetryConvergesWithinTheOriginalTolerance) {
     RegistrationConfig config;
     config.voxel_resolution = 0;

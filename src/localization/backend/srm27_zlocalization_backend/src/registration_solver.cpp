@@ -395,6 +395,7 @@ RegistrationResult Registration::align(const Cloud& source, const Eigen::Matrix4
         }
     }
     result.iterations = total_iterations;
+    result.fine_budget_exhausted = !fine.converged && fine.iterations >= config_.max_iterations;
     result.source_to_target = fine.estimate;
     result.quality = evaluateQuality(fine.correspondences, static_cast<int>(clean_source.size()),
                                      fine.hessian_analysis);

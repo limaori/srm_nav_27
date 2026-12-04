@@ -124,6 +124,12 @@ void LocalizationNode::configureExecution() {
         create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     map_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     configureInputs();
+    passage_lease_sub_ = create_subscription<std_msgs::msg::Header>(
+        "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
+            const double age = (now() - rclcpp::Time(msg->stamp, get_clock()->get_clock_type())).seconds();
+            if (age >= -0.05 && age < 0.35)
+                controller_->updatePassageLease(msg->frame_id == parameters_.input.map_frame);
+        });
 }
 
 /// 创建前端重置客户端及地图保存、重定位和系统重置服务。
