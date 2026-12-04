@@ -272,6 +272,7 @@ bt_navigator:
     default_nav_to_pose_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_replanning_and_recovery.xml
     default_nav_through_poses_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml
     plugin_lib_names:
+      - srm27_remove_passed_goals_bt_node                      # 过洞提交期间暂停全局重规划
       - nav2_compute_path_to_pose_action_bt_node
       - nav2_compute_path_through_poses_action_bt_node
       - nav2_smooth_path_action_bt_node

@@ -7,56 +7,141 @@
 #include <utility>
 
 #include "srm27_minco_controller/passage_preview.hpp"
+#include "srm27_minco_controller/passage_progress.hpp"
 
 namespace
 {
 
-using srm27_minco_controller::PassageLane;
+using srm27_map_core::parsePassages;
+using srm27_minco_controller::PassageEgress;
+using srm27_minco_controller::PassagePhase;
 using srm27_minco_controller::PassagePreview;
+using srm27_minco_controller::PassageProgress;
 using srm27_minco_controller::previewPassage;
 
-const std::vector<PassageLane> lanes{{1.0, 3.0, 1.0, 0.35}};
-
-nav_msgs::msg::Path path(std::initializer_list<std::pair<double, double>> coordinates)
+nav_msgs::msg::Path path(std::initializer_list<Eigen::Vector2d> coordinates)
 {
   nav_msgs::msg::Path out;
-  for (const auto & [x, y] : coordinates) {
+  for (const auto & point : coordinates) {
     geometry_msgs::msg::PoseStamped pose;
-    pose.pose.position.x = x;
-    pose.pose.position.y = y;
+    pose.pose.position.x = point.x();
+    pose.pose.position.y = point.y();
     out.poses.push_back(pose);
   }
   return out;
 }
 
-TEST(PassagePreview, AlignsBeforeBothEntrances)
+TEST(PassagePreview, InclinedAndReverse)
 {
-  const auto east = previewPassage(path({{0, 1}, {4, 1}}), lanes, 0, 1);
+  const auto lanes = parsePassages({2, 1, 4, 3, 0.35, 0.1, 2.7, 1.3, 1.6});
+  const auto & lane = lanes.front();
+  const auto a = lane.point(-0.8);
+  const auto b = lane.point(3.6);
+  const auto east = previewPassage(path({a, b}), lanes, a);
   ASSERT_TRUE(east);
-  EXPECT_NEAR(east->distance, 1.0, 0.04);
-  const auto west = previewPassage(path({{4, 1}, {0, 1}}), lanes, 4, 1);
+  EXPECT_EQ(east->direction, 1);
+  EXPECT_NEAR(east->distance, 0.9, 0.03);
+  const auto west = previewPassage(path({b, a}), lanes, b);
   ASSERT_TRUE(west);
-  EXPECT_NEAR(west->distance, 1.0, 0.04);
+  EXPECT_EQ(west->direction, -1);
+  EXPECT_NEAR(west->distance, 0.9, 0.03);
 }
 
-TEST(PassagePreview, SkipsTransversePathsAndNewDetours)
+TEST(PassagePreview, SkipsPassingByAndTurningBeforeTheFarPortal)
 {
-  EXPECT_FALSE(previewPassage(path({{0, 0.55}, {4, 0.55}}), lanes, 0, 0.55));
-  EXPECT_FALSE(previewPassage(path({{2, 0}, {2, 2}}), lanes, 2, 0.5));
-  EXPECT_FALSE(previewPassage(path({{0, 0.75}, {4, 0.75}}), lanes, 0, 0.75));
-  EXPECT_FALSE(previewPassage(path({{1, 0}, {3, 2.5}}), lanes, 1, 0));
-  const PassagePreview east{0.0, 0, 1};
-  EXPECT_FALSE(previewPassage(path({{0.7, 1}, {0.8, 1}, {0.8, 0}, {4, 0}}), lanes, 0.7, 1, east));
-  EXPECT_FALSE(previewPassage(path({{1.2, 1}, {0.6, 0.9}, {0, 0.2}, {4, 0}}), lanes, 1.2, 1, east));
+  const auto lanes = parsePassages({1, 1, 3, 1, 0.35, 0, 2, 0.7, 1.2});
+  EXPECT_FALSE(previewPassage(path({{0, 0.55}, {4, 0.55}}), lanes, {0, 0.55}));
+  EXPECT_FALSE(previewPassage(path({{2, 0}, {2, 2}}), lanes, {2, 0.5}));
+  EXPECT_FALSE(previewPassage(path({{0, 1}, {1.95, 1}, {1.95, 0}, {4, 0}}), lanes, {0, 1}));
+  EXPECT_FALSE(previewPassage(path({{0, 1}, {1.95, 1}, {0, 1}}), lanes, {0, 1}));
+  EXPECT_FALSE(previewPassage(path({{0, 1}, {4, 1}}), lanes, {3.4, 1}));
 }
 
-TEST(PassagePreview, HoldsUntilRearClearsAndIgnoresTraversedSegments)
+TEST(PassageFootprint, AxialBrakingDoesNotConsumeSideClearance)
 {
-  const auto route = path({{0.0, 1.0}, {4.0, 1.0}});
-  const PassagePreview east{0.0, 0, 1};
-  EXPECT_TRUE(previewPassage(route, lanes, 3.20, 1.0, east));
-  EXPECT_FALSE(previewPassage(route, lanes, 3.40, 1.0, east));
-  EXPECT_FALSE(previewPassage(route, lanes, 3.40, 1.0));
+  const Eigen::Vector2d axle(1.0, 0.0);
+  const Eigen::Vector2d body(0.30, 0.30);
+  const Eigen::Vector2d braking(0.10, 0.0);
+  EXPECT_FALSE(srm27_map_core::intersectsCell({0.2, 0.329}, axle, body, 0.025, braking));
+  EXPECT_TRUE(srm27_map_core::intersectsCell({0.2, 0.324}, axle, body, 0.025, braking));
+  EXPECT_TRUE(srm27_map_core::intersectsCell({0.42, 0.0}, axle, body, 0.025, braking));
+  EXPECT_FALSE(srm27_map_core::intersectsCell({0.43, 0.0}, axle, body, 0.025, braking));
+}
+
+TEST(PassageFootprint, TransitionExtendsOnlyAlongTheOrientedAxis)
+{
+  const auto lanes = parsePassages({2, 1, 4, 3, 0.35, 0.1, 2.7, 1.3, 1.6});
+  const auto & lane = lanes.front();
+  EXPECT_FALSE(lane.contains(lane.point(lane.length + 0.15)));
+  EXPECT_TRUE(lane.contains(lane.point(lane.length + 0.15), 0.20));
+  EXPECT_TRUE(lane.contains(lane.point(-0.15), 0.20));
+  EXPECT_FALSE(lane.contains(lane.point(-0.15, 0.36), 0.20));
+}
+
+TEST(PassageFootprint, CalibratedChamferClearsTheLipUntilTheBodySweepsIntoIt)
+{
+  const Eigen::Vector2d axle(1.0, 0.0);
+  const Eigen::Vector2d body(0.30, 0.30);
+  const Eigen::Vector2d lip(0.32, 0.31);
+  const auto intersects = srm27_map_core::intersectsCell;
+  EXPECT_TRUE(intersects(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.0));
+  EXPECT_FALSE(intersects(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.05));
+  EXPECT_TRUE(intersects(lip, axle, body, 0.025, {0.04, 0.0}, 0.05));
+}
+
+TEST(PassageEgress, WaitsForFreshPlanBeforeHandingBackControl)
+{
+  const auto lanes = parsePassages({1, 1, 3, 1, 0.35, 0, 2, 0.7, 1.2});
+  const auto & lane = lanes.front();
+  const PassageEgress egress{{0.0, 0, 1}, 6, 4.0};
+  const PassagePreview reverse{0.15, 0, -1};
+  EXPECT_TRUE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 6, 3.2));
+  EXPECT_TRUE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 3.2));
+  EXPECT_FALSE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 7, 3.2));
+  EXPECT_FALSE(egress.waitForPlan(reverse, lane, {0, 1}, 7, 3.2));
+  EXPECT_FALSE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 4.0));
+}
+
+TEST(PassageProgress, CommitAndHoldToClearanceOfRear)
+{
+  PassageProgress progress;
+  progress.begin(-0.6, 0.0);
+  EXPECT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, false, true, 0.1), PassagePhase::align);
+  EXPECT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, true, false, 0.2), PassagePhase::align);
+  EXPECT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, true, true, 0.3), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(1.8, -0.35, 0.0, 2.0, false, true, 0.4), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(2.0, -0.35, 0.0, 2.0, true, true, 0.5), PassagePhase::clear);
+}
+
+TEST(PassageProgress, BlockedAfterCommitRequiresReverseBeyondEntry)
+{
+  PassageProgress progress;
+  progress.begin(0.0, 0.0);
+  EXPECT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, true, true, 0.1), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.2, -0.35, 0.0, 2.0, true, false, 0.5), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.2, -0.35, 0.0, 2.0, true, false, 1.8), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(-0.05, -0.35, 0.0, 2.0, true, true, 2.5), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(-0.13, -0.35, 0.0, 2.0, true, true, 2.8), PassagePhase::blocked);
+}
+
+TEST(PassageProgress, IsolatedLiveObstacleGetsABoundedStoppedObservationWindow)
+{
+  PassageProgress progress;
+  progress.begin(0.0, 0.0);
+  ASSERT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, true, true, 0.1), PassagePhase::traverse);
+  ASSERT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 0.5, true), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 3.5, true), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, true, 4.1), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 8.4, true), PassagePhase::reverse);
+}
+
+TEST(PassageProgress, StalledEntryReleasesAndAllowsNewSession)
+{
+  PassageProgress progress;
+  progress.begin(-0.6, 0.0);
+  EXPECT_EQ(progress.step(-0.6, -0.35, 0.0, 2.0, true, false, 4.2), PassagePhase::blocked);
+  progress.begin(-0.5, 5.0);
+  EXPECT_EQ(progress.step(0.01, -0.35, 0.0, 2.0, true, true, 5.5), PassagePhase::traverse);
 }
 
 }  // namespace

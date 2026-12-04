@@ -80,6 +80,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     LogInfo,
     OpaqueFunction,
+    SetLaunchConfiguration,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -88,6 +89,7 @@ from launch.utilities import normalize_to_list_of_substitutions, perform_substit
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
+from srm27_robot_description import load_geometry
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -97,6 +99,11 @@ _SCRIPTS_DIR = os.path.join(
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from srm_passage import (  # noqa: E402
+    configure_passage_goal_recovery,
+    configure_passages,
+    passage_rotation_node,
+)
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
 
 #: fakeyaw 迁移链上 Nav2 的输出话题（fake_vel_transform 的输入）。
@@ -301,31 +308,46 @@ REAL_YASTAR_OVERRIDE = {
 class RealPlannerParams(RewrittenYaml):
     def perform(self, context):
         path = super().perform(context)
-        if not _as_bool(LaunchConfiguration("use_yastar_planner").perform(context)):
+        use_yastar = _as_bool(LaunchConfiguration("use_yastar_planner").perform(context))
+        profile = LaunchConfiguration("passage_profile", default="").perform(context)
+        if not use_yastar and not profile:
             return path
 
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
-        planner = config.get("planner_server", {}).get("ros__parameters", {})
-        if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
-            raise RuntimeError("use_yastar_planner requires planner_server with a single GridBased planner")
-        existing = planner.get("GridBased") or {}
-        if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
-            return path
-        if existing.get("plugin") == REAL_YASTAR_OVERRIDE["plugin"]:
-            # 参数文件本身就是 YAstar：那份文件是调参现场，只补它没写的键。
-            merged = dict(REAL_YASTAR_OVERRIDE)
-            merged.update(existing)
-        else:
-            # 从 ThetaStar 等其它插件切过来：整段替换，避免把别的插件的键带进来。
-            merged = dict(REAL_YASTAR_OVERRIDE)
-        if merged == existing:
-            # 已经一致：**不要**回写源文件。
-            # 旧实现每次 --yastar-planner 都用 yaml.safe_dump 覆盖参数文件：注释全丢、
-            # 键序被重排，源树里的"调参现场"被改成生成物，和 build_realmatch_params.py
-            # 的输出混在一起后很难分辨是谁覆盖了谁（2026-11-26 排查实车配置被覆盖时踩到）。
-            return path
-        planner["GridBased"] = merged
+        if profile:
+            geometry_file = LaunchConfiguration("passage_geometry", default="").perform(context)
+            if not geometry_file:
+                raise ValueError("实车过洞需要 passage_geometry 指定已标定车模")
+            with open(profile, encoding="utf-8") as stream:
+                profile_data = yaml.safe_load(stream)
+            geometry = load_geometry(geometry_file)
+            height = geometry["collision"].get(
+                "terrain_vehicle_height", geometry["collision"]["overall_height"])
+            if not profile_data.get("passage_model") or height > profile_data.get("terrain_vehicle_height", 0.0):
+                raise ValueError("实车通道配置缺少门洞记录或车体超过场地校验高度")
+            configure_passages(
+                config, profile_data["passage_model"], geometry,
+                profile_data.get("passage_surfaces", []),
+            )
+
+        if use_yastar:
+            planner = config.get("planner_server", {}).get("ros__parameters", {})
+            if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
+                raise RuntimeError("YAstar 需要单一 GridBased 规划器")
+            existing = planner.get("GridBased") or {}
+            if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
+                if not profile:
+                    return path
+            else:
+                merged = dict(REAL_YASTAR_OVERRIDE)
+                if existing.get("plugin") == REAL_YASTAR_OVERRIDE["plugin"]:
+                    merged.update(existing)
+                if merged == existing and not profile:
+                    return path
+                planner["GridBased"] = merged
+        if profile:
+            configure_passage_goal_recovery(config)
         # 需要合并时写临时文件，源文件保持只读：launch 不应修改仓库里的配置。
         import tempfile
 
@@ -335,6 +357,18 @@ class RealPlannerParams(RewrittenYaml):
             yaml.safe_dump(config, stream)
         return handle.name
 
+
+
+def _resolve_passage_rotation(context):
+    settings = context.launch_configurations
+    enabled = bool(settings["passage_profile"])
+    upstream = settings["mux_spin_topic"]
+    if enabled and (not _as_bool(settings["use_chassis_mux"]) or not upstream):
+        raise ValueError("实车过洞需要底盘 mux 和独立自转话题")
+    return [
+        SetLaunchConfiguration("passage_rotation_enabled", str(enabled)),
+        SetLaunchConfiguration("selected_spin_topic", "passage/rotation_cmd" if enabled else upstream),
+    ]
 
 def _default_backend_config(profile):
     """backend 是可选实验包：没装时返回空串，由 localization_launch 在真正启用时报错。"""
@@ -486,11 +520,16 @@ def generate_launch_description():
             # mux 的输入 1：fake_vel_transform 的输出（只取平移）。
             "nav_topic": mux_nav_topic,
             # mux 的输入 2：决策层的底盘 wz（方案 §4.3）。留空 = 单输入（导航同时拥有 wz）。
-            "spin_topic": mux_spin_topic,
+            "spin_topic": LaunchConfiguration("selected_spin_topic", default=mux_spin_topic),
             # 实车出口必须是串口节点订阅的话题。
             "output_topic": mux_output_topic,
             "decision_required": LaunchConfiguration("decision_required"),
         }.items(),
+    )
+
+    passage_rotation = passage_rotation_node(
+        namespace, use_sim_time, mux_spin_topic, use_zlocalization_backend,
+        IfCondition(LaunchConfiguration("passage_rotation_enabled")),
     )
 
     # 3) 云台关节角 -> /joint_states（**必须起**，见下）
@@ -851,7 +890,13 @@ def generate_launch_description():
         )
     )
 
+    ld.add_action(DeclareLaunchArgument(
+        "passage_profile", default_value="", description="当前地图经过校验的通道几何 YAML"))
+    ld.add_action(DeclareLaunchArgument(
+        "passage_geometry", default_value="", description="包含底盘长宽和物理净高的实车标定 YAML"))
+    ld.add_action(OpaqueFunction(function=_resolve_passage_rotation))
     ld.add_action(bringup_cmd)
+    ld.add_action(passage_rotation)
     ld.add_action(chassis_mux_cmd)
     ld.add_action(gimbal_relay_cmd)
     ld.add_action(rviz_cmd)

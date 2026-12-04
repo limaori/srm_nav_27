@@ -26,7 +26,7 @@ namespace srm27_nav_plugins
 
 void OmniStoppedGoalChecker::initialize(
   const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent, const std::string & plugin_name,
-  const std::shared_ptr<nav2_costmap_2d::Costmap2DROS> /*costmap_ros*/)
+  const std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros)
 {
   plugin_name_ = plugin_name;
   auto node = parent.lock();
@@ -34,6 +34,8 @@ void OmniStoppedGoalChecker::initialize(
     throw std::runtime_error("OmniStoppedGoalChecker: parent node is not available");
   }
   logger_ = node->get_logger();
+  clock_ = node->get_clock();
+  costmap_ = costmap_ros;
 
   nav2_util::declare_parameter_if_not_declared(
     node, plugin_name + ".xy_goal_tolerance", rclcpp::ParameterValue(0.25));
@@ -76,15 +78,27 @@ bool OmniStoppedGoalChecker::isGoalReached(
 {
   const double dx = goal_pose.position.x - query_pose.position.x;
   const double dy = goal_pose.position.y - query_pose.position.y;
+  const auto poseIsValid = [](const geometry_msgs::msg::Pose & pose) {
+      const auto & q = pose.orientation;
+      const double norm = std::hypot(std::hypot(q.x, q.y), std::hypot(q.z, q.w));
+      return std::isfinite(pose.position.x) && std::isfinite(pose.position.y) &&
+             std::isfinite(norm) && norm > 0.5;
+    };
+  if (!poseIsValid(goal_pose) || !poseIsValid(query_pose)) {
+    return false;
+  }
   if (goal_pose.position.x != last_goal_.x || goal_pose.position.y != last_goal_.y) {
     xy_reached_ = false;
   }
   last_goal_ = goal_pose.position;
   if (!stateful_ || !xy_reached_) {
-    if (std::hypot(dx, dy) > xy_goal_tolerance_) { return false; }
-    // Match Nav2's configured stateful XY capture while the chassis brakes.
-    xy_reached_ = true;
+    if (std::hypot(dx, dy) > xy_goal_tolerance_) {return false;}
   }
+  // Humble 的目标 TF 转换失败时可能传入默认位姿。确认目标变换新鲜后再锁存到达。
+  if (!goalTransformFresh()) {
+    return false;
+  }
+  xy_reached_ = true;
 
   // 航向只作**位姿**比较（实车把 yaw_goal_tolerance 取到 6.28 = 不约束朝向，
   // 因为哨兵的机头朝向由自转链路/下位机决定）。
@@ -98,6 +112,23 @@ bool OmniStoppedGoalChecker::isGoalReached(
   // 导航不拥有自转，拿它否掉到达结论等于把下位机的状态当成导航的失败。
   return std::abs(velocity.linear.x) <= trans_stopped_velocity_ &&
          std::abs(velocity.linear.y) <= trans_stopped_velocity_;
+}
+
+bool OmniStoppedGoalChecker::goalTransformFresh() const
+{
+  const auto costmap = costmap_.lock();
+  if (!costmap || costmap->getGlobalFrameID() == "map") {
+    return true;
+  }
+  try {
+    const auto transform = costmap->getTfBuffer()->lookupTransform(
+      costmap->getGlobalFrameID(), "map", tf2::TimePointZero);
+    const rclcpp::Time stamp(transform.header.stamp, clock_->get_clock_type());
+    return stamp.nanoseconds() == 0 ||
+           std::abs((clock_->now() - stamp).seconds()) <= costmap->getTransformTolerance();
+  } catch (const tf2::TransformException &) {
+    return false;
+  }
 }
 
 bool OmniStoppedGoalChecker::getTolerances(

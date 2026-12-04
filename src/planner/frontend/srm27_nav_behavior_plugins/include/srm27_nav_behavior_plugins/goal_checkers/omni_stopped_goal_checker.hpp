@@ -70,6 +70,10 @@ public:
     geometry_msgs::msg::Pose & pose_tolerance, geometry_msgs::msg::Twist & vel_tolerance) override;
 
 private:
+  bool goalTransformFresh() const;
+
+  std::weak_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
+  rclcpp::Clock::SharedPtr clock_;
   bool stateful_{false};
   bool xy_reached_{false};
   geometry_msgs::msg::Point last_goal_;

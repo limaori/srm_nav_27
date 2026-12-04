@@ -85,14 +85,22 @@ class PassageRotation(Node):
         points = msg.polygon.points
         age = (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds / 1e9
         if msg.header.frame_id and len(points) == 4 and -0.05 <= age <= 0.25:
+            origin, along, _, across = points
+            dx, dy = along.x - origin.x, along.y - origin.y
+            length = math.hypot(dx, dy)
+            if not math.isfinite(length) or length <= 1e-6:
+                return
+            nx, ny = dx / length, dy / length
+            width = nx * (across.y - origin.y) - ny * (across.x - origin.x)
+            if not all(map(math.isfinite, (width, origin.x, origin.y))) or width <= 0:
+                return
             self.occupied_region = (
-                msg.header.frame_id, min(p.x for p in points), max(p.x for p in points),
-                min(p.y for p in points), max(p.y for p in points))
+                msg.header.frame_id, origin.x, origin.y, nx, ny, length, width)
 
     def occupied_rotation(self):
         if self.occupied_region is None:
             return None
-        frame, xmin, xmax, ymin, ymax = self.occupied_region
+        frame, x0, y0, nx, ny, length, width = self.occupied_region
         try:
             pose = self.pose_buffer.lookup_transform(frame, "base_link", Time())
         except TransformException:
@@ -101,13 +109,17 @@ class PassageRotation(Node):
         if age < -0.05 or age > 0.25:
             return 0.0
         p = pose.transform.translation
-        if not (xmin <= p.x <= xmax and ymin <= p.y <= ymax):
+        dx, dy = p.x - x0, p.y - y0
+        along, lateral = nx * dx + ny * dy, -ny * dx + nx * dy
+        if not (0 <= along <= length and 0 <= lateral <= width):
             self.occupied_region = None
             return None
         # 车身未离开窄段时，取消或 BackUp 只改变平移的控制者。
         q = pose.transform.rotation
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
-        return max(-1.5, min(1.5, -3.0 * math.remainder(yaw, math.pi)))
+        error = math.remainder(yaw - math.atan2(ny, nx), math.pi)
+        # 控制器不在线时只修正小幅偏航。大角度需要重新验证旋转扫掠体。
+        return -3.0 * error if abs(error) <= 0.12 else 0.0
 
     def publish_selected(self):
         now = time.monotonic()

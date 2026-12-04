@@ -109,6 +109,8 @@
 #   -pcd, --pcd, --prior-pcd <名字|路径>   重定位先验点云, 默认与地图同名
 #                               -pcd 227_1113pro_mapframe 会去 maps/pcd/ 下解析
 #                               (-pcd 是 --prior-pcd 的短写, 两者等价)
+#       --passage-profile <路径>  当前地图已校验的通道配置
+#       --passage-geometry <路径> 已校准的实车几何配置
 #   -p, --params <绝对路径>     Nav2 参数文件（实车默认 = 迁移链那份, 见 -c）
 #   -c, --controller <auto|minco>   控制器（实车另有 omni 可选, 见下）
 #       --minco                 等价于 --controller minco
@@ -476,6 +478,8 @@ MODE_GIVEN=0
 MAP_NAME="${MAP_NAME:-${MAP:-}}"
 PRIOR_PCD_FILE="${PRIOR_PCD_FILE:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
+PASSAGE_PROFILE=""
+PASSAGE_GEOMETRY=""
 # 参数文件是用户给的还是本脚本的默认值: -c 只在自己选默认文件时才去覆盖它。
 if [ -n "$PARAMS_FILE" ]; then PARAMS_FILE_GIVEN=1; else PARAMS_FILE_GIVEN=0; fi
 LIDAR_CONFIG_FILE="${LIDAR_CONFIG_FILE:-}"
@@ -736,6 +740,8 @@ while [ $# -gt 0 ]; do
         *.pcd) PRIOR_PCD_FILE="${PRIOR_PCD_FILE%.pcd}" ;;
       esac
       shift 2 ;;
+    --passage-profile) PASSAGE_PROFILE="${2:?--passage-profile 需要 YAML 路径}"; shift 2 ;;
+    --passage-geometry) PASSAGE_GEOMETRY="${2:?--passage-geometry 需要 YAML 路径}"; shift 2 ;;
     -p|--params)      PARAMS_FILE="${2:?--params 需要绝对路径}"; PARAMS_FILE_GIVEN=1; shift 2 ;;
     -c|--controller)  CONTROLLER="${2:?--controller 需要 auto|omni|minco}"
                       CONTROLLER_CLI_GIVEN=1; shift 2 ;;
@@ -1528,6 +1534,15 @@ fi
 # ---------- 参数 / 模型 / 地图 校验 ----------
 # 先查"是不是绝对路径": nav2 的参数文件会被 launch 多次重写落盘, 相对路径在不同 cwd 下
 # 会解析成不同文件, 报错也更难懂, 所以这里先给规则明确的那条错误。
+if [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+  if [[ ! -f "$PASSAGE_PROFILE" || ! -f "$PASSAGE_GEOMETRY" || "$CONTROLLER" != minco ]]; then
+    echo "[错误] 过洞需要 MINCO、已校验的场地图和实车几何 YAML。" >&2
+    exit 2
+  fi
+  PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
+  PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+fi
+
 if [ "${PARAMS_FILE#/}" = "$PARAMS_FILE" ]; then
   echo "[错误] --params 必须是绝对路径: $PARAMS_FILE" >&2
   exit 1
@@ -1961,6 +1976,10 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   # FollowPath.command_frame 一致，否则 launch 会直接报错。
   NAV_CMD="$NAV_CMD command_frame:=gimbal_yaw_fake"
   NAV_CMD="$NAV_CMD use_chassis_mux:=$Z_MUX_ARG"
+  if [[ -n "$PASSAGE_PROFILE" ]]; then
+    NAV_CMD="$NAV_CMD passage_profile:=$(q "$PASSAGE_PROFILE")"
+    NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
+  fi
   NAV_CMD="$NAV_CMD mux_nav_topic:=cmd_vel_nav_body"
   NAV_CMD="$NAV_CMD mux_output_topic:=cmd_vel_chassis"
   # 自动决策要求许可；--test-behavior 的测试树跳过许可门控（空场/台架没有裁判输入）。

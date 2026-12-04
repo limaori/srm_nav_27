@@ -20,6 +20,7 @@ install(FILES
   scripts/srm_nav_pose_math.py
   scripts/srm_robot_description.py
   scripts/srm_speed_limits.py
+  scripts/srm_passage.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

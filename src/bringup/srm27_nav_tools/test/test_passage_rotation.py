@@ -112,12 +112,13 @@ class TestPassageRotation(unittest.TestCase):
         wait(lambda: selected[-1] == -0.4)
         wait(lambda: selected[-1] == 0.0)
 
-        def pose(x, yaw):
+        def pose(x, yaw, y=0.0):
             msg = TransformStamped()
             msg.header.frame_id = "map"
             msg.header.stamp = source.get_clock().now().to_msg()
             msg.child_frame_id = "base_link"
             msg.transform.translation.x = x
+            msg.transform.translation.y = y
             msg.transform.rotation.z = math.sin(yaw / 2)
             msg.transform.rotation.w = math.cos(yaw / 2)
             tf.sendTransform(msg)
@@ -138,6 +139,22 @@ class TestPassageRotation(unittest.TestCase):
         wait(lambda: abs(selected[-1] + 0.3) < 1e-6)
         incoming.publish(original)
         pose(-0.05, 0.1)
+        wait(lambda: selected[-1] == 6.0)
+
+
+        # 将长窄占用区转为 45 度，位于 AABB 内的旁路位置不应被锁住。
+        angle = math.pi / 4
+        c, s = math.cos(angle), math.sin(angle)
+        region.header.stamp = source.get_clock().now().to_msg()
+        region.polygon.points = [
+            Point32(x=c * x - s * y, y=s * x + c * y)
+            for x, y in [(0, -0.25), (2, -0.25), (2, 0.25), (0, 0.25)]
+        ]
+        pose(c, angle + 0.05, s)
+        occupancy.publish(region)
+        wait(lambda: abs(selected[-1] + 0.15) < 1e-6)
+        incoming.publish(original)
+        pose(c - 0.40, angle + 0.05, s + 0.40)
         wait(lambda: selected[-1] == 6.0)
 
 

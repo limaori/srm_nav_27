@@ -7,14 +7,20 @@
                   number_of_retries="10">
       <PipelineSequence name="NavigateWithReplanning">
         <RateController hz="3.0">
-          <RecoveryNode name="ComputePathToPose"
-                        number_of_retries="3">
-            <ComputePathToPose goal="{goal}"
-                               path="{path}"
-                               planner_id="GridBased"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context"
-                                service_name="global_costmap/clear_entirely_global_costmap"/>
-          </RecoveryNode>
+          <ReactiveFallback name="PlanUnlessPassageCommitted">
+            <PassageCommitted goal="{goal}" path="{path}"/>
+            <Sequence>
+              <RecoveryNode name="ComputePathToPose"
+                            number_of_retries="3">
+                <ComputePathToPose goal="{goal}"
+                                   path="{candidate_path}"
+                                   planner_id="GridBased"/>
+                <ClearEntireCostmap name="ClearGlobalCostmap-Context"
+                                    service_name="global_costmap/clear_entirely_global_costmap"/>
+              </RecoveryNode>
+              <SetBlackboard value="{candidate_path}" output_key="path"/>
+            </Sequence>
+          </ReactiveFallback>
         </RateController>
         <RecoveryNode name="FollowPath"
                       number_of_retries="10">

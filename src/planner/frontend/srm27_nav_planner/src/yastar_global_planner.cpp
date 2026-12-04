@@ -87,6 +87,10 @@ void YAstarGlobalPlanner::configure(
     rclcpp::ParameterValue(static_cast<double>(save_point_max_radius_)));
   goal_snap_max_radius_ = static_cast<float>(
     node->get_parameter(plugin_name_ + ".goal_snap_max_radius").as_double());
+  declare_parameter_if_not_declared(
+    node, plugin_name_ + ".goal_recovery_radius", rclcpp::ParameterValue(0.0));
+  goal_recovery_radius_ = static_cast<float>(
+    node->get_parameter(plugin_name_ + ".goal_recovery_radius").as_double());
   orientation_mode_ = srm27_nav_common::parseOrientationMode(
     node->get_parameter(plugin_name_ + ".orientation_mode").as_string());
   debug_timing_ = node->get_parameter(plugin_name_ + ".debug_timing").as_bool();
@@ -96,7 +100,7 @@ void YAstarGlobalPlanner::configure(
   std::string costmap_reason;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &costmap_reason)) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: costmap adapter: " + costmap_reason);
+            "YAstarGlobalPlanner: costmap adapter: " + costmap_reason);
   }
 
   if (mask_num_layers_ < 1) {
@@ -104,14 +108,19 @@ void YAstarGlobalPlanner::configure(
   }
   if (cost_inflate_radius_ <= 0.0f || simplify_epsilon_ <= 0.0f) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: cost_inflate_radius / simplify_epsilon must be positive");
+            "YAstarGlobalPlanner: cost_inflate_radius / simplify_epsilon must be positive");
   }
   if (!std::isfinite(save_point_max_radius_) || save_point_max_radius_ < 0.0f ||
     !std::isfinite(goal_snap_max_radius_) || goal_snap_max_radius_ < 0.0f)
   {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: save_point_max_radius and goal_snap_max_radius "
-      "must be finite and nonnegative");
+            "YAstarGlobalPlanner: save_point_max_radius and goal_snap_max_radius "
+            "must be finite and nonnegative");
+  }
+  if (!std::isfinite(goal_recovery_radius_) || goal_recovery_radius_ < 0.0f ||
+    goal_recovery_radius_ > goal_snap_max_radius_)
+  {
+    throw nav2_core::PlannerException("过洞恢复终点容差超出目标吸附范围");
   }
 }
 
@@ -157,7 +166,7 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
       node->now().seconds(), snap, map_version, &snapshot_reason))
   {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: costmap snapshot failed: " + snapshot_reason);
+            "YAstarGlobalPlanner: costmap snapshot failed: " + snapshot_reason);
   }
 
   // YAstar 6 参 setMap 要求 0 = 可行 / 1 = 阻挡；未知格是否算障碍由参数决定。
@@ -175,7 +184,7 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   // 上游 main.cpp:109 的人工势场：cost = 1 + 0.5/(0.1+d)。
   planner.setCostField(
     cost_inflate_radius_,
-    [](float x) { return 0.5f / (0.1f + x); });
+    [](float x) {return 0.5f / (0.1f + x);});
   planner.initCostMap();
 
   const auto resolved_start = nearestFreePoint(
@@ -183,16 +192,17 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
     treat_unknown_as_obstacle_);
   if (!resolved_start) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: no free start within configured tolerance");
+            "YAstarGlobalPlanner: no free start within configured tolerance");
   }
   const Eigen::Vector2f requested_goal(goal.pose.position.x, goal.pose.position.y);
   const auto resolved_goal = stable_goal_.resolve(
-    snap, requested_goal, goal_snap_max_radius_, treat_unknown_as_obstacle_);
+    snap, requested_goal, goal_snap_max_radius_, treat_unknown_as_obstacle_, goal_recovery_radius_);
   if (!resolved_goal) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: goal unavailable at (" + std::to_string(requested_goal.x()) + ", " +
-      std::to_string(requested_goal.y()) + "), goal_snap_max_radius=" +
-      std::to_string(goal_snap_max_radius_) + " m");
+            "YAstarGlobalPlanner: goal unavailable at (" + std::to_string(
+              requested_goal.x()) + ", " +
+            std::to_string(requested_goal.y()) + "), goal_snap_max_radius=" +
+            std::to_string(goal_snap_max_radius_) + " m");
   }
   const Eigen::Vector2f s = *resolved_start;
   const Eigen::Vector2f g = *resolved_goal;
@@ -217,13 +227,13 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   // 前置条件：vendored simplifyPath() 为空时会读 path[0]（越界）。
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: no path (start/goal blocked or search failed)");
+            "YAstarGlobalPlanner: no path (start/goal blocked or search failed)");
   }
   path = planner.simplifyPath(path, simplify_epsilon_);
   path = planner.simplifyPathHypot(path);
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
-      "YAstarGlobalPlanner: simplification returned a degenerate path");
+            "YAstarGlobalPlanner: simplification returned a degenerate path");
   }
   return toPath(
     path, costmap_ros_->getGlobalFrameID(), node->now(), orientation_mode_);

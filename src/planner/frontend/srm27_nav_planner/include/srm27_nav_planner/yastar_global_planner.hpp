@@ -72,6 +72,7 @@ private:
   float simplify_epsilon_{0.1f};
   float save_point_max_radius_{0.4f};
   float goal_snap_max_radius_{0.4f};
+  float goal_recovery_radius_{0.0f};
   /// "identity"（默认 w=1）或 "tangent"（由相邻路径点求 yaw）。
   srm27_nav_common::OrientationMode orientation_mode_{
     srm27_nav_common::OrientationMode::kIdentity};

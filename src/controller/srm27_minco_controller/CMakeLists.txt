@@ -13,6 +13,7 @@ ament_auto_add_library(${PROJECT_NAME} SHARED
   src/command_frame.cpp
   src/diagnostics.cpp
   src/minco_mpc_controller.cpp
+  src/passage_control.cpp
   src/state_adapter.cpp
   src/terminal_stop.cpp
   src/yaw_policy.cpp

@@ -31,6 +31,7 @@
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <string>
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -40,6 +41,7 @@
 #include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_minco_controller/diagnostics.hpp"
 #include "srm27_minco_controller/passage_preview.hpp"
+#include "srm27_minco_controller/passage_progress.hpp"
 #include "srm27_minco_controller/state_adapter.hpp"
 #include "srm27_minco_controller/terminal_stop.hpp"
 #include "srm27_minco_controller/yaw_policy.hpp"
@@ -53,6 +55,7 @@
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
+#include "std_msgs/msg/u_int32.hpp"
 
 namespace srm27_minco_controller
 {
@@ -120,7 +123,7 @@ private:
   ///
   /// `_state` 只用于规划失败时的脱困分诊（读自身净空），不参与轨迹提交。
   void refreshExternalTrajectory(
-    const srm27_minco_core::State2D & state, double now_stamp, double linear_speed);
+    const srm27_minco_core::State2D & state, double now_stamp, const PlanarCommandLimits & planar);
   void harvestPlanningResult(const State2D & _state, double _now_stamp);
 
   /// \brief 把里程计坐标系下的路径转换到规划坐标系。
@@ -188,24 +191,40 @@ private:
   /// \brief 在读取输入之前清理控制调用长时间中断后留下的恢复状态。
   bool abortStaleRecovery(double _now_stamp, double _call_gap_sec);
 
-  double passageSpeedLimit(const rclcpp::Time & stamp);
+  void configurePassages(const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
   void releasePassage(const rclcpp::Time & stamp);
-  Eigen::Vector2d centerInPassage(
-    const Eigen::Vector2d & velocity, const Eigen::Vector2d & measured_velocity,
-    bool escaping = false) const;
+  std::optional<geometry_msgs::msg::TwistStamped> computePassageCommand(
+    const State2D & state, double reaction_time, double brake_deceleration,
+    const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
+  void publishPassageOccupancy(const srm27_map_core::Passage & lane, const rclcpp::Time & stamp);
+  void publishPassageCommit(const rclcpp::Time & stamp, bool committed);
+  PlanarCommandLimits planarLimits(double now) const;
 
-  std::vector<PassageLane> passage_lanes_;
-  std::vector<PassageLane> passage_walls_;
+  std::vector<srm27_map_core::Passage> passage_lanes_;
+  std::vector<double> passage_retry_at_;
+  double passage_recovery_until_{0.0};
+  Eigen::Vector2d passage_half_size_{0.30, 0.30};
+  double passage_corner_cut_{0.0};
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr
     passage_rotation_pub_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PolygonStamped>::SharedPtr
     passage_occupancy_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::UInt32>::SharedPtr passage_exclusion_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr passage_commit_pub_;
   std::optional<PassagePreview> passage_preview_;
-  bool passage_aligned_{false};
+  std::optional<PassageEgress> passage_egress_;
+  PassageProgress passage_progress_;
+  struct PassageRegistration
+  {
+    double live_center;
+    double prior_center;
+    bool single_wall;
+    double heading_offset;
+  };
+  std::optional<PassageRegistration> passage_registration_;
+  bool passage_locked_{false};
   bool passage_occupied_{false};
-  double passage_center_error_{0.0};
-  double passage_entrance_gap_{0.0};
-  Eigen::Vector2d passage_normal_{Eigen::Vector2d::UnitY()};
+  double passage_heading_{0.0};
   double passage_pose_stamp_{-1.0};
   double passage_yaw_{0.0};
   double passage_yaw_rate_{0.0};

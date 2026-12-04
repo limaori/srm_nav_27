@@ -286,6 +286,7 @@ bt_navigator:
     default_nav_to_pose_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_replanning_and_recovery.xml # 单目标导航行为树文件
     default_nav_through_poses_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml # 多目标导航行为树文件
     plugin_lib_names:
+      - srm27_remove_passed_goals_bt_node                      # 过洞提交期间暂停全局重规划
       - nav2_compute_path_to_pose_action_bt_node              # 计算到单个目标位姿的路径
       - nav2_compute_path_through_poses_action_bt_node        # 计算经过多个目标位姿的路径
       - nav2_smooth_path_action_bt_node                        # 平滑路径

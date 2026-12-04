@@ -13,6 +13,8 @@
   <depend>nav2_voxel_grid</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
+  <depend>srm27_map_core</depend>
+  <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>tf2_geometry_msgs</depend>

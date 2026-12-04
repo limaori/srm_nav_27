@@ -103,6 +103,17 @@ TEST(OmniStoppedGoalCheckerTest, StatefulCaptureDoesNotFollowAChangedGoal)
   EXPECT_FALSE(checker->isGoalReached(makePose(.9, 0.), makePose(3., 0.), makeTwist(0., 0., 2.5)));
 }
 
+TEST(OmniStoppedGoalCheckerTest, RejectsInvalidOrientation)
+{
+  auto checker = makeChecker(0.25, 6.28, 0.1);
+  const auto stopped = makeTwist(0.0, 0.0, 0.0);
+  const auto origin = makePose(0.0, 0.0);
+  auto invalid = origin;
+  invalid.orientation.w = 0.0;
+  EXPECT_FALSE(checker->isGoalReached(origin, invalid, stopped));
+  EXPECT_TRUE(checker->isGoalReached(origin, origin, stopped));
+}
+
 /// \brief 角速度任意大都不影响到达判定 —— 本插件的存在理由。
 TEST(OmniStoppedGoalCheckerTest, AngularVelocityIsIrrelevant)
 {
