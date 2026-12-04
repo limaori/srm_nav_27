@@ -360,9 +360,8 @@ double MincoOptimizer::evaluate(
     const Eigen::VectorXd yc = coeffs.block<6, 1>(6 * i, 1);
     // 本段的速度软约束阈值：转角段取前端给的局部上限，其余取全局上限。
     const double piece_max_speed_sq =
-      use_piece_speed
-        ? std::min(max_speed_sq, piece_speed_sq_[static_cast<std::size_t>(i)])
-        : max_speed_sq;
+      use_piece_speed ? std::min(max_speed_sq, piece_speed_sq_[static_cast<std::size_t>(i)])
+                      : max_speed_sq;
     const double piece_speed_scale_sq = std::clamp(piece_max_speed_sq, 1.0e-6, 1.0);
 
     for (int j = 0; j < samples; ++j) {
@@ -450,8 +449,7 @@ double MincoOptimizer::evaluate(
           return std::numeric_limits<double>::infinity();
         }
         integrand += config_.w_velocity * value;
-        grad_velocity +=
-          config_.w_velocity * derivative * (2.0 / piece_speed_scale_sq) * velocity;
+        grad_velocity += config_.w_velocity * derivative * (2.0 / piece_speed_scale_sq) * velocity;
       }
 
       // 7.3 加速度软约束。
@@ -463,7 +461,8 @@ double MincoOptimizer::evaluate(
           return std::numeric_limits<double>::infinity();
         }
         integrand += config_.w_acceleration * value;
-        grad_acceleration += config_.w_acceleration * derivative * (2.0 / accel_scale_sq) * acceleration;
+        grad_acceleration +=
+          config_.w_acceleration * derivative * (2.0 / accel_scale_sq) * acceleration;
       }
 
       sample_value[static_cast<std::size_t>(j)] = integrand;
