@@ -60,6 +60,9 @@ def configure_passages(config, passages, geometry, surfaces):
     if follow["plugin"] != "srm27_minco_controller::MincoMpcController":
         raise ValueError("过洞需要 MINCO FollowPath 作为执行器")
     follow["passage"] = {"model": model, "half_size": half_size, "corner_cut": corner_cut}
+    config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
+        "passage_xy_tolerance", 0.28,
+    )
     safety = follow["safety"]
     safety["robot_radius"] = max(safety["robot_radius"], collision["envelope_radius"])
     safety["use_center_space_costmap"] = True

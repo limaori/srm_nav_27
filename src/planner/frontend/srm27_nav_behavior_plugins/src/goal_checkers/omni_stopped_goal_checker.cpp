@@ -14,6 +14,7 @@
 
 #include "srm27_nav_behavior_plugins/goal_checkers/omni_stopped_goal_checker.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -55,6 +56,9 @@ void OmniStoppedGoalChecker::initialize(
   node->get_parameter(plugin_name + ".xy_goal_tolerance", xy_goal_tolerance_);
   node->get_parameter(plugin_name + ".yaw_goal_tolerance", yaw_goal_tolerance_);
   node->get_parameter(plugin_name + ".trans_stopped_velocity", trans_stopped_velocity_);
+  nav2_util::declare_parameter_if_not_declared(
+    node, plugin_name + ".passage_xy_tolerance", rclcpp::ParameterValue(0.0));
+  node->get_parameter(plugin_name + ".passage_xy_tolerance", passage_xy_tolerance_);
 
   if (!(xy_goal_tolerance_ >= 0.0) || !std::isfinite(xy_goal_tolerance_)) {
     throw std::runtime_error("OmniStoppedGoalChecker: xy_goal_tolerance must be non-negative");
@@ -64,6 +68,22 @@ void OmniStoppedGoalChecker::initialize(
   }
   if (!(trans_stopped_velocity_ >= 0.0) || !std::isfinite(trans_stopped_velocity_)) {
     throw std::runtime_error("OmniStoppedGoalChecker: trans_stopped_velocity must be non-negative");
+  }
+  if (!std::isfinite(passage_xy_tolerance_) || passage_xy_tolerance_ < 0.0) {
+    throw std::runtime_error("OmniStoppedGoalChecker: passage_xy_tolerance must be non-negative");
+  }
+  if (passage_xy_tolerance_ > 0.0) {
+    passage_commit_ = node->create_subscription<std_msgs::msg::Header>(
+      "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
+        if (msg->frame_id.empty()) {
+          passage_active_until_.store(Clock::time_point{});
+          return;
+        }
+        const auto now = Clock::now();
+        passage_active_until_.store(now + std::chrono::milliseconds(350));
+        // 出洞制动后短时收紧末段到点误差，为恢复先验配准的位姿修正预留余量。
+        passage_approach_until_.store(now + std::chrono::seconds(6));
+      });
   }
 }
 
@@ -76,6 +96,9 @@ bool OmniStoppedGoalChecker::isGoalReached(
   const geometry_msgs::msg::Pose & query_pose, const geometry_msgs::msg::Pose & goal_pose,
   const geometry_msgs::msg::Twist & velocity)
 {
+  if (Clock::now() < passage_active_until_.load()) {
+    return false;
+  }
   const double dx = goal_pose.position.x - query_pose.position.x;
   const double dy = goal_pose.position.y - query_pose.position.y;
   const auto poseIsValid = [](const geometry_msgs::msg::Pose & pose) {
@@ -91,8 +114,9 @@ bool OmniStoppedGoalChecker::isGoalReached(
     xy_reached_ = false;
   }
   last_goal_ = goal_pose.position;
-  if (!stateful_ || !xy_reached_) {
-    if (std::hypot(dx, dy) > xy_goal_tolerance_) {return false;}
+  const double tolerance = xyTolerance();
+  if (!stateful_ || !xy_reached_ || tolerance < xy_goal_tolerance_) {
+    if (std::hypot(dx, dy) > tolerance) {return false;}
   }
   // Humble 的目标 TF 转换失败时可能传入默认位姿。确认目标变换新鲜后再锁存到达。
   if (!goalTransformFresh()) {
@@ -131,12 +155,18 @@ bool OmniStoppedGoalChecker::goalTransformFresh() const
   }
 }
 
+double OmniStoppedGoalChecker::xyTolerance() const
+{
+  return Clock::now() < passage_approach_until_.load() ?
+         std::min(xy_goal_tolerance_, passage_xy_tolerance_) : xy_goal_tolerance_;
+}
+
 bool OmniStoppedGoalChecker::getTolerances(
   geometry_msgs::msg::Pose & pose_tolerance, geometry_msgs::msg::Twist & vel_tolerance)
 {
   // 未测量的分量按基类约定填 lowest()。
-  pose_tolerance.position.x = xy_goal_tolerance_;
-  pose_tolerance.position.y = xy_goal_tolerance_;
+  pose_tolerance.position.x = xyTolerance();
+  pose_tolerance.position.y = pose_tolerance.position.x;
   pose_tolerance.position.z = std::numeric_limits<double>::lowest();
   pose_tolerance.orientation.x = std::numeric_limits<double>::lowest();
   pose_tolerance.orientation.y = std::numeric_limits<double>::lowest();
