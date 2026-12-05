@@ -74,22 +74,36 @@ std::vector<Eigen::Vector2d> improvePathClearance(
   {
     return result;
   }
+  // 12 步 × 0.05 m 覆盖默认 path_centering_max_displacement = 0.30 m。
+  constexpr int kMaxSteps = 12;
+  constexpr double kMaxStepLength = 0.05;
+  // 单步净空增益低于 1 mm 视为已到 ESDF 脊线（通道中心），继续推只会横向抖动。
+  constexpr double kMinGain = 1.0e-3;
   for (std::size_t i = 1; i + 1 < result.size(); ++i) {
     double travelled = 0.0;
-    for (int step = 0; step < 12; ++step) {
+    for (int step = 0; step < kMaxSteps; ++step) {
       const auto query = _esdf.query(result[i].x(), result[i].y());
       if (!query.valid || !query.gradient_valid || !query.gradient.allFinite() ||
-        query.gradient.norm() < kEpsilon || query.distance >= _target_clearance)
+        query.gradient.norm() < kEpsilon)
       {
         break;
       }
-      double length = std::min(
-        {0.05, _target_clearance - query.distance, _max_displacement - travelled});
+      const double remaining = _max_displacement - travelled;
+      if (remaining <= kEpsilon) {
+        break;
+      }
+      // _target_clearance 只是"至少要拉到这么远"的软门槛：达到之后仍沿梯度继续推进，
+      // 真正的停止条件是"净空不再增加"或位移配额用尽 —— 否则窄道里路径会一直
+      // 贴着净空硬门槛走，控制器稍有一点跟踪误差就被判死。
+      double length = std::min(kMaxStepLength, remaining);
+      if (query.distance < _target_clearance) {
+        length = std::min(length, _target_clearance - query.distance);
+      }
       bool improved = false;
       for (int trial = 0; trial < 6 && length > kEpsilon; ++trial) {
         const Eigen::Vector2d next = result[i] + length * query.gradient.normalized();
         const auto candidate = _esdf.query(next.x(), next.y());
-        if (candidate.valid && candidate.distance > query.distance + kEpsilon) {
+        if (candidate.valid && candidate.distance > query.distance + kMinGain) {
           result[i] = next;
           travelled += length;
           improved = true;
