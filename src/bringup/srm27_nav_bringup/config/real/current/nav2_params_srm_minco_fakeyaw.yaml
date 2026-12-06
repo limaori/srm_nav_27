@@ -662,6 +662,13 @@ controller_server:
       #   被拒（差硬门槛 0.245 仅 2~4 cm）。0.30 让 improvePathClearance 把参考线
       #   全程压在脊线上，给 MPC 的动态偏差留出余量；配合 1.0 m/s 慢速档（切弯量
       #   按速度平方缩小）。
+      # ★ 2026-12-03：代码语义改为"真正的位移上限"。improvePathClearance 过去在
+      #   净空达到 robot_radius+clearance_margin+optimization_clearance_margin
+      #   （0.245+0+0.02 = 0.265）就停，所以上面"压在脊线上"其实做不到 —— 窄道里
+      #   参考线停在硬门槛+2 cm，MPC 一点跟踪误差就判死（11-21 的 86 次 no_path）。
+      #   现在达到该软门槛后仍沿 ESDF 梯度继续推进，直到单步净空增益 < 1 mm
+      #   （到脊线/通道中线）或本位移配额用尽；因此本项才是决定参考线最终落点的
+      #   唯一旋钮，净空不足时优先加大它，而不是加大 optimization_clearance_margin。
       path_centering_max_displacement: 0.30
       planning_deadline_ms: 30.0                        # 单次规划时间预算（毫秒）；注意：该参数目前在插件里是死参数（只做范围校验），真正的时间门槛是 mpc.qp_deadline_ms
       # 状态新鲜度门限（秒）。**实车必须比仿真大**：
