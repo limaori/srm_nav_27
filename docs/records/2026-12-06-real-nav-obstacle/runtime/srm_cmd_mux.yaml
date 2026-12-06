@@ -1,0 +1,23 @@
+/srm_cmd_mux:
+  ros__parameters:
+    decision_required: false
+    diagnostics_period: 0.5
+    nav_timeout: 0.3
+    nav_topic: cmd_vel_nav_body
+    output_topic: cmd_vel_chassis
+    publish_rate: 200.0
+    qos_overrides:
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    spin_timeout: 0.25
+    spin_topic: rotation_cmd
+    use_sim_time: false
+    v_max: 2.6
+    vx_max: 2.6
+    vy_max: 2.6
+    wz_max: 12.0
+    wz_ramp: 25.0

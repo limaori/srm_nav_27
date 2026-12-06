@@ -17,11 +17,15 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <fstream>
+#include <sstream>
+#include <limits>
 #include <thread>
 
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/observation.hpp"
+#include "nav2_costmap_2d/observation_buffer.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "srm27_costmap_plugins/layers/intensity_voxel_layer.hpp"
@@ -80,19 +84,28 @@ class IntensityVoxelLayerTest : public ::testing::Test
 protected:
   void configure(
     bool _rolling = false, bool _persistent_obstacle = false, double _hold_time = 0.0,
-    bool _footprint_clearing = false, int _min_points = 1, double _self_filter_radius = 0.0)
+    bool _footprint_clearing = false, int _min_points = 1, double _self_filter_radius = 0.0,
+    int _mark_threshold = 0, bool _raw = false, double _resolution = 0.1,
+    double _raw_min_height = 0.6, bool _low_terrain = false, int _neighbour_cells = 0)
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides(
       {rclcpp::Parameter("terrain.footprint_clearing_enabled", _footprint_clearing),
        rclcpp::Parameter("terrain.origin_z", 0.0),
        rclcpp::Parameter("terrain.min_obstacle_points", _min_points),
+       rclcpp::Parameter("terrain.point_confirmation_radius_cells", _neighbour_cells),
+       rclcpp::Parameter("terrain.mark_threshold", _mark_threshold),
        rclcpp::Parameter("terrain.self_filter_radius", _self_filter_radius),
-       rclcpp::Parameter("terrain.hold_time", _hold_time)});
+       rclcpp::Parameter("terrain.hold_time", _hold_time),
+       rclcpp::Parameter("terrain.z_resolution", _raw ? 0.1 : 0.05),
+       rclcpp::Parameter("terrain.min_obstacle_height", _raw ? _raw_min_height : (_low_terrain ? -0.15 : 0.0)),
+       rclcpp::Parameter("terrain.max_obstacle_height", _raw ? 1.5 : 2.0),
+       rclcpp::Parameter("terrain.min_obstacle_intensity", _raw ? -3.4e38 : (_low_terrain ? 0.15 : 0.1)),
+       rclcpp::Parameter("terrain.max_obstacle_intensity", _raw ? 3.4e38 : 2.0)});
     node_ = std::make_shared<nav2_util::LifecycleNode>("intensity_layer_test", "", options);
     tf_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
     map_ = std::make_unique<nav2_costmap_2d::LayeredCostmap>("map", _rolling, false);
-    map_->resizeMap(100, 100, 0.1, -5.0, -5.0);
+    map_->resizeMap(200, 200, _resolution, -5.0, -5.0);
     if (_footprint_clearing) {
       map_->setFootprint(nav2_costmap_2d::makeFootprintFromRadius(0.3));
     }
@@ -110,7 +123,7 @@ protected:
       node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
   }
 
-  void observe(float _x, float _y)
+  void observe(float _x, float _y, float _z = 0.2F, float _intensity = 0.2F)
   {
     sensor_msgs::msg::PointCloud2 cloud;
     sensor_msgs::PointCloud2Modifier modifier(cloud);
@@ -121,8 +134,8 @@ protected:
     modifier.resize(1);
     *sensor_msgs::PointCloud2Iterator<float>(cloud, "x") = _x;
     *sensor_msgs::PointCloud2Iterator<float>(cloud, "y") = _y;
-    *sensor_msgs::PointCloud2Iterator<float>(cloud, "z") = 0.2;
-    *sensor_msgs::PointCloud2Iterator<float>(cloud, "intensity") = 0.2;
+    *sensor_msgs::PointCloud2Iterator<float>(cloud, "z") = _z;
+    *sensor_msgs::PointCloud2Iterator<float>(cloud, "intensity") = _intensity;
     nav2_costmap_2d::Observation observation(cloud, 10.0, 0.0);
     layer_->addStaticObservation(observation, true, false);
   }
@@ -309,4 +322,278 @@ TEST_F(IntensityVoxelLayerTest, SelfFilterRadiusZeroKeepsOldBehaviour)
   observe(0.35, 0.0);
   map_->updateMap(0, 0, 0);
   EXPECT_EQ(cost(0.35, 0.0), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+
+TEST_F(IntensityVoxelLayerTest, PointCountDoesNotBypassHeightLayerThreshold)
+{
+  configure(false, false, 0.0, false, 3, 0.0, 1);
+  for (int i = 0; i < 3; ++i) {
+    observe(2.05, 2.05, 0.2);
+  }
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::FREE_SPACE);
+
+  // Fourth point supplies the second height layer, after the count threshold.
+  observe(2.05, 2.05, 0.3);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, HeightLayersDoNotBypassPointCountThreshold)
+{
+  configure(false, false, 0.0, false, 3, 0.0, 1);
+  observe(2.05, 2.05, 0.2);
+  observe(2.05, 2.05, 0.3);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::FREE_SPACE);
+  observe(2.05, 2.05, 0.3);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, InvalidPointDoesNotSupplyObstacleEvidence)
+{
+  configure(false, false, 0.0, false, 3);
+  observe(2.05, 2.05);
+  observe(2.05, 2.05);
+  observe(2.05, 2.05, 0.2, std::numeric_limits<float>::quiet_NaN());
+  observe(2.05, 2.05, std::numeric_limits<float>::quiet_NaN());
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::FREE_SPACE);
+  observe(2.05, 2.05);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(2.05, 2.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, EnteringSelfFilterErasesHeldCellPermanently)
+{
+  configure(false, false, 10.0, false, 1, 0.45);
+  observe(1.05, 0.05);
+  map_->updateMap(0, 0, 0);
+  ASSERT_EQ(cost(1.05, 0.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(1.0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, EnteringFootprintErasesHeldCellPermanently)
+{
+  configure(false, false, 10.0, true);
+  observe(1.05, 0.05);
+  map_->updateMap(0, 0, 0);
+  ASSERT_EQ(cost(1.05, 0.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(1.0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+
+TEST_F(IntensityVoxelLayerTest, RegisteredCloudMarksTorsoWithZeroIntensity)
+{
+  configure(false, false, 1.0, true, 2, 0.30, 0, true);
+  // Captured return-run points: torso evidence above the old 0.8 m voxel ceiling.
+  observe(1.05, 0.05, 0.8454, 0.0);
+  observe(1.06, 0.06, 0.8788, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, RegisteredCloudRejectsGroundCeilingAndSingleReturn)
+{
+  configure(false, false, 1.0, true, 2, 0.30, 0, true);
+  for (int i = 0; i < 3; ++i) {
+    observe(1.05, 0.05, 0.40, 0.0);
+    observe(2.05, 0.05, 2.60, 0.0);
+  }
+  observe(3.05, 0.05, 0.85, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(2.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(3.05, 0.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+
+TEST_F(IntensityVoxelLayerTest, CapturedReturnCloudMarksObstacleAtOneMeterBeforeContact)
+{
+  configure(false, false, 1.0, true, 2, 0.30, 0, true, 0.05);
+  std::ifstream input(std::string(TEST_DATA_DIR) + "/return_torso.csv");
+  ASSERT_TRUE(input.good());
+  std::string line;
+  std::getline(input, line);
+  while (std::getline(input, line)) {
+    std::replace(line.begin(), line.end(), ',', ' ');
+    std::istringstream values(line);
+    float x, y, z, intensity;
+    ASSERT_TRUE(static_cast<bool>(values >> x >> y >> z >> intensity));
+    observe(x, y, z, intensity);
+  }
+  map_->updateMap(0, 0, 0);
+  unsigned int marked = 0;
+  for (unsigned int y = 0; y < 200; ++y) {
+    for (unsigned int x = 0; x < 200; ++x) {
+      if (map_->getCostmap()->getCost(x, y) == nav2_costmap_2d::LETHAL_OBSTACLE) {
+        ++marked;
+      }
+    }
+  }
+  // Recorded points were 1.3--1.6 m from the robot; the old terrain input
+  // discarded their upper-body evidence. The direct source must retain it.
+  EXPECT_GE(marked, 20U);
+}
+
+
+TEST_F(IntensityVoxelLayerTest, LowTerrainReturnUsesGroundHeightInsteadOfAbsoluteZ)
+{
+  configure(false, false, 1.0, true, 2, 0.30, 0, false, 0.05, 0.6, true);
+  observe(1.01, 0.01, 0.10, 0.17);
+  observe(1.02, 0.02, 0.11, 0.18);
+  // Flat floor and an isolated low return must not become lethal.
+  observe(2.01, 0.01, 0.10, 0.01);
+  observe(2.02, 0.02, 0.11, 0.02);
+  observe(3.01, 0.01, 0.15, 0.12);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(2.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(3.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, CapturedLowRegisteredReturnsAreMarkedWithWiderHeightWindow)
+{
+  configure(false, false, 1.0, true, 2, 0.30, 0, true, 0.05, 0.20);
+  std::ifstream input(std::string(TEST_DATA_DIR) + "/chair_run_low_registered.csv");
+  ASSERT_TRUE(input.good());
+  std::string line;
+  std::getline(input, line);
+  while (std::getline(input, line)) {
+    std::replace(line.begin(), line.end(), ',', ' ');
+    std::istringstream values(line);
+    float x, y, z, intensity;
+    ASSERT_TRUE(static_cast<bool>(values >> x >> y >> z >> intensity));
+    observe(x, y, z, intensity);
+  }
+  map_->updateMap(0, 0, 0);
+  unsigned int marked = 0;
+  for (unsigned int y = 0; y < 200; ++y) {
+    for (unsigned int x = 0; x < 200; ++x) {
+      marked += map_->getCostmap()->getCost(x, y) == nav2_costmap_2d::LETHAL_OBSTACLE;
+    }
+  }
+  EXPECT_GE(marked, 5U);
+}
+
+TEST_F(IntensityVoxelLayerTest, ShortObservationWindowConfirmsSparseReturnsAcrossScans)
+{
+  configure(false, false, 0.0, true, 2, 0.30, 0, true, 0.05, 0.20);
+  auto cloud = [&](float x, float y) {
+      sensor_msgs::msg::PointCloud2 result;
+      result.header.frame_id = "map";
+      result.header.stamp = node_->now();
+      sensor_msgs::PointCloud2Modifier modifier(result);
+      modifier.setPointCloud2Fields(
+        4, "x", 1, sensor_msgs::msg::PointField::FLOAT32,
+        "y", 1, sensor_msgs::msg::PointField::FLOAT32,
+        "z", 1, sensor_msgs::msg::PointField::FLOAT32,
+        "intensity", 1, sensor_msgs::msg::PointField::FLOAT32);
+      modifier.resize(1);
+      *sensor_msgs::PointCloud2Iterator<float>(result, "x") = x;
+      *sensor_msgs::PointCloud2Iterator<float>(result, "y") = y;
+      *sensor_msgs::PointCloud2Iterator<float>(result, "z") = 0.35F;
+      *sensor_msgs::PointCloud2Iterator<float>(result, "intensity") = 0.0F;
+      return result;
+    };
+  for (const double persistence : {0.0, 0.3}) {
+    nav2_costmap_2d::ObservationBuffer buffer(
+      node_, "registered_scan", persistence, 0.3, 0.2, 1.5,
+      8.0, 0.1, 8.0, 0.1, *tf_, "map", "map", tf2::durationFromSec(0.1));
+    auto apply = [&]() {
+        layer_->clearStaticObservations(true, false);
+        std::vector<nav2_costmap_2d::Observation> observations;
+        buffer.getObservations(observations);
+        for (auto & observation : observations) {
+          layer_->addStaticObservation(observation, true, false);
+        }
+        map_->updateMap(0, 0, 0);
+      };
+    auto first = cloud(1.01F, 0.01F);
+    buffer.bufferCloud(first);
+    // Reusing one buffered scan in several map updates must not confirm a lone point.
+    apply();
+    apply();
+    EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+    auto second = cloud(1.02F, 0.02F);
+    buffer.bufferCloud(second);
+    apply();
+    EXPECT_EQ(cost(1.01, 0.01), persistence > 0.0 ?
+      nav2_costmap_2d::LETHAL_OBSTACLE : nav2_costmap_2d::FREE_SPACE);
+  }
+}
+
+TEST_F(IntensityVoxelLayerTest, LayerCanBeRecreatedOnExistingCostmapNode)
+{
+  configure(false, false, 0.0, true, 2, 0.30, 0, true, 0.05, 0.20);
+  auto replacement = std::make_shared<srm27_nav_costmap::IntensityVoxelLayer>();
+  map_->addPlugin(replacement);
+  ASSERT_NO_THROW(replacement->initialize(
+    map_.get(), "terrain", tf_.get(), node_,
+    node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)));
+  layer_ = replacement;
+  observe(1.01, 0.01, 0.35, 0.0);
+  observe(1.02, 0.02, 0.35, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, AdjacentSparseReturnsConfirmOnlyObservedCells)
+{
+  configure(false, false, 0.0, true, 2, 0.30, 0, true, 0.05, 0.20, false, 1);
+  observe(1.01, 0.01, 0.35, 0.0);
+  observe(1.06, 0.01, 0.36, 0.0);
+  // A singleton and points separated by an empty cell remain unconfirmed.
+  observe(2.01, 0.01, 0.35, 0.0);
+  observe(3.01, 0.01, 0.35, 0.0);
+  observe(3.11, 0.01, 0.35, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(1.06, 0.01), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(1.11, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(2.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(3.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(3.06, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(3.11, 0.01), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, NeighbourConfirmationPreservesHeightThreshold)
+{
+  configure(false, false, 0.0, true, 2, 0.30, 1, true, 0.05, 0.20, false, 1);
+  observe(1.01, 0.01, 0.35, 0.0);
+  observe(1.06, 0.01, 0.35, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(1.06, 0.01), nav2_costmap_2d::FREE_SPACE);
+  observe(1.01, 0.01, 0.45, 0.0);
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(cost(1.06, 0.01), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, EmptyLaneGroundBiasDoesNotBecomeLowObstacle)
+{
+  configure(false, false, 0.0, true, 2, 0.30, 0, false, 0.05, 0.6, true);
+  // Empty-lane capture: negative ground estimate inflated the apparent height.
+  // Repeat the returns to ensure rejection is by height, not point sparsity.
+  for (int i = 0; i < 3; ++i) {
+    observe(1.01, 0.01, 0.0618, 0.098);
+    observe(1.02, 0.02, 0.0784, 0.121);
+    observe(1.03, 0.03, 0.1123, 0.1464);
+  }
+  map_->updateMap(0, 0, 0);
+  EXPECT_EQ(cost(1.01, 0.01), nav2_costmap_2d::FREE_SPACE);
 }

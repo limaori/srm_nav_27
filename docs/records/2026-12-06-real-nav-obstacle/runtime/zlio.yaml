@@ -1,0 +1,31 @@
+/zlio:
+  ros__parameters:
+    body_frame: livox_imu
+    config_file: /home/srm/nav_ws/install/srm27_nav_bringup/share/srm27_nav_bringup/config/real/zlio_mid360.yaml
+    coordinated_reset: true
+    imu_acceleration_scale: 9.81
+    imu_history_seconds: 30.0
+    imu_topic: livox/imu_saturated
+    input_type: livox
+    lidar_topic: livox/lidar
+    livox_use_timebase: true
+    maximum_buffered_points: 1000000
+    maximum_imu_interval: 0.1
+    maximum_imu_samples: 65536
+    maximum_queue_events: 8192
+    output_resolution: 0.1
+    point_time_absolute: false
+    point_time_field: time
+    point_time_scale: 1.0
+    publish_tf: false
+    qos_overrides:
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    reset_mode: warm
+    use_sim_time: false
+    wait_for_start: false
+    world_frame: odom

@@ -27,6 +27,32 @@ namespace srm27_minco_controller
 {
 struct CommandContinuityTestPeer
 {
+  static void checkSameGoalAfterControlGap(bool idle)
+  {
+    if (!rclcpp::ok()) {
+      rclcpp::init(0, nullptr);
+    }
+    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("same_goal_resume_test");
+    MincoMpcController controller;
+    controller.parent_ = node;
+    controller.configured_ = true;
+    controller.raw_path_.header.frame_id = "map";
+    controller.raw_path_.poses.resize(2);
+    controller.raw_path_.poses.back().pose.position.x = 3.0;
+    controller.path_source_frame_ = "map";
+    controller.has_raw_path_ = true;
+    controller.goal_epoch_ = 7;
+    controller.has_warm_start_ = true;
+    controller.previous_applied_input_ = Eigen::Vector3d(1.0, -0.5, 0.0);
+    controller.has_previous_input_ = true;
+    controller.has_last_control_stamp_ = true;
+    controller.last_control_stamp_ = node->now().seconds() - (idle ? 1.0 : 0.02);
+    controller.setPlan(controller.raw_path_);
+    EXPECT_EQ(controller.goal_epoch_, idle ? 8u : 7u);
+    EXPECT_EQ(controller.has_warm_start_, !idle);
+    EXPECT_EQ(controller.has_previous_input_, !idle);
+  }
+
   static void checkStoppedCommandHistory(bool _was_moving)
   {
     if (!rclcpp::ok()) {
@@ -52,6 +78,16 @@ struct CommandContinuityTestPeer
   }
 };
 }  // namespace srm27_minco_controller
+
+TEST(CommandContinuityTest, SameEndpointAfterControlInterruptionStartsFreshSession)
+{
+  srm27_minco_controller::CommandContinuityTestPeer::checkSameGoalAfterControlGap(true);
+}
+
+TEST(CommandContinuityTest, ActivePathRefreshRetainsControlHistory)
+{
+  srm27_minco_controller::CommandContinuityTestPeer::checkSameGoalAfterControlGap(false);
+}
 
 TEST(CommandContinuityTest, StopIsTheResumeAccelerationBaseline)
 {

@@ -1,0 +1,138 @@
+/controller_server:
+  ros__parameters:
+    /bond_disable_heartbeat_timeout: true
+    FollowPath:
+      base_frame: gimbal_yaw
+      build_grace_period: 1.0
+      command_frame: gimbal_yaw_fake
+      diagnostics_period: 0.5
+      fake_base_frame: gimbal_yaw_fake
+      goal_change_tolerance: 0.1
+      limits:
+        max_angular_accel: 25.0
+        max_angular_speed: 12.0
+        max_linear_accel: 7.0
+        max_linear_speed: 2.6
+      map_timeout: 0.3
+      minco:
+        corner_chord_window: 0.4
+        corner_speed_ratio: 0.45
+        decay_power: 1.6
+        enable_report_fine_heuristic: false
+        gradient_tolerance: 0.0001
+        lbfgs_past: 3
+        max_iterations: 150
+        max_piece_duration: 1.0
+        max_pieces: 12
+        min_piece_duration: 0.05
+        min_pieces: 2
+        min_turn_vel: 0.12
+        min_turn_vel_ratio: 0.23
+        nominal_piece_duration: 0.3
+        optimization_clearance_margin: 0.02
+        polynomial_order: 5
+        pre_time_ratio_max: 1.1
+        pre_time_ratio_min: 0.9
+        resample_step: 0.1
+        samples_per_piece: 8
+        soft_hinge_beta: 20.0
+        terminal_speed: 0.8
+        turn_angle_deadzone: 0.1
+        turn_angle_saturation: 0.8
+        two_stage_optimization: true
+        w_acceleration: 300.0
+        w_jerk: 0.0
+        w_obstacle: 100.0
+        w_reference: 100.0
+        w_time: 25.0
+        w_time_ratio: 1.0
+        w_velocity: 60.0
+      mpc:
+        command_lookahead: 0.2
+        enforce_input_change: true
+        model: velocity_integrator
+        prediction_dt: 0.02
+        prediction_steps: 30
+        q_along_track: 20.0
+        q_cross_track: 40.0
+        q_omega: 0.5
+        q_position: 20.0
+        q_velocity: 1.0
+        q_yaw: 5.0
+        qp_deadline_ms: 5.0
+        r_angular: 1.0
+        r_input_change: 0.0
+        r_translation: 1.0
+        speed_polygon_sides: 8
+        two_pass_reference: false
+        use_hot_start: true
+        use_tangent_normal_weight: false
+      odom_topic: odometry
+      path_centering_max_displacement: 0.3
+      planning_deadline_ms: 30.0
+      planning_frame: odom
+      planning_horizon: 6.0
+      plugin: srm27_minco_controller::MincoMpcController
+      publish_visualization: true
+      recovery:
+        cooldown_sec: 2.0
+        escape_speed: 0.2
+        escaped_clearance: 0.255
+        fail_threshold: 5
+        publish_visualization: true
+        repeat_guard_angle_deg: 120.0
+        repeat_guard_radius: 0.35
+        search_radius: 0.4
+        search_samples: 36
+        stuck_clearance: 0.245
+        window_sec: 3.0
+      replan_frequency: 10.0
+      safety:
+        braking_deceleration: 2.5
+        clearance_margin: 0.1
+        reaction_latency: 0.35
+        robot_radius: 0.245
+        unknown_is_obstacle: true
+      spin_request:
+        timeout: 0.25
+        topic: rotation_cmd
+      state:
+        max_position_jump: 0.75
+        max_sample_gap: 0.4
+        max_yaw_jump: 1.2
+        velocity_filter_alpha: 0.35
+      state_timeout: 0.5
+      terminal:
+        enabled: true
+        exit_margin: 0.15
+        tolerance: 0.0
+      terminal_reached_radius: 0.2
+      trajectory_max_age: 0.3
+      yaw_policy:
+        allow_reverse: true
+        mode: xy_only
+        stop_rotation_on_goal: true
+    controller_frequency: 50.0
+    controller_plugins:
+    - FollowPath
+    failure_tolerance: 0.3
+    general_goal_checker:
+      plugin: srm27_nav_plugins/OmniStoppedGoalChecker
+      stateful: true
+      trans_stopped_velocity: 0.1
+      xy_goal_tolerance: 0.2
+      yaw_goal_tolerance: 6.28
+    goal_checker_plugins:
+    - general_goal_checker
+    min_theta_velocity_threshold: 0.001
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.001
+    odom_topic: odometry
+    progress_checker:
+      movement_time_allowance: 10.0
+      plugin: nav2_controller::SimpleProgressChecker
+      required_movement_radius: 0.5
+    progress_checker_plugin: progress_checker
+    publish_zero_velocity: true
+    speed_limit_topic: speed_limit
+    use_sim_time: false

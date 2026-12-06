@@ -1,0 +1,8 @@
+STATE {'status': 'NORMAL', 'pose_trusted': 'true', 'tf_frozen': 'false', 'tf_published': 'true', 'epoch': '0', 'generation': '2', 'pose_revision': '206', 'stamp_ns': '1796556475101423978', 'estimator_failure_count': '0', 'last_estimator_failure': '', 'reason': 'system global observation accepted: prior scan-to-map NIS=0.223505/6, p=0.999786'}
+RESUMED normal speed and test_spin_speed
+LEG 1/8 -> (-2.7, 3.2)
+RESULT {'leg': 1, 'status': 4, 'seconds': 4.902691954999909, 'error_m': 0.08395529305884583, 'target': (-2.7, 3.2)}
+STOP leg complete
+LEG 2/8 -> (0.4325339148685854, -0.2499362344225008)
+STOP raw swept-corridor obstacle guard
+MISSION FAILED RuntimeError('raw swept-corridor obstacle guard')

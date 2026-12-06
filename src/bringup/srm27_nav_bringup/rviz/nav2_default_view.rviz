@@ -52,11 +52,6 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
-        front_mid360:
-          Alpha: 1
-          Show Axes: false
-          Show Trail: false
-          Value: true
         gimbal_mark:
           Alpha: 1
           Show Axes: false
@@ -67,6 +62,19 @@ Visualization Manager:
           Show Axes: false
           Show Trail: false
           Value: true
+        livox_frame:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        livox_imu:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        livox_scan:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
         wheel_front_left:
           Alpha: 1
           Show Axes: false
@@ -104,13 +112,17 @@ Visualization Manager:
           Value: true
         chassis_mark:
           Value: true
-        front_mid360:
-          Value: true
         gimbal_mark:
           Value: true
         gimbal_yaw:
           Value: true
         gimbal_yaw_fake:
+          Value: true
+        livox_frame:
+          Value: true
+        livox_imu:
+          Value: true
+        livox_scan:
           Value: true
         map:
           Value: true
@@ -144,11 +156,14 @@ Visualization Manager:
                   {}
                 wheel_rear_right:
                   {}
-              front_mid360:
-                {}
               gimbal_mark:
                 {}
               gimbal_yaw_fake:
+                {}
+              livox_frame:
+                livox_imu:
+                  {}
+              livox_scan:
                 {}
       Update Interval: 0
       Value: true
@@ -571,9 +586,7 @@ Visualization Manager:
       Enabled: true
       Name: Recovery (MINCO)
       Namespaces:
-        recovery_clearance: true
-        recovery_escape: true
-        recovery_escape_path: true
+        {}
       Topic:
         Depth: 5
         Durability Policy: Volatile
@@ -626,7 +639,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 35.25593948364258
+      Distance: 17.304105758666992
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -641,10 +654,10 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.9197967052459717
+      Pitch: 0.4347970187664032
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
-      Yaw: 1.771271824836731
+      Yaw: 2.891273260116577
     Saved: ~
 Window Geometry:
   Displays:

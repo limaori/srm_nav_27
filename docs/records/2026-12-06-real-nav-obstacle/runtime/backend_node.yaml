@@ -1,0 +1,279 @@
+/backend_node:
+  ros__parameters:
+    common:
+      body:
+        frame: body
+        offset:
+          x: -0.098
+          y: 0.094
+          z: 0.0
+        rotation:
+          pitch_deg: 0.523
+          roll_deg: -14.94
+          yaw_deg: -150.6
+      cloud_topic: /cloud_registered
+      descriptor_type: scan_context
+      frame_topic: frontend/frame
+      frontend: zlio
+      input_cloud_in_local_frame: true
+      maintenance_period: 0.2
+      map_frame: map
+      odom_cloud_sync:
+        max_interval: 0.05
+        subscription_queue_depth: 50
+        synchronizer_queue_depth: 20
+      odom_frame: odom
+      odom_topic: /Odometry
+      prediction_topic: frontend/odometry
+      scan_context:
+        augment_count: 3
+        candidates: 15
+        distance_threshold: 0.8
+        downsample: 0.6
+        enabled: true
+        exclude_recent: 15
+        lateral_shift: 2.0
+        level_with_odom_roll_pitch: true
+        lidar_height: 0.2966
+        max_radius: 80.0
+        min_bin_points: 1
+        num_rings: 30
+        num_sectors: 90
+        search_ratio: 1.0
+      sensor_frame: livox_imu
+      session_topic: frontend/session
+      sync_odom_topic: /Odometry_scan_end
+    correction_anchor:
+      enabled: true
+      max_rotation_deg: 8.0
+      max_translation: 0.8
+      release_agree_rotation_deg: 1.0
+      release_agree_translation: 0.12
+      release_enabled: true
+      release_frames: 5
+      release_max_rotation_deg: 10.0
+      release_max_translation: 1.6
+      reseat_quiet_frames: 5
+      reseat_rotation_deg: 1.0
+      reseat_translation: 0.15
+    graph:
+      fixed_lag_seconds: 30.0
+      odom_noise:
+        rotation_variance_per_radian: 3.0e-07
+        rotation_variance_per_second: 1.0e-06
+        translation_variance_per_meter: 0.0002
+        translation_variance_per_second: 0.0005
+      prior_rotation_variance: 0.0001
+      prior_translation_variance: 0.01
+      robust:
+        enabled: true
+        kernel: cauchy
+        size: 0.5
+    innovation:
+      conflicts_before_suspect: 7
+      rejection_probability: 0.001
+    loop:
+      candidate_max_distance: 7.0
+      cooldown_keyframes: 5
+      descriptor_ratio_threshold: 1.0
+      enabled: true
+      history_size: 200
+      max_parallel_verifications: 4
+      pcm:
+        enabled: true
+        min_candidate_clique_size: 1
+        min_consistent_loops: 1
+        rotation_threshold_deg: 15.0
+        translation_threshold: 1.0
+      source:
+        max_frames: 4
+        max_rotation_deg: 0.0
+        max_time: 0.0
+        max_translation: 0.0
+        min_frames: 1
+      target_keyframes: 17
+      target_radius: 12.0
+      validation:
+        max_roll_pitch_deg: 10.0
+        max_translation: 3.0
+        max_yaw_residual_deg: 60.0
+        max_z: 0.5
+        min_overlap_ratio: 0.45
+        overlap_distance: 0.5
+    output:
+      legacy:
+        danger_topic: /LAM_danger_situation
+        enabled: false
+        path_max_size: 2000
+        path_period: 0.1
+        path_topic: /tdt_lio_path
+        pose_topic: /tdt_lio_pose
+        publish_initializing: false
+        publish_path: false
+        publish_pose: true
+        publish_tf: false
+        publish_twist: true
+        publish_untrusted: false
+        twist_topic: /tdt_lio_twist
+      planar_map_to_odom: true
+      world_cloud:
+        enabled: false
+        publish_initializing: false
+        publish_period: 0.0
+        publish_untrusted: false
+        topic: /localization/lio_world_cloud
+    prior_map:
+      directory: /home/srm/nav_ws/maps/227to219_1125/227to219_1125
+      enabled: true
+      initialization_only: false
+      voxel_resolution: 0.15
+    pure_odometry:
+      origin_x: 0.0
+      origin_y: 0.0
+    qos_overrides:
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+      /tf:
+        publisher:
+          depth: 100
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    recovery:
+      automatic_when_lost: true
+      descriptor_distance_limit: 0.8
+      global_fallback_candidates: 5
+      initial_max_descriptor_distance: 0.8
+      lost_search_radius: 35.0
+      manual_bypasses_correction_budget: true
+      max_candidates: 15
+      max_rotation_correction_deg: 20.0
+      max_translation_correction: 2.5
+      parallel_candidates: 16
+      period: 0.2
+      source:
+        max_frames: 5
+        max_rotation_deg: 20.0
+        max_time: 0.5
+        max_translation: 1.5
+        min_frames: 2
+      suspect_failures_before_lost: 3
+      suspect_search_radius: 30.0
+      target_keyframes: 11
+      target_radius: 8.0
+      yaw_sweep_count: 6
+    registration:
+      coarse_trigger_min_correspondence_ratio: 0.35
+      degeneracy_condition_threshold: 10.0
+      huber_delta: 0.25
+      max_correspondence_distance: 1.0
+      max_iterations: 16
+      max_plane_eigenvalue_ratio: 0.2
+      max_plane_neighbor_distance: 1.2
+      max_rmse: 0.25
+      measurement_rotation_std_floor_deg: 0.02
+      measurement_translation_std_floor: 0.005
+      min_correspondence_ratio: 0.5
+      min_correspondences: 80
+      min_coverage_sectors: 6
+      min_plane_middle_eigenvalue_ratio: 0.08
+      plane_knn: 8
+      residual_std_floor: 0.03
+      voxel_resolution: 0.4
+    reset:
+      min_gap: 10.0
+      response_timeout: 5.0
+      service: zlocalization/reset_frontend
+      stationary_rotation_std_deg: 1.0
+      stationary_translation_std: 0.05
+    services:
+      relocalize: ~/relocalize
+      reset: localization_reset
+      save_map: ~/save_map
+    startup_hint:
+      enabled: true
+      force_until_matched: true
+      x: 0.4248078035502787
+      y: -0.25178168637834014
+      yaw_deg: -27.581554770636323
+      z: 0.26805
+    storage:
+      cloud_cache_mb: 64
+      submap_cache_mb: 64
+    tracking:
+      correction_period: 0.5
+      max_body_angular_rate_deg: 60.0
+      max_rotation_correction_deg: 15.0
+      max_translation_correction: 1.5
+      nearest_reference_radius: 7.0
+      source:
+        max_frames: 5
+        max_rotation_deg: 20.0
+        max_time: 0.5
+        max_translation: 1.5
+        min_frames: 1
+      suspicious_angular_speed: 30.0
+      suspicious_linear_speed: 10.0
+      target_hysteresis_distance: 0.5
+      target_keyframes: 11
+      target_radius: 8.0
+    trajectory:
+      keyframe:
+        angle_deg: -1.0
+        distance: -1.0
+        max_interval: 0.5
+        min_interval: 0.0
+      map_voxel_resolution: 0.15
+      save_directory: ''
+      save_global_pcd: true
+      save_on_shutdown: false
+    use_sim_time: false
+    uwb:
+      antenna_position_body:
+        x: -0.245
+        y: -0.0
+        z: 0.0
+      bootstrap:
+        gravity_alignment_std_deg: 1.0
+        inlier_threshold: 0.75
+        max_pairs: 120
+        max_rmse: 0.45
+        max_yaw_std_deg: 10.0
+        min_baseline: 3.0
+        min_pairs: 5
+        stable_solutions: 2
+        stable_translation_delta: 0.25
+        stable_yaw_delta_deg: 3.0
+      effective_rate_hz: 1.0
+      enabled: false
+      estimate_time_offset_online: false
+      estimate_zero_pose_online: true
+      frame: uwb
+      max_age: 0.25
+      odom_sync_tolerance: 0.25
+      position_std_xy: 0.15
+      position_std_z: 0.3
+      recovery_candidates: 8
+      recovery_search_radius: 2.0
+      time_jitter_std_seconds: 0.05
+      time_offset_prior_std_seconds: 0.1
+      time_offset_seconds: -0.15
+      topic: /uwb_pose
+      use_z: false
+      zero_pose:
+        x: 0.0
+        y: 0.0
+        yaw_deg: 0.0
+        z: 0.0
+    visualization:
+      enabled: false
+      map_publish_period: 2.0
+      publish_debug_registration: false
+      publish_map_axes: false
+      publish_paths: false
+      publish_prior_map: false
+      publish_runtime_map: false

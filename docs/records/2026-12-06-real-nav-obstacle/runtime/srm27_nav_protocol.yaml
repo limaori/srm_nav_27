@@ -1,0 +1,34 @@
+/srm27_nav_protocol:
+  ros__parameters:
+    angular_velocity_scale: 1.0
+    baud_rate: 115200
+    chassis_speed_frame: gimbal_yaw
+    chassis_speed_timeout_sec: 0.5
+    chassis_speed_topic: chassis_speed
+    chassis_to_gimbal_yaw_topic: chassis_to_gimbal_yaw_deg
+    cmd_timeout_sec: 0.5
+    debug_print_hex: false
+    device_name: /dev/ttyACM0
+    flow_control: none
+    gimbal_joint_sign: 1.0
+    gimbal_joint_topic: gimbal_joint_angle
+    gimbal_yaw_rate_topic: gimbal_yaw_rate
+    linear_velocity_scale: 1.0
+    max_angular_accel: 25.0
+    max_linear_accel: 7.0
+    max_linear_speed: 2.6
+    max_vx: 2.6
+    max_vy: 2.6
+    max_wz: 12.0
+    parity: none
+    publish_chassis_speed: true
+    qos_overrides:
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    send_rate_hz: 100.0
+    stop_bits: '1'
+    use_sim_time: false

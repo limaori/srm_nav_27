@@ -961,7 +961,8 @@ controller_server:
         #   等价于要求真实 0.3154 m —— 北走廊 y>=2.5 最大只有 0.292~0.304，
         #   因此永远卡在 validation_failed。物理安全半径不变，只是去掉重复打折。
         robot_radius: 0.245                             # 车身包络半径（米）；对应真实净空 0.2804
-        clearance_margin: 0.0                           # 硬门槛 = 0.245（ESDF 保守距离）
+        # 自转绕行时为跟踪误差/稀疏回波留10cm，窄于约0.8m的缝可能不再可通行。
+        clearance_margin: 0.10                          # ESDF硬门槛0.345，约等于实物中心距0.38m
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
         # ★ 2026-11-27 口径决定：MINCO 的 ESDF 继续只把 254（LETHAL）当原始障碍
         #   （srm27_map_adapter 默认 occupied_cost_threshold=253），不把 253 膨胀带
@@ -973,7 +974,9 @@ controller_server:
         # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
         # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
         # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        # 近障制动先采用保守估计，避免0退化为7m/s²加速度上限。
+        # 2.5尚不是实测辨识值；完成底盘制动辨识后应以实测下界替换。
+        braking_deceleration: 2.5
         # 有效反应延迟（米/秒^2 无关，单位秒）：从下发命令到车真正动起来的时间。
         # ⚠ 这个参数以前与 state_timeout 共用（代码里 config.reaction_latency = state_timeout）。
         # 实车把两者拆开了：state_timeout 必须不小于里程计到达周期（10 Hz -> 0.25 s），
@@ -989,7 +992,7 @@ controller_server:
         #   state_timeout = 0.50 s，于是"短停车轨迹"的豁免条件变成
         #   轨迹总时长 >= 0.50 s；窄道里局部路径被截断后只有 0.45~0.50 s，
         #   实测就差了 3 ms 被整条丢弃（validation_failed，每周期一次）。
-        reaction_latency: 0.10
+        reaction_latency: 0.35
 
       # 脱困（迁移自 navi_minco_bit 的 MincoPlanner.recovery_server.* + 其 FSM 里
       # 硬编码的 0.25/0.40 分诊与成功阈值）。语义与仿真那份完全一致，见
@@ -1098,7 +1101,43 @@ local_costmap:
       #   inflation_radius 仍留 0.30，多出的 2 cm 只作为软代价带。
       #   0.69 m 缝的中心线带宽从 0.69-2×0.30=0.09 m 放宽到 ≈0.13 m。
       robot_radius: 0.28           # 规划用外形 = CAD 0.2743 + 0.6 cm；控制器硬门槛 0.245(ESDF 保守)
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "intensity_voxel_layer", "registered_obstacle_layer", "inflation_layer"]
+      # 注册点云补充人体较高轮廓：独立于 terrain 的地面估计/动态点清除。
+      # 原始 intensity 不是离地高度，不能复用 terrain 的 0.20 门槛。
+      # 0.20～1.50 m 是当前平地 odom 高度；更低的点由 terrain 离地高度过滤。
+      registered_obstacle_layer:
+        plugin: srm27_nav_costmap::IntensityVoxelLayer
+        enabled: true
+        footprint_clearing_enabled: true
+        combination_method: 1
+        min_obstacle_points: 2
+        point_confirmation_radius_cells: 1  # 相邻有点格可互相确认，空格不填
+        mark_threshold: 0
+        self_filter_radius: 0.30
+        origin_z: 0.0
+        z_resolution: 0.1
+        z_voxels: 16
+        unknown_threshold: 5
+        min_obstacle_height: 0.20
+        max_obstacle_height: 1.50
+        min_obstacle_intensity: -3.4e+38
+        max_obstacle_intensity: 3.4e+38
+        hold_time: 1.0
+        observation_sources: registered_scan
+        registered_scan:
+          data_type: PointCloud2
+          topic: <robot_namespace>/registered_scan
+          sensor_frame: livox_imu
+          min_obstacle_height: 0.20
+          max_obstacle_height: 1.50
+          obstacle_min_range: 0.10
+          obstacle_max_range: 8.0
+          expected_update_rate: 0.3
+          # 细腿/低横梁单帧常每格只有一点；短窗内两次实测回波仍可确认。
+          # 仅重复更新地图不会复制点数，旧观测最多保留0.3秒。
+          observation_persistence: 0.3
+          marking: true
+          clearing: false
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），恢复动态障碍标记。
@@ -1107,18 +1146,14 @@ local_costmap:
         enabled: true
         track_unknown_space: true
         footprint_clearing_enabled: true
-        # ★ 2026-11-27 判定收紧（默认 1/0 = 旧行为；下面四个键是本次实际取值）：
-        #   min_obstacle_points: 同一 0.05 m 格本周期至少 3 个点才标致命格
-        #     （旧行为单点即障碍：地面拖点/自车回波/多径噪点会成片进图）；
-        #   self_filter_radius: 车体原点 0.45 m 内的点直接跳过（自车回波）；
-        #   mark_threshold: 1 → 同一格至少 2 个高度层有观测；
-        #   min_obstacle_height/intensity 见下。
-        #   回退：删掉 min_obstacle_points / self_filter_radius，mark_threshold 改回 0。
-        min_obstacle_points: 3
-        self_filter_radius: 0.45
+        # 地形intensity是离地高度；6cm在本次空地录包将地面回波误判，改15cm。
+        # 更低的小物体敏感度下降；椅子20cm以上轮廓由registered层补充。
+        # 每格两点抑制孤点；不再要求同格跨两个高度层。
+        min_obstacle_points: 2
+        self_filter_radius: 0.30
         publish_voxel_map: false
         combination_method: 1
-        mark_threshold: 1
+        mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
         z_resolution: 0.05
@@ -1129,16 +1164,11 @@ local_costmap:
         #   hold_time 把"最近一次被观测到"的世界格保留 2 s，有效记忆与重访周期解耦。
         #   移动目标会留下最多 2 s 拖影，窄道里若发现贴着人走不动再降到 1.0。
         hold_time: 2.0
-        # ★ 2026-11-24：0.0 → 0.10。terrain_analysis 除障碍点外还会发一批
-        #   “2D free-space 网格点”（z=vehicleZ≈0、intensity=vehicleHeight），
-        #   0.0 会把它们全部当成障碍，局部/全局代价地图在机器人周围铺出一大片
-        #   青/蓝 inscribed/inflated。抬高到 0.10 只保留真正高于地面的障碍点。
-        #   （2026-11-23 的 0.0/2.0 回退副作用：南入口 z≈0.01-0.08 地面点成片标记。）
-        # 2026-11-27：0.10 → 0.15（绝对 odom z）；0.1 → 0.20（离地高度）。
-        # 旧值把贴地/低矮杂波也当障碍；抬高后只保留真正高于地面 20 cm 的点。
-        min_obstacle_height: 0.15
+        # 先用离地高度区分地面，避免绝对 odom z=0.15 再次裁掉低矮物体。
+        # noDataObstacle=false，输入不含合成的无数据障碍点。
+        min_obstacle_height: -0.15
         max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.20
+        min_obstacle_intensity: 0.15
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map
         terrain_map:
@@ -1148,7 +1178,7 @@ local_costmap:
           # terrain_analysis 实际发布在 odom 系（源码硬编码 frame_id=odom）；
           # 这里仍按上游语义填雷达系，本车对应 livox_imu。
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
+          min_obstacle_height: -0.15   # 与层高度窗口一致，地面由 intensity 过滤
           max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           # 2026-10-09: 5.0 → 8.0。上面视野放到 4.0 m 之后，若这里仍只收 5 m 内的点，
           # 那 4 m 前瞻的末端几乎贴着“没有障碍数据”的边界，控制器 unknown_is_obstacle=True
@@ -1173,7 +1203,7 @@ local_costmap:
         # ★ 2026-11-27：robot_radius 对齐到 0.28 后，本值仍留 0.30：
         #   253 硬阻挡带 = inscribed = robot_radius 0.28，0.28~0.30 只是 1~252 的
         #   软代价带（YAstar threshold 252 只把 253/254 当障碍）。
-        inflation_radius: 0.30          # 障碍膨胀半径(m)：硬 0.28 + 2 cm 软代价带
+        inflation_radius: 0.50          # 为10cm额外净空提供软代价判据
       always_send_full_costmap: False
 
 global_costmap:
@@ -1190,44 +1220,73 @@ global_costmap:
       robot_radius: 0.28           # 规划用外形 = CAD 0.2743 + 0.6 cm；控制器硬门槛 0.245(ESDF 保守)
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "intensity_voxel_layer", "registered_obstacle_layer", "inflation_layer"]
+      # 注册点云补充人体较高轮廓：独立于 terrain 的地面估计/动态点清除。
+      # 原始 intensity 不是离地高度，不能复用 terrain 的 0.20 门槛。
+      # 0.20～1.50 m 是当前平地 odom 高度；更低的点由 terrain 离地高度过滤。
+      registered_obstacle_layer:
+        plugin: srm27_nav_costmap::IntensityVoxelLayer
+        enabled: true
+        footprint_clearing_enabled: true
+        combination_method: 1
+        min_obstacle_points: 2
+        point_confirmation_radius_cells: 1  # 相邻有点格可互相确认，空格不填
+        mark_threshold: 0
+        self_filter_radius: 0.30
+        origin_z: 0.0
+        z_resolution: 0.1
+        z_voxels: 16
+        unknown_threshold: 5
+        min_obstacle_height: 0.20
+        max_obstacle_height: 1.50
+        min_obstacle_intensity: -3.4e+38
+        max_obstacle_intensity: 3.4e+38
+        hold_time: 1.0
+        observation_sources: registered_scan
+        registered_scan:
+          data_type: PointCloud2
+          topic: <robot_namespace>/registered_scan
+          sensor_frame: livox_imu
+          min_obstacle_height: 0.20
+          max_obstacle_height: 1.50
+          obstacle_min_range: 0.10
+          obstacle_max_range: 8.0
+          expected_update_rate: 0.3
+          observation_persistence: 0.3
+          marking: true
+          clearing: false
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），与 local 同步。
         enabled: true
         track_unknown_space: true
         footprint_clearing_enabled: true
-        # ★ 2026-11-27 判定收紧（默认 1/0 = 旧行为；下面四个键是本次实际取值）：
-        #   min_obstacle_points: 同一 0.05 m 格本周期至少 3 个点才标致命格
-        #     （旧行为单点即障碍：地面拖点/自车回波/多径噪点会成片进图）；
-        #   self_filter_radius: 车体原点 0.45 m 内的点直接跳过（自车回波）；
-        #   mark_threshold: 1 → 同一格至少 2 个高度层有观测；
-        #   min_obstacle_height/intensity 见下。
-        #   回退：删掉 min_obstacle_points / self_filter_radius，mark_threshold 改回 0。
-        min_obstacle_points: 3
-        self_filter_radius: 0.45
+        # 地形intensity是离地高度；6cm在本次空地录包将地面回波误判，改15cm。
+        # 更低的小物体敏感度下降；椅子20cm以上轮廓由registered层补充。
+        # 每格两点抑制孤点；不再要求同格跨两个高度层。
+        min_obstacle_points: 2
+        self_filter_radius: 0.30
         publish_voxel_map: false
         combination_method: 1
-        mark_threshold: 1
+        mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
         z_resolution: 0.05
         z_voxels: 16
         # ★ 2026-11-27：0 → 2.0（同 local；全局层 5 Hz，0.5~1 s 的遮挡就会让障碍消失）。
         hold_time: 2.0
-        # ★ 2026-11-24：0.0 → 0.10（同 local；排除 terrain 的 free-space 网格点）。
-        # 2026-11-27：0.10 → 0.15（绝对 odom z）；0.1 → 0.20（离地高度）。
-        # 旧值把贴地/低矮杂波也当障碍；抬高后只保留真正高于地面 20 cm 的点。
-        min_obstacle_height: 0.15
+        # 先用离地高度区分地面，避免绝对 odom z=0.15 再次裁掉低矮物体。
+        # noDataObstacle=false，输入不含合成的无数据障碍点。
+        min_obstacle_height: -0.15
         max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.20
+        min_obstacle_intensity: 0.15
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map_ext
         terrain_map_ext:
           data_type: PointCloud2
           topic: <robot_namespace>/terrain_map_ext
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
+          min_obstacle_height: -0.15   # 与层高度窗口一致，地面由 intensity 过滤
           max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           obstacle_max_range: 10.0
           obstacle_min_range: 0.30
@@ -1245,7 +1304,7 @@ global_costmap:
         #   中间 13 cm 的"规划器认为能走、控制器不敢走"就是 0.8 m 通道卡死的直接来源。
         # ★ 2026-11-23 回退：0.16 → 0.30，与 robot_radius 齐平（6108770 档）。
         # ★ 2026-11-27：robot_radius 对齐到 0.28 后，本值仍留 0.30（硬 0.28 + 2 cm 软带）。
-        inflation_radius: 0.30          # 障碍膨胀半径(m)：硬 0.28 + 2 cm 软代价带
+        inflation_radius: 0.50          # 为10cm额外净空提供软代价判据
       always_send_full_costmap: False
 
 # yaml_filename 由 launch 传入
@@ -1270,7 +1329,8 @@ planner_server:
     # launch 的 `--yastar-planner`（默认开）在插件已是 YAstar 时只补缺键、不回写文件。
     GridBased:
       plugin: "srm27_nav_planner::YAstarGlobalPlanner"
-      occupancy_threshold: 252
+      # cost=252*exp(-4*(d-0.28))，160约对应中心距0.39m，与控制器约0.38m对齐。
+      occupancy_threshold: 160
       treat_unknown_as_obstacle: True
       mask_num_layers: 4
       cost_inflate_radius: 1.0
@@ -1289,7 +1349,7 @@ smoother_server:
     smoother_plugins: ["minimum_snap_smoother"]
     minimum_snap_smoother:
       plugin: "srm27_nav_smoother::MinimumSnapSmoother"
-      occupancy_threshold: 252                     # 成本图判障阈值（ROS 适配参数）
+      occupancy_threshold: 160                     # 与YAstar额外净空要求一致
       treat_unknown_as_obstacle: False             # 未知格不按障碍（ROS 适配参数）
       order: 6                                     # 多项式参数数量：6 = 五次多项式（0~5 阶）
       max_dx: 3                                    # 最大导数阶数，3 = minimum jerk

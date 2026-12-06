@@ -114,6 +114,9 @@ private:
   // ---- 2026-11-27：判定收紧（默认值与旧行为逐位一致）----
   /// \brief 同一 0.05 m 格本周期的点计数；只有 >= min_obstacle_points_ 才标致命格。
   std::vector<unsigned int> cell_hits_;
+  std::vector<unsigned char> column_marked_;
+  /// Confirm observed cells using their immediate neighbours; never fill empty cells.
+  unsigned int point_confirmation_radius_cells_{0};
   /// \brief 每格最少点数；1（默认）= 单点即障碍（旧行为）。
   unsigned int min_obstacle_points_{1};
   /// \brief 车体原点 R 内的点直接跳过（自车回波）；0（默认）= 不启用。

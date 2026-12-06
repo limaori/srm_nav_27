@@ -12,6 +12,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_intensity_voxel_layer test/test_intensity_voxel_layer.cpp)
   target_link_libraries(test_intensity_voxel_layer srm27_costmap_layers)
+  target_compile_definitions(test_intensity_voxel_layer PRIVATE
+    TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
   set_tests_properties(test_intensity_voxel_layer PROPERTIES ENVIRONMENT
     "ROS_HOME=${CMAKE_BINARY_DIR}/ros_home;ROS_LOG_DIR=${CMAKE_BINARY_DIR}/ros_home/log")
 endif()

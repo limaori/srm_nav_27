@@ -95,10 +95,9 @@ std::vector<Eigen::Vector2d> improvePathClearance(
       // _target_clearance 只是"至少要拉到这么远"的软门槛：达到之后仍沿梯度继续推进，
       // 真正的停止条件是"净空不再增加"或位移配额用尽 —— 否则窄道里路径会一直
       // 贴着净空硬门槛走，控制器稍有一点跟踪误差就被判死。
+      // 不把步长截到软门槛：剩余差值小于 kMinGain 时会提前停住，
+      // 即使沿梯度仍有足够空间。位移配额与下方净空增益检查约束步长。
       double length = std::min(kMaxStepLength, remaining);
-      if (query.distance < _target_clearance) {
-        length = std::min(length, _target_clearance - query.distance);
-      }
       bool improved = false;
       for (int trial = 0; trial < 6 && length > kEpsilon; ++trial) {
         const Eigen::Vector2d next = result[i] + length * query.gradient.normalized();

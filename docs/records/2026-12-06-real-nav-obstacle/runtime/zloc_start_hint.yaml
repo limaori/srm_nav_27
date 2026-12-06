@@ -1,0 +1,11 @@
+# 由 scripts/bringup/start_real_nav.sh --zloc-start-hint 生成（临时文件，可删除）。
+# x/y 是车体（gimbal_yaw）在地图里的位置，yaw_deg 是车头在地图里的朝向；
+# 传感器相对车体的安装角（云台转角/倾斜安装）不写在这里，由 backend 取实时 odom 姿态。
+extends: /home/srm/nav_ws/src/localization/backend/srm27_zlocalization_backend/config/srm27_localization_real.yaml
+startup_hint:
+  enabled: true
+  force_until_matched: true
+  x: 0.4248078035502787
+  y: -0.25178168637834014
+  z: 0.26805
+  yaw_deg: -27.581554770636323

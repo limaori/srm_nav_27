@@ -1,0 +1,37 @@
+Existing runtime build; isolated ROS_DOMAIN_ID=113; sequential CTest (-j1). No rebuild or navigation restart.
+
+Internal ctest changing into directory: /home/srm/nav_ws/build/srm27_costmap_plugins
+Test project /home/srm/nav_ws/build/srm27_costmap_plugins
+    Start 1: test_intensity_voxel_layer
+1/1 Test #1: test_intensity_voxel_layer .......   Passed    0.66 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+gtest    =   0.66 sec*proc (1 test)
+
+Total Test time (real) =   0.67 sec
+
+Internal ctest changing into directory: /home/srm/nav_ws/build/srm27_minco_pipeline
+Test project /home/srm/nav_ws/build/srm27_minco_pipeline
+    Start 1: test_local_path
+1/1 Test #1: test_local_path ..................   Passed    0.11 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+gtest    =   0.11 sec*proc (1 test)
+
+Total Test time (real) =   0.11 sec
+
+Internal ctest changing into directory: /home/srm/nav_ws/build/srm27_minco_controller
+Test project /home/srm/nav_ws/build/srm27_minco_controller
+    Start 2: test_command_frame
+1/1 Test #2: test_command_frame ...............   Passed    0.22 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+gtest    =   0.22 sec*proc (1 test)
+
+Total Test time (real) =   0.22 sec

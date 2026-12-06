@@ -1,0 +1,37 @@
+/fake_vel_transform:
+  ros__parameters:
+    actuation_delay: 0.05
+    chassis_cmd_vel_topic: ''
+    cmd_spin_topic: cmd_spin
+    diagnostics_period: 0.5
+    fake_robot_base_frame: gimbal_yaw_fake
+    gimbal_rate_timeout: 0.1
+    gimbal_rate_topic: gimbal_yaw_rate
+    imu_target_frame: gimbal_yaw
+    imu_topic: livox/imu
+    init_spin_speed: 0.0
+    input_cmd_vel_topic: cmd_vel_nav_fake
+    local_plan_topic: local_plan
+    odom_timeout: 0.6
+    odom_topic: odometry
+    output_cmd_vel_topic: cmd_vel_nav_body
+    qos_overrides:
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+      /tf:
+        publisher:
+          depth: 100
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    robot_base_frame: gimbal_yaw
+    transform_mode: nav_se2
+    use_sim_time: false
+    wz_history_window: 1.0
+    yaw_debug_topic: yaw_debug
+    yaw_offset_deg: 65.0
+    yaw_rate_source: imu

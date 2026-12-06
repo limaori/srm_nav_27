@@ -1,0 +1,28 @@
+/smoother_server:
+  ros__parameters:
+    /bond_disable_heartbeat_timeout: true
+    costmap_topic: global_costmap/costmap_raw
+    footprint_topic: global_costmap/published_footprint
+    minimum_snap_smoother:
+      backend: corridor
+      collision_iter: 6
+      corridor_shrink: 0.4
+      max_acc: 1.0
+      max_corridor_range: 2.5
+      max_dx: 3
+      max_speed: 3.0
+      norm_time: true
+      occupancy_threshold: 160
+      order: 6
+      orientation_mode: tangent
+      plugin: srm27_nav_smoother::MinimumSnapSmoother
+      publish_sfc: true
+      sfc_line_width: 0.02
+      sfc_topic: ~/sfc_corridor
+      strict_collision: false
+      treat_unknown_as_obstacle: false
+    robot_base_frame: base_link
+    smoother_plugins:
+    - minimum_snap_smoother
+    transform_tolerance: 0.1
+    use_sim_time: false

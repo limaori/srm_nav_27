@@ -82,8 +82,8 @@ constexpr int kDiagnosticWarn = 1;
 /// 原来的硬编码值是 **1 mm**，比全局规划器每次刷新的末点抖动还小，导致同一个任务在
 /// 接近终点时被反复判成“新目标”，把轨迹、热启动与重规划状态一起清空
 /// （2026-10-09 实车日志：两次 “Reached the goal” 之前各多出一次会话重置）。
-/// **已知限制**：取消后重新下发**完全相同坐标**的目标会得到同一个会话编号，
-/// 无法与普通路径刷新区分；真正的 Action 级会话守护属于方案 §8.3 的 P4 工作。
+/// 控制调用中断超过轨迹有效期后，即使终点相同也必须开启新会话；
+/// 有效期内的 Action 级身份区分仍需由上层提供。
 constexpr double kGoalChangeThresholdMeters = 0.10;
 
 }  // namespace
@@ -812,6 +812,15 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
       new_goal = true;
       change_reason =
         "path frame changed (" + path_source_frame_ + " -> " + _path.header.frame_id + ")";
+    } else if (
+      has_last_control_stamp_ && now_stamp - last_control_stamp_ > trajectory_max_age_)
+    {
+      // Nav2 Humble does not notify this plugin when FollowPath is canceled.
+      // Reissuing the same endpoint after that gap is a new control session,
+      // not a live path refresh. Old warm starts and commands were not executed
+      // while the robot was stopped and must not seed its resumed motion.
+      new_goal = true;
+      change_reason = "control resumed after interruption";
     } else if (!raw_path_.poses.empty()) {
       const geometry_msgs::msg::Point & previous_goal_point = raw_path_.poses.back().pose.position;
       previous_distance = std::hypot(

@@ -1,0 +1,92 @@
+{
+  "duration_s": 180.0042670969999,
+  "statistics": {
+    "registered_age_ms": {
+      "n": 1800,
+      "p50": 29.712200164794922,
+      "p95": 39.893341064453125,
+      "max": 74.21159744262695
+    },
+    "registered_period_ms": {
+      "n": 1799,
+      "p50": 99.9086450001414,
+      "p95": 112.21908799986977,
+      "max": 141.62276599995494
+    },
+    "terrain_age_ms": {
+      "n": 1791,
+      "p50": 41.411399841308594,
+      "p95": 54.38804626464844,
+      "max": 92.75007247924805
+    },
+    "costmap_rpc_ms": {
+      "n": 1790,
+      "p50": 99.6635275000699,
+      "p95": 100.350249800033,
+      "max": 899.4349499998862
+    },
+    "terrain_period_ms": {
+      "n": 1790,
+      "p50": 100.07523799993123,
+      "p95": 113.73513154999273,
+      "max": 154.403775999981
+    },
+    "planning_time_ms": {
+      "n": 162,
+      "p50": 8.28522,
+      "p95": 18.220875,
+      "max": 23.1518
+    },
+    "state_age": {
+      "n": 162,
+      "p50": 0.0795928,
+      "p95": 0.12106525,
+      "max": 0.122392
+    },
+    "map_age": {
+      "n": 162,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 0.0
+    },
+    "command_age": {
+      "n": 162,
+      "p50": 0.02001775,
+      "p95": 0.040016305,
+      "max": 0.280086
+    },
+    "minimum_clearance": {
+      "n": 162,
+      "p50": 0.768026,
+      "p95": 0.7968907500000001,
+      "max": 0.853996
+    }
+  },
+  "episodes": [
+    {
+      "id": 1,
+      "first_registered_mono": 1170.902564444,
+      "first_registered_wall": 1796556479.131867,
+      "source_stamp": 1796556479.1017623,
+      "first_registered_age_ms": 29.085159301757812,
+      "costmap_first_mono": 1170.941398815,
+      "registered_to_costmap_observed_ms": 38.83437099989351,
+      "lethal_points": 10
+    },
+    {
+      "id": 2,
+      "first_registered_mono": 1179.904501159,
+      "first_registered_wall": 1796556488.1336334,
+      "source_stamp": 1796556488.1023428,
+      "first_registered_age_ms": 30.428171157836914,
+      "costmap_first_mono": 1179.941347992,
+      "registered_to_costmap_observed_ms": 36.84683300002689,
+      "lethal_points": 7
+    }
+  ],
+  "limitations": [
+    "New-return detector uses static 3s baseline and 18cm 3D difference; it can include occlusion or viewpoint changes.",
+    "Costmap observed delays include 100ms polling, service and callback scheduling; not exact map update times.",
+    "No physical obstacle insertion timestamp; sensor sample age is distinct from human insertion-to-detection delay."
+  ]
+}

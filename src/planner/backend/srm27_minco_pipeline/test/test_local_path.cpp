@@ -199,6 +199,33 @@ TEST(LocalPathClearanceTest, ImprovesCloseWallSeedWithoutMovingEndpoints)
   EXPECT_LE((improved[1] - path[1]).norm(), 0.15 + 1.0e-9);
 }
 
+TEST(LocalPathClearanceTest, NearSoftThresholdStillUsesAvailableClearanceReserve)
+{
+  const auto map = makeMap(6.0, 1.0);
+  const std::vector<Point> path{Point(0, -1), Point(0.65, 0), Point(0, 1)};
+  const double initial_clearance = map.query(path[1].x(), path[1].y()).distance;
+  // A seed just below the soft threshold must not stall there: the displacement
+  // budget remains available to create space for tracking error.
+  const auto improved = pipeline::improvePathClearance(
+    path, map, initial_clearance + 0.0005, 0.30);
+  EXPECT_GT(map.query(improved[1].x(), improved[1].y()).distance,
+    initial_clearance + 0.29);
+  EXPECT_LE((improved[1] - path[1]).norm(), 0.30 + 1.0e-9);
+  EXPECT_TRUE(improved.front().isApprox(path.front()));
+  EXPECT_TRUE(improved.back().isApprox(path.back()));
+}
+
+TEST(LocalPathClearanceTest, ExceedingSoftThresholdStillUsesAvailableClearanceReserve)
+{
+  const auto map = makeMap(6.0, 1.0);
+  const std::vector<Point> path{Point(0, -1), Point(0.65, 0), Point(0, 1)};
+  const double initial_clearance = map.query(path[1].x(), path[1].y()).distance;
+  const auto improved = pipeline::improvePathClearance(path, map, 0.265, 0.30);
+  EXPECT_GT(map.query(improved[1].x(), improved[1].y()).distance,
+    initial_clearance + 0.29);
+  EXPECT_LE((improved[1] - path[1]).norm(), 0.30 + 1.0e-9);
+}
+
 TEST(LocalPathClearanceTest, ClearReferenceIsUnchanged)
 {
   const std::vector<Point> path{Point(0, -1), Point(0, 0), Point(0, 1)};
