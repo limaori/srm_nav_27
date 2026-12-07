@@ -17,6 +17,7 @@ from rclpy.impl.implementation_singleton import rclpy_implementation
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
@@ -32,6 +33,7 @@ class PassageRotation(Node):
         self.occupied_region = None
         self.recovering = False
         self.odometry_ready = False
+        self.backend_state = None
         self.pose_buffer = Buffer(node=self)
         self.pose_listener = TransformListener(self.pose_buffer, self)
         self.create_subscription(Odometry, "lidar_odometry", self.on_odometry, 1)
@@ -39,6 +41,8 @@ class PassageRotation(Node):
         self.create_subscription(TwistStamped, "passage/rotation_override", self.on_override, 1)
         self.create_subscription(PolygonStamped, "passage/occupied_region", self.on_occupied, 1)
         status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            String, "backend_node/localization_state", self.on_localization_state, status_qos)
         self.create_subscription(
             GoalStatusArray, "follow_path/_action/status", self.on_follow_path, status_qos)
         self.create_subscription(GoalStatusArray, "backup/_action/status", self.on_backup, status_qos)
@@ -48,6 +52,11 @@ class PassageRotation(Node):
         # 首次 LIO 定位前自转会让地图锚点朝向偏离出生朝向。
         if msg.header.frame_id and (msg.header.stamp.sec or msg.header.stamp.nanosec):
             self.odometry_ready = True
+
+    def on_localization_state(self, msg):
+        fields = dict(field.split("=", 1) for field in msg.data.split(";") if "=" in field)
+        self.backend_state = (time.monotonic(), fields.get("status") == "NORMAL")
+        self.publish_selected()
 
     def on_follow_path(self, msg):
         executing = (status.goal_info for status in msg.status_list
@@ -124,6 +133,12 @@ class PassageRotation(Node):
     def publish_selected(self):
         now = time.monotonic()
         command = Twist()
+        # 后端失去可信位姿时，不能因为估计位置跳出通道区域而放行小陀螺。
+        if self.backend_state is not None:
+            receipt, trusted = self.backend_state
+            if not trusted or now - receipt > 0.35:
+                self.output.publish(command)
+                return
         # 先验配准完成前，底盘和云台都保持静止。
         if not self.odometry_ready or (
                 self.require_map_to_odom and not self.pose_buffer.can_transform("map", "odom", Time())):

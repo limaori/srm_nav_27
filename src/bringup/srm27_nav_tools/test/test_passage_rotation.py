@@ -11,6 +11,7 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import String
 from tf2_ros import TransformBroadcaster
 
 from passage_rotation import PassageRotation
@@ -34,6 +35,7 @@ class TestPassageRotation(unittest.TestCase):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         follow = source.create_publisher(GoalStatusArray, "follow_path/_action/status", qos)
         backup = source.create_publisher(GoalStatusArray, "backup/_action/status", qos)
+        localization = source.create_publisher(String, "backend_node/localization_state", qos)
         occupancy = source.create_publisher(PolygonStamped, "passage/occupied_region", 1)
         tf = TransformBroadcaster(source)
         selected = []
@@ -155,6 +157,12 @@ class TestPassageRotation(unittest.TestCase):
         wait(lambda: abs(selected[-1] + 0.15) < 1e-6)
         incoming.publish(original)
         pose(c - 0.40, angle + 0.05, s + 0.40)
+        wait(lambda: selected[-1] == 6.0)
+        wait(lambda: localization.get_subscription_count() > 0)
+        localization.publish(String(data="status=SUSPECT;pose_trusted=false"))
+        wait(lambda: selected[-1] == 0.0)
+        incoming.publish(original)
+        localization.publish(String(data="status=NORMAL;pose_trusted=true"))
         wait(lambda: selected[-1] == 6.0)
 
 
