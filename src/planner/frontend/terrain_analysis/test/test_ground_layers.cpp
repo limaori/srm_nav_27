@@ -622,6 +622,14 @@ TEST(PassageReturns, ObliqueAndElevatedApproachVerifiesFloorAndFiltersBeam)
   EXPECT_EQ(
     returns.classify(9.314f, 2.76f, static_cast<float>(portal_floor + 0.005), height),
     PassageReturn::floor);
+  // 门洞南侧抬升地面（along=1.66, y=2.19）匹配标定纵坡归为地面，高出 12 cm 交回通用层。
+  const double south_floor = profiles[0].floorAt(1.66);
+  EXPECT_EQ(
+    returns.classify(9.05f, 2.19f, static_cast<float>(south_floor + 0.006), height),
+    PassageReturn::floor);
+  EXPECT_EQ(
+    returns.classify(9.05f, 2.19f, static_cast<float>(south_floor + 0.120), height),
+    PassageReturn::general);
 }
 
 TEST(PassageReturns, RejectsFloorFromAnotherStoryOutsideVerticalWindow)
@@ -677,6 +685,119 @@ TEST(PassageReturns, ConnectedGroundSupportVerifiesFloorInBlindZoneApron)
   EXPECT_EQ(
     returns.classify(9.20f, 2.60f, static_cast<float>(portal_floor + 0.120), height),
     PassageReturn::obstacle);
+}
+
+TEST(PassageReturns, InCorridorReanchorsDownhillDriftAndPitchAndIgnoresStaleFallback)
+{
+  using terrain_analysis::PassageReturn;
+  // 复现 RMUC 2027 P2 下坡入洞：高台锁定的入口原点与洞内 ZLIO 存在 +8 cm 垂向偏移和 1.5° 倾角。
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {10.05, 13.959, 15.85, 13.959, 0.35, -0.06812, 5.34873, 2.848722, 3.198722},
+    {-0.02619, 0.25009, 4, -0.55, 0.20007, 0.03, 0.0, 3.658, 0.0, 4.648, 0.20007}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
+  // 在东侧高台锁定入口原点（odom z = floor + 0.0）。
+  terrain_analysis::PassageReturns entry(profiles, map, {15.55, 13.959, 0.20007}, origins);
+  // 下坡冲至洞口正下方（along ≈ 3.05），当前帧 ZLIO 有 -7.5 cm 垂向偏移与 +0.02 rad 纵倾。
+  terrain_analysis::PassageReturns inside(profiles, map, {13.10, 13.959, -0.075}, origins);
+  struct Point {double x, y, z;};
+  std::vector<Point> current_scan;
+  constexpr double z_shift = -0.075;
+  constexpr double pitch_err = 0.02;
+  const double mid = 0.5 * (2.848722 + 3.198722);
+  // 近处 1.5 m 内落入雷达盲区，仅在洞口前后 1.6 ~ 2.4 m 存在当前帧地面回波。
+  for (double along : {0.75, 1.00, 1.25, 4.75, 5.00, 5.25}) {
+    const double x = 10.05 + along;
+    const double base_z = profiles[0].floorAt(along) + z_shift + pitch_err * (along - mid);
+    for (double dy : {-0.15, 0.0, 0.15}) {
+      current_scan.push_back({x, 13.959 + dy, base_z - 0.02619 * dy});
+    }
+    // 混入高处杂波，确认底面簇不受影响。
+    current_scan.push_back({x, 13.959, base_z + 0.18});
+  }
+  inside.registerFloor(current_scan);
+
+  // 随后调用历史滚动点云回退（含更低的历史漂移帧），内圈已由当前帧锚定，不应再被污染。
+  std::vector<Point> stale_cloud;
+  for (double along : {0.75, 1.00, 1.25, 4.75}) {
+    for (double dy : {-0.15, 0.0, 0.15}) {
+      stale_cloud.push_back(
+        {10.05 + along, 13.959 + dy, profiles[0].floorAt(along) - 0.14 - 0.02619 * dy});
+    }
+  }
+  inside.registerFloor(stale_cloud, true);
+
+  float height = 0.0f;
+  const double portal_x = 10.05 + mid;
+  const double portal_floor_cur = profiles[0].floorAt(mid) + z_shift;
+  EXPECT_EQ(
+    inside.classify(
+      static_cast<float>(portal_x), 13.959f,
+      static_cast<float>(portal_floor_cur + 0.25009), height),
+    PassageReturn::overhead);
+  EXPECT_EQ(
+    inside.classify(
+      static_cast<float>(portal_x), 13.959f,
+      static_cast<float>(portal_floor_cur + 0.12), height),
+    PassageReturn::obstacle);
+}
+
+TEST(PassageReturns, NonApproachUnverifiedPortalProtectsAdjacentLaneAcrossWall)
+{
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {12.15, 14.934, 15.85, 14.934, 0.35, 0.46622, 3.13122, 1.698722, 2.048722},
+    {-0.02619, 0.25009, 0}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
+  // 车辆在隔墙南侧的相邻通道 P2（y = 13.959），距 P0 洞口仅 1.2 m，但横向偏离 0.975 m。
+  terrain_analysis::PassageReturns adjacent(profiles, map, {13.10, 13.959, 0.0}, origins);
+  EXPECT_TRUE(adjacent.inUnverifiedPortal(14.02f, 14.934f, true));
+
+  // 车辆接近 P0 洞口（未入内圈且未验证，但横向偏离在入口带内且距离 <= 2.0 m）时保留近距兜底。
+  origins.clear();
+  terrain_analysis::PassageReturns direct_near(profiles, map, {12.50, 15.384, 0.0}, origins);
+  EXPECT_TRUE(direct_near.inUnverifiedPortal(14.02f, 14.934f, false));
+  EXPECT_FALSE(direct_near.inUnverifiedPortal(14.02f, 14.934f, true));
+  // 正对但超过 2.0 m 的远距门洞仍受保护。
+  origins.clear();
+  terrain_analysis::PassageReturns direct_far(profiles, map, {11.35, 14.934, 0.0}, origins);
+  EXPECT_TRUE(direct_far.inUnverifiedPortal(14.02f, 14.934f, true));
+}
+
+TEST(PassageReturns, FloatingBeamLipDoesNotFallThroughAndGroundedObstacleIsRetained)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {10.05, 13.959, 15.85, 13.959, 0.35, -0.06812, 5.34873, 2.848722, 3.198722},
+    {-0.02619, 0.25009, 4, -0.55, 0.20007, 0.03, 0.0, 3.658, 0.0, 4.648, 0.20007}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
+  terrain_analysis::PassageReturns inside(profiles, map, {13.10, 13.959, 0.0}, origins);
+  struct Point {double x, y, z;};
+  // 门洞下方为空空气，仅有梁缘（位于 portal_end 外 1.6 cm 的配准带内）抖动至 0.22 m。
+  std::vector<Point> empty_air_scan{
+    {13.265, 13.959, 0.220},
+    {13.265, 14.000, 0.220},
+    {13.100, 13.959, 0.233},
+  };
+  inside.observePortalObstacles(empty_air_scan);
+  float height = 0.0f;
+  EXPECT_EQ(inside.classify(13.265f, 13.959f, 0.220f, height), PassageReturn::overhead);
+  EXPECT_EQ(inside.classify(13.100f, 13.959f, 0.233f, height), PassageReturn::overhead);
+  // 配准带外侧的低处地面/坡面交回通用地形层处理，不误标成门洞低障。
+  EXPECT_EQ(inside.classify(13.265f, 13.959f, 0.040f, height), PassageReturn::general);
+
+  // 门洞内出现真实落地实体（如敌方车辆，含 0.08~0.16 m 低中层回波）时，全高度段完整保留障碍。
+  std::vector<Point> blocked_scan{
+    {13.100, 13.959, 0.080},
+    {13.100, 13.900, 0.120},
+    {13.100, 14.000, 0.160},
+    {13.100, 13.959, 0.220},
+  };
+  inside.observePortalObstacles(blocked_scan);
+  EXPECT_EQ(inside.classify(13.100f, 13.959f, 0.120f, height), PassageReturn::obstacle);
+  EXPECT_EQ(inside.classify(13.100f, 13.959f, 0.220f, height), PassageReturn::obstacle);
+  EXPECT_EQ(inside.classify(13.100f, 13.959f, 0.250f, height), PassageReturn::overhead);
 }
 
 }  // namespace

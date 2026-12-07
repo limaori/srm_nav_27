@@ -3,6 +3,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <nav_msgs/msg/path.hpp>
@@ -42,6 +44,54 @@ struct PassageEgress
              completed.direction * (lane.project(goal).x() - exit) >= 0.0));
   }
 };
+
+// 判断沿 travel 移动是否相对已重叠的近场占用格严格扩大分离。
+inline bool increasingSeparation(
+  const Eigen::Vector2d & obstacle, const Eigen::Vector2d & body_axis,
+  const Eigen::Vector2d & half_size, const Eigen::Vector2d & travel, double half_cell,
+  double corner_cut)
+{
+  const Eigen::Vector2d body_normal(-body_axis.y(), body_axis.x());
+  const std::array<Eigen::Vector2d, 6> axes{
+    Eigen::Vector2d::UnitX(),
+    Eigen::Vector2d::UnitY(),
+    body_axis,
+    body_normal,
+    (body_axis + body_normal).normalized(),
+    (body_axis - body_normal).normalized()};
+  double widest_gap = -std::numeric_limits<double>::infinity();
+  double separating_travel = 0.0;
+  for (std::size_t i = 0; i < (corner_cut > 0.0 ? axes.size() : 4); ++i) {
+    const auto & axis = axes[i];
+    const double signed_distance = axis.dot(obstacle);
+    const double x = std::abs(axis.dot(body_axis)), y = std::abs(axis.dot(body_normal));
+    const double extent = x * half_size.x() + y * half_size.y() - corner_cut * std::min(x, y);
+    const double gap = std::abs(signed_distance) - half_cell * axis.cwiseAbs().sum() - extent;
+    const double motion = -std::copysign(1.0, signed_distance) * axis.dot(travel);
+    if (gap > widest_gap) {
+      widest_gap = gap;
+      separating_travel = motion;
+    } else if (std::abs(gap - widest_gap) < 1e-7) {
+      separating_travel = std::max(separating_travel, motion);
+    }
+  }
+  if (widest_gap > 0.0) {
+    return false;
+  }
+  if (separating_travel > 1e-6) {
+    return true;
+  }
+  // 车尾侧边栅格已重叠时，沿远离该栅格的车体正交轴脱离且另一轴不逼近也属于合法分离。
+  const double signed_along = body_axis.dot(obstacle);
+  const double travel_along = body_axis.dot(travel);
+  const double signed_lat = body_normal.dot(obstacle);
+  const double travel_lat = body_normal.dot(travel);
+  const double along_sep =
+    std::abs(signed_along) > 1e-3 ? -std::copysign(1.0, signed_along) * travel_along : 0.0;
+  const double lat_sep =
+    std::abs(signed_lat) > 1e-3 ? -std::copysign(1.0, signed_lat) * travel_lat : 0.0;
+  return (along_sep > 1e-6 && lat_sep >= -1e-6) || (lat_sep > 1e-6 && along_sep >= -1e-6);
+}
 
 inline Eigen::Vector2d pathPoint(const geometry_msgs::msg::PoseStamped & pose)
 {

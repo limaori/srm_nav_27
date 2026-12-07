@@ -89,6 +89,50 @@ TEST(PassageFootprint, CalibratedChamferClearsTheLipUntilTheBodySweepsIntoIt)
   EXPECT_TRUE(intersects(lip, axle, body, 0.025, {0.04, 0.0}, 0.05));
 }
 
+TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLateralApproach)
+{
+  const Eigen::Vector2d axle(1.0, 0.0);
+  const Eigen::Vector2d body(0.30, 0.30);
+  constexpr double half_cell = 0.025;
+  constexpr double corner_cut = 0.05;
+  // 复现 P2 卡死现场：障碍格在车尾南侧 (+0.14, -0.302)，沿 -x 前进严格脱离该格。
+  EXPECT_TRUE(srm27_minco_controller::increasingSeparation(
+    {0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  // 向障碍格同侧横向逼近时禁止通过。
+  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
+    {0.14, -0.302}, axle, body, {-0.25, -0.05}, half_cell, corner_cut));
+  // 车前侧边障碍 (-0.14, -0.302) 沿 -x 前进会加剧侵入，必须拦截。
+  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
+    {-0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  // 尚未重叠的新障碍格（在车前外部）始终拦截。
+  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
+    {-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+}
+
+TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLateralApproach)
+{
+  const Eigen::Vector2d axle(1.0, 0.0);
+  const Eigen::Vector2d body(0.30, 0.30);
+  constexpr double half_cell = 0.025;
+  constexpr double corner_cut = 0.05;
+  // 复现 P2 卡死现场：障碍格在车尾南侧 (+0.14, -0.302)，沿 -x 前进严格脱离该格。
+  EXPECT_TRUE(
+    srm27_minco_controller::increasingSeparation(
+      {0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  // 向障碍格同侧横向逼近时禁止通过。
+  EXPECT_FALSE(
+    srm27_minco_controller::increasingSeparation(
+      {0.14, -0.302}, axle, body, {-0.25, -0.05}, half_cell, corner_cut));
+  // 车前侧边障碍 (-0.14, -0.302) 沿 -x 前进会加剧侵入，必须拦截。
+  EXPECT_FALSE(
+    srm27_minco_controller::increasingSeparation(
+      {-0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  // 尚未重叠的新障碍格（在车前外部）始终拦截。
+  EXPECT_FALSE(
+    srm27_minco_controller::increasingSeparation(
+      {-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+}
+
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
 {
   const auto lanes = parsePassages({1, 1, 3, 1, 0.35, 0, 2, 0.7, 1.2});

@@ -393,7 +393,9 @@ int main(int argc, char ** argv)
       auto passages = lidarOdometry ? groundSeed.passageReturns(
         passage_profiles, support,
         lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
-      passages.registerFloor(terrainCloud->points);
+      // 优先用当前帧地面锚定，仅对尚未验证的远距通道回退使用滚动点云。
+      passages.registerFloor(laserCloudCrop->points);
+      passages.registerFloor(terrainCloud->points, true);
       using terrain_analysis::PassageReturn;
       ground.reset(vehicleX, vehicleY, laserCloudTime);
       for (const auto & sample : terrainCloud->points) {
@@ -406,6 +408,7 @@ int main(int argc, char ** argv)
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
       passages.registerFloorFromSupport(ground);
+      passages.observePortalObstacles(laserCloudCrop->points);
 
       // 近场由 terrain_analysis 提供；远场复用同样的分层支撑逻辑。
       terrainCloudElev->clear();
@@ -413,10 +416,14 @@ int main(int argc, char ** argv)
         const float distance = std::hypot(sample.x - vehicleX, sample.y - vehicleY);
         float height;
         if (distance <= localTerrainMapRadius) {continue;}
+        const double point_age = laserCloudTime - systemInitTime - sample.intensity;
         const auto layer = passages.classify(sample.x, sample.y, sample.z, height);
         if (layer == PassageReturn::obstacle) {
-          sample.intensity = std::max<double>(height, passage_obstacle_intensity);
-          terrainCloudElev->push_back(sample);
+          // 门洞障碍只消费同帧新鲜扫描，避免下坡时历史帧 ZLIO 垂向抖动把旧横梁点误标成持续障碍。
+          if (point_age <= 0.15) {
+            sample.intensity = std::max<double>(height, passage_obstacle_intensity);
+            terrainCloudElev->push_back(sample);
+          }
           continue;
         }
         // 远场未验证洞口支撑面时无法在厘米余量内分辨横梁与障碍，不封死全局通道。

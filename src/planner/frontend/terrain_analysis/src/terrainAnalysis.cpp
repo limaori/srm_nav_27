@@ -449,7 +449,9 @@ int main(int argc, char ** argv)
       auto passages = lidarOdometry ? groundSeed.passageReturns(
         passage_profiles, support,
         lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
-      passages.registerFloor(terrainCloud->points);
+      // 优先用当前帧地面锚定，仅对尚未验证的远距通道回退使用滚动点云。
+      passages.registerFloor(laserCloudCrop->points);
+      passages.registerFloor(terrainCloud->points, true);
       using terrain_analysis::PassageReturn;
       ground.reset(vehicleX, vehicleY, laserCloudTime);
       int terrainCloudSize = terrainCloud->points.size();
@@ -544,26 +546,27 @@ int main(int argc, char ** argv)
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
       passages.registerFloorFromSupport(ground);
+      passages.observePortalObstacles(laserCloudCrop->points);
 
       terrainCloudElev->clear();
       int terrainCloudElevSize = 0;
       for (int i = 0; i < terrainCloudSize; i++) {
         point = terrainCloud->points[i];
         if (point.z - vehicleZ > minRelZ && point.z - vehicleZ < maxRelZ) {
+          const double point_age = laserCloudTime - systemInitTime - point.intensity;
           float passage_height;
           const auto layer = passages.classify(point.x, point.y, point.z, passage_height);
           if (layer != PassageReturn::general) {
-            if (layer == PassageReturn::obstacle) {
+            // 门洞障碍只消费同帧新鲜扫描，避免下坡时历史帧 ZLIO 垂向抖动把旧横梁点误标成持续障碍。
+            if (layer == PassageReturn::obstacle && point_age <= 0.15) {
               point.intensity = std::max<double>(passage_height, passage_obstacle_intensity);
               terrainCloudElev->push_back(point);
               ++terrainCloudElevSize;
             }
             continue;
           }
-          // 远于 2.5 m 且洞口地面尚不可见时，不凭通用高度带误把低矮门洞横梁标障封路。
-          if (std::hypot(point.x - vehicleX, point.y - vehicleY) > 2.5f &&
-            passages.inUnverifiedPortal(point.x, point.y))
-          {
+          // 隔墙相邻通道或远距尚未验证洞口支撑面时，不凭通用高度带把低矮门洞横梁误标封路。
+          if (passages.inUnverifiedPortal(point.x, point.y, true)) {
             continue;
           }
           int indX =

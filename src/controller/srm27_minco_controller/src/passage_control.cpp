@@ -3,7 +3,6 @@
 
 #include <Eigen/Geometry>
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -26,38 +25,6 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kPoseTimeout = 0.25;
 constexpr double kAxialSafetyMargin = 0.06;
-
-bool increasingSeparation(
-  const Eigen::Vector2d & obstacle, const Eigen::Vector2d & body_axis,
-  const Eigen::Vector2d & half_size, const Eigen::Vector2d & travel, double half_cell,
-  double corner_cut)
-{
-  const Eigen::Vector2d body_normal(-body_axis.y(), body_axis.x());
-  const std::array<Eigen::Vector2d, 6> axes{
-    Eigen::Vector2d::UnitX(),
-    Eigen::Vector2d::UnitY(),
-    body_axis,
-    body_normal,
-    (body_axis + body_normal).normalized(),
-    (body_axis - body_normal).normalized()};
-  double widest_gap = -std::numeric_limits<double>::infinity();
-  double separating_travel = 0.0;
-  for (std::size_t i = 0; i < (corner_cut > 0.0 ? axes.size() : 4); ++i) {
-    const auto & axis = axes[i];
-    const double signed_distance = axis.dot(obstacle);
-    const double x = std::abs(axis.dot(body_axis)), y = std::abs(axis.dot(body_normal));
-    const double extent = x * half_size.x() + y * half_size.y() - corner_cut * std::min(x, y);
-    const double gap = std::abs(signed_distance) - half_cell * axis.cwiseAbs().sum() - extent;
-    const double motion = -std::copysign(1.0, signed_distance) * axis.dot(travel);
-    if (gap > widest_gap) {
-      widest_gap = gap;
-      separating_travel = motion;
-    } else if (std::abs(gap - widest_gap) < 1e-7) {
-      separating_travel = std::max(separating_travel, motion);
-    }
-  }
-  return widest_gap <= 0.0 && separating_travel > 1e-6;
-}
 
 // 仅在已配准的侧壁带，将占用格朝通道内侧的边界细化到实际标障点。
 struct ObservedWall
