@@ -394,7 +394,7 @@ cat <<'TIPS'
 
 保存 2D 栅格地图（可选，slam_toolbox 的 map_saver）：
   ros2 service call /red_standard_robot1/map_saver/save_map nav2_msgs/srv/SaveMap \
-    "{map_topic: map, map_url: /home/srm/srm_nav_27/maps/simulation/rmuc_2025_slam, \
+    "{map_topic: map, map_url: $(pwd)/maps/simulation/rmuc_2025_slam, \
       image_format: pgm, map_mode: trinary, free_thresh: 0.25, occupied_thresh: 0.65}"
 
 清理残留：
