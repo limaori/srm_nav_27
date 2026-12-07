@@ -405,6 +405,7 @@ int main(int argc, char ** argv)
       }
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
+      passages.registerFloorFromSupport(ground);
 
       // 近场由 terrain_analysis 提供；远场复用同样的分层支撑逻辑。
       terrainCloudElev->clear();
@@ -418,7 +419,9 @@ int main(int argc, char ** argv)
           terrainCloudElev->push_back(sample);
           continue;
         }
+        // 远场未验证洞口支撑面时无法在厘米余量内分辨横梁与障碍，不封死全局通道。
         if (layer != PassageReturn::general ||
+          passages.inUnverifiedPortal(sample.x, sample.y) ||
           !ground.height(sample.x, sample.y, sample.z, height, systemInitTime + sample.intensity) ||
           height < 0.0f || height >= vehicleHeight)
         {

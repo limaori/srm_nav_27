@@ -543,6 +543,7 @@ int main(int argc, char ** argv)
 
       ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
       ground.rememberSupport(laserCloudCrop->points, support);
+      passages.registerFloorFromSupport(ground);
 
       terrainCloudElev->clear();
       int terrainCloudElevSize = 0;
@@ -557,6 +558,12 @@ int main(int argc, char ** argv)
               terrainCloudElev->push_back(point);
               ++terrainCloudElevSize;
             }
+            continue;
+          }
+          // 远于 2.5 m 且洞口地面尚不可见时，不凭通用高度带误把低矮门洞横梁标障封路。
+          if (std::hypot(point.x - vehicleX, point.y - vehicleY) > 2.5f &&
+            passages.inUnverifiedPortal(point.x, point.y))
+          {
             continue;
           }
           int indX =

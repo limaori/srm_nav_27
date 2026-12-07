@@ -581,4 +581,102 @@ TEST(PassageReturns, CarriesTheEntryFloorOrientationThroughTheBeam)
   EXPECT_EQ(inside.classify(2, 0, 0.14, height), PassageReturn::obstacle);
 }
 
+TEST(PassageReturns, ObliqueAndElevatedApproachVerifiesFloorAndFiltersBeam)
+{
+  using terrain_analysis::PassageReturn;
+  // 复现 RMUC 2027 通道 P4 剖面：车体在横向 2.15 m、高出洞口基准 0.20 m 的斜坡下坡接近。
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {9.314, 3.85, 9.314, 1.70, 0.35, 0.906, 1.268, 0.915, 1.265},
+    {0.0, 0.260, 4, -0.65, 0.030, 0.51, 0.0, 1.265, 0.180, 2.80, 0.140}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
+  terrain_analysis::PassageReturns returns(profiles, map, {7.17, 3.67, 0.20}, origins);
+  float height = 0.0f;
+  // 未测量洞口地面前不盲滤梁底，且标记为未验证门洞供远场跳过。
+  EXPECT_EQ(returns.classify(9.314f, 2.76f, 0.38f, height), PassageReturn::general);
+  EXPECT_TRUE(returns.inUnverifiedPortal(9.314f, 2.76f));
+  EXPECT_FALSE(returns.inUnverifiedPortal(9.314f, 3.60f));
+
+  // 喂入洞口北侧入口地面回波（含部分上方杂波），外圈应仅按底面簇完成支撑面共识。
+  struct Point {double x, y, z;};
+  std::vector<Point> points;
+  for (double along : {-0.20, 0.10, 0.40, 0.70}) {
+    const double y = 3.85 - along;
+    const double z = profiles[0].floorAt(along);
+    for (double dx : {-0.15, 0.0, 0.15}) {
+      points.push_back({9.314 + dx, y, z});
+    }
+    // 混入高处杂波，验证底面簇不被拉高。
+    points.push_back({9.314, y, z + 0.22});
+  }
+  returns.registerFloor(points);
+  EXPECT_FALSE(returns.inUnverifiedPortal(9.314f, 2.76f));
+  // 门洞中心 along=1.09 -> y=2.76, floor≈0.138, 梁底≈0.398。
+  const double portal_floor = profiles[0].floorAt(1.09);
+  EXPECT_EQ(
+    returns.classify(9.314f, 2.76f, static_cast<float>(portal_floor + 0.260), height),
+    PassageReturn::overhead);
+  EXPECT_EQ(
+    returns.classify(9.314f, 2.76f, static_cast<float>(portal_floor + 0.120), height),
+    PassageReturn::obstacle);
+  EXPECT_EQ(
+    returns.classify(9.314f, 2.76f, static_cast<float>(portal_floor + 0.005), height),
+    PassageReturn::floor);
+}
+
+TEST(PassageReturns, RejectsFloorFromAnotherStoryOutsideVerticalWindow)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {0, 0, 4, 0, 0.35, 0.1, 3.9, 1.8, 2.15}, {0.0, 0.26, 0}, 0.246);
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  terrain_analysis::PassageReturns returns(
+    profiles, Eigen::Isometry2d::Identity(), {1.0, 2.0, 1.20}, origins);
+  struct Point {double x, y, z;};
+  std::vector<Point> points;
+  for (double x : {0.7, 1.0, 1.3, 1.6}) {
+    for (double y : {-0.15, 0.0, 0.15}) {
+      points.push_back({x, y, 0.0});
+    }
+  }
+  returns.registerFloor(points);
+  float height = 0.0f;
+  EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.26f, height), PassageReturn::general);
+  EXPECT_TRUE(returns.inUnverifiedPortal(2.0f, 0.0f));
+}
+
+TEST(PassageReturns, ConnectedGroundSupportVerifiesFloorInBlindZoneApron)
+{
+  using terrain_analysis::PassageReturn;
+  const auto profiles = terrain_analysis::parsePassageProfiles(
+    {9.314, 3.85, 9.314, 1.70, 0.35, 0.906, 1.268, 0.915, 1.265},
+    {0.0, 0.260, 4, -0.65, 0.030, 0.51, 0.0, 1.265, 0.180, 2.80, 0.140}, 0.246);
+  GroundLayers ground(0.15f, 8.0f, 25.0);
+  ground.reset(9.72f, 1.39f, 1.0);
+  for (double y = 1.1; y <= 2.45; y += 0.15) {
+    const double along = 3.85 - y;
+    const float z = static_cast<float>(profiles[0].floorAt(along));
+    for (double x = 8.9; x <= 10.1; x += 0.15) {
+      ground.add(static_cast<float>(x), static_cast<float>(y), z, 1.0);
+    }
+  }
+  const float robot_z = static_cast<float>(profiles[0].floorAt(3.85 - 1.39));
+  ground.connect(9.72f, 1.39f, robot_z + 0.21f, robot_z, 0.246f);
+
+  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  terrain_analysis::PassageReturns returns(
+    profiles, Eigen::Isometry2d::Identity(), {9.72, 1.39, robot_z}, origins);
+  float height = 0.0f;
+  EXPECT_TRUE(returns.inUnverifiedPortal(9.314f, 2.60f));
+  returns.registerFloorFromSupport(ground);
+  EXPECT_FALSE(returns.inUnverifiedPortal(9.314f, 2.60f));
+  const double portal_floor = profiles[0].floorAt(3.85 - 2.60);
+  EXPECT_EQ(
+    returns.classify(9.20f, 2.60f, static_cast<float>(portal_floor + 0.260), height),
+    PassageReturn::overhead);
+  EXPECT_EQ(
+    returns.classify(9.20f, 2.60f, static_cast<float>(portal_floor + 0.120), height),
+    PassageReturn::obstacle);
+}
+
 }  // namespace

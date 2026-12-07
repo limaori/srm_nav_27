@@ -137,16 +137,15 @@ public:
         body.x() < -0.65 || body.x() > profile.lane.length + 0.65)
       {
         origin.reset();
-        // 接近入口但车体尚未对中时，先用洞口两侧的地面回波验证支撑面。
+        // 车体处于雷达可扫到门洞的范围内但尚未对中时，先用洞口前后地面回波验证支撑面。
         // 缺少匹配证据时维持普通地形分类，以免在相邻的另一高度层误认梁底。
-        if (std::abs(body.y()) < profile.lane.half_width + 0.6 &&
-          body.x() > -2.0 && body.x() < profile.lane.length + 2.0)
-        {
+        const double portal_mid = 0.5 * (profile.lane.portal_begin + profile.lane.portal_end);
+        if (std::hypot(body.x() - portal_mid, body.y()) <= kApproachRange) {
           const auto axis = map_from_odom.linear().transpose() * profile.lane.axis;
-          const double offset = body_contact.z() - profile.floorAt(body.x()) -
-            profile.cross_grade * body.y();
+          const double clamped_along = std::clamp(body.x(), 0.0, profile.lane.length);
+          const double offset = body_contact.z() - profile.floorAt(clamped_along);
           sections_.push_back(
-            {body_contact.head<2>(), axis, body.x(), body.y(), {offset}, profile, false});
+            {body_contact.head<2>(), axis, body.x(), body.y(), {offset}, profile, false, false});
         }
         continue;
       }
@@ -192,6 +191,7 @@ public:
       const auto & profile = section.profile;
       const auto & lane = profile.lane;
       const double mid = 0.5 * (lane.portal_begin + lane.portal_end);
+      const double window = section.in_corridor ? 0.055 : kApproachVerticalWindow;
       std::array<std::vector<double>, 12> samples;
       for (const auto & p : points) {
         const Eigen::Vector2d delta = Eigen::Vector2d(p.x, p.y) - section.body;
@@ -206,17 +206,83 @@ public:
         }
         const double residual = p.z - section.anchor.at(along, cross) - profile.floorAt(along) -
           profile.cross_grade * cross;
-        if (std::abs(residual) <= 0.055) {
+        if (std::abs(residual) <= window) {
           samples[static_cast<std::size_t>(offset / bin_size)].push_back(residual);
         }
       }
       std::vector<double> offsets;
       for (auto & bin : samples) {
-        if (bin.size() >= 3) {
+        if (bin.size() < 3) {
+          continue;
+        }
+        if (section.in_corridor) {
           auto median = bin.begin() + bin.size() / 2;
           std::nth_element(bin.begin(), median, bin.end());
           offsets.push_back(*median);
+          continue;
         }
+        // 外圈允许跨坡高差，每段只取最底层的连续地面簇，排除梁缘和低障碍顶面。
+        std::sort(bin.begin(), bin.end());
+        auto floor_end = std::upper_bound(bin.begin(), bin.end(), bin.front() + 0.030);
+        const auto floor_count = static_cast<std::size_t>(std::distance(bin.begin(), floor_end));
+        if (floor_count >= 3) {
+          offsets.push_back(bin[floor_count / 2]);
+        }
+      }
+      if (offsets.size() >= 3) {
+        std::sort(offsets.begin(), offsets.end());
+        const double offset = offsets[offsets.size() / 2];
+        const auto agree = std::count_if(
+          offsets.begin(), offsets.end(),
+          [offset](double v) {return std::abs(v - offset) <= 0.015;});
+        if (4 * agree >= 3 * static_cast<int>(offsets.size())) {
+          section.anchor.height += offset;
+          section.support_verified = true;
+        }
+      }
+    }
+  }
+
+  // 当近处地面落入雷达下视盲区时，利用已与车底连通的支撑面网格（含遮挡记忆）校验洞口高程。
+  template<typename SupportSource>
+  void registerFloorFromSupport(const SupportSource & source)
+  {
+    constexpr double bin_size = 0.25;
+    for (auto & section : sections_) {
+      if (section.support_verified) {
+        continue;
+      }
+      const auto & profile = section.profile;
+      const auto & lane = profile.lane;
+      const double mid = 0.5 * (lane.portal_begin + lane.portal_end);
+      std::array<std::vector<double>, 12> samples;
+      source.forEachConnectedSupport(
+        [&](const auto & p) {
+          const Eigen::Vector2d delta = Eigen::Vector2d(p.x, p.y) - section.body;
+          const double along = section.along + section.axis.dot(delta);
+          const double cross = section.lateral - section.axis.y() * delta.x() +
+          section.axis.x() * delta.y();
+          const double offset = along - mid + 1.5;
+          const bool between_walls = along >= lane.wall_begin && along <= lane.wall_end;
+          const double max_cross = between_walls ? lane.half_width - 0.04 : lane.half_width + 0.35;
+          if (!(offset >= 0.0 && offset < 3.0 && std::abs(cross) < max_cross) ||
+          (along >= lane.portal_begin - 0.08 && along <= lane.portal_end + 0.08))
+          {
+            return;
+          }
+          const double residual = p.z - section.anchor.at(along, cross) - profile.floorAt(along) -
+          profile.cross_grade * cross;
+          if (std::abs(residual) <= kApproachVerticalWindow) {
+            samples[static_cast<std::size_t>(offset / bin_size)].push_back(residual);
+          }
+        });
+      std::vector<double> offsets;
+      for (auto & bin : samples) {
+        if (bin.empty()) {
+          continue;
+        }
+        std::sort(bin.begin(), bin.end());
+        offsets.push_back(bin[bin.size() / 2]);
       }
       if (offsets.size() >= 3) {
         std::sort(offsets.begin(), offsets.end());
@@ -264,10 +330,33 @@ public:
     return PassageReturn::general;
   }
 
+  bool inUnverifiedPortal(float x, float y) const
+  {
+    for (const auto & section : sections_) {
+      if (section.support_verified) {continue;}
+      const auto & lane = section.profile.lane;
+      const Eigen::Vector2d delta = Eigen::Vector2d(x, y) - section.body;
+      const Eigen::Vector2d normal(-section.axis.y(), section.axis.x());
+      const double along = section.along + section.axis.dot(delta);
+      const double cross = section.lateral + normal.dot(delta);
+      if (std::abs(cross) <= lane.half_width + kRegistrationMargin &&
+        along >= lane.portal_begin - kRegistrationMargin &&
+        along <= lane.portal_end + kRegistrationMargin)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
 private:
   // 梁缘归属预留平面位姿误差及栅格离散误差。低层障碍保留原通道截面。
   static constexpr double kRegistrationMargin = 0.10;
   static constexpr double kHeightTolerance = 0.015;
+  // 覆盖远场地形图探测半径，使斜向与远距接近通道时均可提前锚定洞口地面。
+  static constexpr double kApproachRange = 12.0;
+  // 允许跨坡道/高台接近洞口的高程差，同时排除明显不同的建筑楼层。
+  static constexpr double kApproachVerticalWindow = 0.45;
 
   struct Section
   {
@@ -278,6 +367,7 @@ private:
     PassageFloorAnchor anchor;
     PassageProfile profile;
     bool support_verified{true};
+    bool in_corridor{true};
   };
   std::vector<Section> sections_;
 };

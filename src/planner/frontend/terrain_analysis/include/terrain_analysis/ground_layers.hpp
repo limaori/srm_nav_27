@@ -209,6 +209,14 @@ public:
     }
   }
 
+  template<typename Visitor>
+  void forEachConnectedSupport(Visitor && visitor) const
+  {
+    for (const auto & sample : memory_) {
+      visitor(sample);
+    }
+  }
+
   template<typename PointRange>
   void rememberSupport(const PointRange & points, const GroundContact & contact)
   {
