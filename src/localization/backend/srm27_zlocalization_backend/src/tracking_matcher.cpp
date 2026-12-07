@@ -135,9 +135,9 @@ void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
         if (!invalid_reason.empty()) {
             reason << ", information=" << invalid_reason;
         }
-        // 迭代失败的观测不提交校正。对应支撑、可观性及运动幅度仍有效时，按连续冲突计数。
-        // 支撑不足、非有限位姿、超出局部模型或物理校正范围时直接进入局部恢复。
-        observation.evidence.disposition = exhausted_inside_basin ? ObservationDisposition::Conflict
+        // 迭代预算耗尽时没有可提交的观测。支撑和物理校正幅度都正常，仅跳过当前帧。
+        // 支撑不足或超出局部模型仍走原有恢复流程。
+        observation.evidence.disposition = exhausted_inside_basin ? ObservationDisposition::Unavailable
                                                                  : ObservationDisposition::ModelInvalid;
         observation.evidence.reason = reason.str();
         return;
