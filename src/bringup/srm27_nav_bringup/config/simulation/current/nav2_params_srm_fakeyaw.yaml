@@ -693,7 +693,12 @@ controller_server:
         # 硬阈值取下方 safety 的车体半径加额外净空。
         optimization_clearance_margin: 0.15
         resample_step: 0.10                             # 前端弧长重采样步长（米）
-        corner_speed_ratio: 0.8                       # 转角处最低速度比例
+        # 转角降速：全向底盘在 7 m/s² 加速度下允许平顺高速过弯，避免 45° 折角被压到 0.7 m/s。
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°），小于它不降速
+        turn_angle_saturation: 1.30                     # 转角饱和值（弧度，约 75°）
+        min_turn_vel: 0.12                              # 地板绝对速度（比例 > 0 时不生效）
+        min_turn_vel_ratio: 0.35                        # 转角速度地板 = 比例 × v_max
+        decay_power: 1.2                                # 转角衰减指数
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
         terminal_speed: 0.8                             # 仅视野截断且制动延伸已验证时保留；目标/地图/障碍边界停稳

@@ -183,6 +183,56 @@ bool YAstar::lineInObsticle(const Eigen::Vector2f& start, const Eigen::Vector2f&
     return false;
 }
 
+bool YAstar::lineBlockedForSimplify(const Eigen::Vector2f& start, const Eigen::Vector2f& end) {
+    int x0 = static_cast<int>((start.x() - originPos.x()) / mapping);
+    int y0 = static_cast<int>((start.y() - originPos.y()) / mapping);
+    int x1 = static_cast<int>((end.x() - originPos.x()) / mapping);
+    int y1 = static_cast<int>((end.y() - originPos.y()) / mapping);
+    if (x0 < 0 || x1 < 0 || y0 < 0 || y1 < 0 ||
+        x0 >= occMap.cols() || x1 >= occMap.cols() ||
+        y0 >= occMap.rows() || y1 >= occMap.rows()) {
+        return true;
+    }
+
+    const bool useCost =
+        costMap.rows() == occMap.rows() && costMap.cols() == occMap.cols();
+    const float c0 = useCost ? costMap(y0, x0) : 1.0f;
+    const float c1 = useCost ? costMap(y1, x1) : 1.0f;
+    const bool checkCost = useCost && std::isfinite(c0) && std::isfinite(c1);
+    // 对应 1 + 0.5/(0.1 + 0.20) ≈ 2.67：开阔区化简保持距内切边界 >= 0.20 m；
+    // 窄通道两端自身代价已更高，沿端点线性包络放行直行段，同时拦截斜切拐角。
+    constexpr float kSimplifyOpenMaxCost = 2.67f;
+
+    int dx = std::abs(x1 - x0), dy = std::abs(y1 - y0);
+    int sx = (x0 < x1) ? 1 : -1;
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx - dy;
+    const int totalSteps = std::max(dx, dy);
+    int step = 0;
+
+    while (true) {
+        if (isInObstacle(x0, y0)) return true;
+        if (checkCost) {
+            const float t = totalSteps > 0 ? static_cast<float>(step) / static_cast<float>(totalSteps) : 0.0f;
+            const float limit = std::max(kSimplifyOpenMaxCost, (1.0f - t) * c0 + t * c1);
+            if (costMap(y0, x0) > limit + 1e-3f) return true;
+        }
+        if (x0 == x1 && y0 == y1) break;
+
+        int e2 = 2 * err;
+        if (e2 > -dy) {
+            err -= dy;
+            x0 += sx;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y0 += sy;
+        }
+        ++step;
+    }
+    return false;
+}
+
 bool YAstar::pointInObsticle(float x, float y) {
     int x0 = static_cast<int>((x - originPos.x()) / mapping);
     int y0 = static_cast<int>((y - originPos.y()) / mapping);
@@ -207,7 +257,7 @@ std::vector<Eigen::Vector2f> YAstar::simplifyPathDP(std::vector<Eigen::Vector2f>
         return oppath;
     }
 
-    bool isInObstacle = lineInObsticle(path[index0], path[index1]);
+    bool isInObstacle = lineBlockedForSimplify(path[index0], path[index1]);
 
     float maxDistance = 0;
     int maxIndex = index0;
@@ -262,7 +312,7 @@ std::vector<Eigen::Vector2f> YAstar::simplifyPathHypot(const std::vector<Eigen::
         const auto& start = original_path[current_index];
         const auto& end = original_path[next_index];
 
-        if (!lineInObsticle(start, end)) {
+        if (!lineBlockedForSimplify(start, end)) {
             // 线段安全，尝试延伸到更远点
             next_index++;
         }

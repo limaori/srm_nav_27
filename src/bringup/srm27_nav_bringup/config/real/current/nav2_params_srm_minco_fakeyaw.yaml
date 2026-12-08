@@ -844,17 +844,15 @@ controller_server:
         # 已废弃：旧实现按逐点方向变化线性插值降速，代码不再读取（保留键名只为兼容旧配置）。
         # 本项目输入是**平滑后的密集路径**，重采样 0.1 m 时逐点夹角只有 1° 量级，
         # `angle / corner_angle_threshold` 恒 < 1，所以这个比例改了一直"没效果"。
-        corner_speed_ratio: 0.45                        # （已废弃，不生效）
         # 转角降速（2026-11-26 对齐 navi_minco_bit 的 turn_angle_*，衰减式逐字一致）：
         #   v_local = min_vel + (v_max - min_vel) * exp(-ratio * decay_power)
         #   ratio   = (min(angle, saturation) - deadzone) / saturation
         # 转角在"弦长窗口"上量（本项目扩展，用前后各半窗的弦夹角代替稀疏顶点角）。
-        # 地板用比例写法（0.23 ≈ 参考工程 0.7/3.0），因为本车速度档会在 0.5~3.5 m/s 之间切换。
-        turn_angle_deadzone: 0.10                       # 转角死区（弧度），小于它不降速
-        turn_angle_saturation: 0.80                     # 转角饱和值（弧度）
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°），小于它不降速
+        turn_angle_saturation: 1.30                     # 转角饱和值（弧度，约 75°）
         min_turn_vel: 0.12                              # 地板绝对速度（比例 > 0 时不生效）
-        min_turn_vel_ratio: 0.23                        # 地板 = 比例 × v_max
-        decay_power: 1.6                                # 衰减指数
+        min_turn_vel_ratio: 0.35                        # 地板 = 比例 × v_max
+        decay_power: 1.2                                # 衰减指数
         corner_chord_window: 0.40                       # 量转角用的弦长窗口（米）
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
