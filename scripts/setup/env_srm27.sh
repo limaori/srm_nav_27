@@ -98,7 +98,8 @@ fi
 _srm27_gtsam_prefix=""
 for _cand in "${SRM27_GTSAM_PREFIX:-}" "$HOME/.local/gtsam-4.2.0" \
              "$_SRM27_WS_DIR/.deps/gtsam-4.2.0" \
-             "$_SRM27_WS_DIR/.deps/gtsam-4.2.0/opt/ros/humble"; do
+             "$_SRM27_WS_DIR/.deps/gtsam-4.2.0/opt/ros/humble" \
+             "/opt/ros/humble"; do
   [ -n "$_cand" ] || continue
   if [ -f "$_cand/lib/cmake/GTSAM/GTSAMConfig.cmake" ]; then
     _srm27_gtsam_prefix="$_cand"

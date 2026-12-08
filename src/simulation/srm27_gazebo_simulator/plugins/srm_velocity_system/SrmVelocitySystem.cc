@@ -14,8 +14,11 @@
 
 #include "SrmVelocitySystem.hh"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
+#include <optional>
 #include <mutex>
 #include <string>
 
@@ -39,6 +42,9 @@
 #include <ignition/plugin/Register.hh>
 #include <ignition/transport/Node.hh>
 #include <sdf/Element.hh>
+#include <rclcpp/rclcpp.hpp>
+#include <srm27_minco_interfaces/msg/passage_heading.hpp>
+#include <srm27_minco_interfaces/msg/passage_heading_feedback.hpp>
 
 namespace srm27
 {
@@ -51,6 +57,94 @@ class SrmVelocitySystemPrivate
 {
   /// \brief 输入缓存与超时判定使用的最近一次命令时间。
   public: void OnCmdVel(const ignition::msgs::Twist &_msg);
+  public: void ClearCommands();
+  public: ignition::msgs::Twist CommandAt(const ignition::gazebo::UpdateInfo &_info);
+
+  using Heading = srm27_minco_interfaces::msg::PassageHeading;
+  using Feedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
+  public: rclcpp::Context::SharedPtr rosContext;
+  public: rclcpp::Node::SharedPtr headingNode;
+  public: rclcpp::Subscription<Heading>::SharedPtr headingSub;
+  public: rclcpp::Publisher<Feedback>::SharedPtr headingPub;
+
+  public: uint64_t headingRequestId{0};
+  public: int64_t headingSampleNs{0};
+  public: int64_t headingFeedbackPubNs{0};
+  public: double headingIntegral{0.0};
+  public: double gimbalLowerProgress{0.0};
+  public: bool headingAligned{false};
+  public: bool lastReadyPublished{false};
+  public: std::optional<Heading> latestHeadingReq;
+  public: std::optional<double> SampleHeading(
+      std::chrono::steady_clock::duration now, double yaw, double yawRate)
+  {
+    if (!headingSub) {return std::nullopt;}
+    Heading req;
+    rclcpp::MessageInfo info;
+    while (headingSub->take(req, info)) {
+      latestHeadingReq = req;
+    }
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+    const double dt = headingSampleNs > 0 ? std::clamp((ns - headingSampleNs) * 1e-9, 0.0, 0.05) : 0.002;
+    headingSampleNs = ns;
+    constexpr double kGimbalActuationTime = 0.15;
+
+    bool active = false;
+    if (latestHeadingReq) {
+      const auto age = ns - rclcpp::Time(latestHeadingReq->stamp).nanoseconds();
+      active = latestHeadingReq->enabled && std::isfinite(latestHeadingReq->yaw) &&
+        age >= -50000000 && age <= 250000000;
+    }
+    if (!active) {
+      headingAligned = false;
+      headingIntegral = 0.0;
+      lastReadyPublished = false;
+      gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
+      return std::nullopt;
+    }
+
+    const auto & activeReq = *latestHeadingReq;
+    const bool wantLower = activeReq.lower_gimbal;
+    if (wantLower) {
+      gimbalLowerProgress = std::min(1.0, gimbalLowerProgress + dt / kGimbalActuationTime);
+    } else {
+      gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
+    }
+    const double error = std::remainder(activeReq.yaw - yaw, 2.0 * M_PI);
+    const bool newRequest = activeReq.request_id != headingRequestId;
+    if (newRequest) {
+      headingAligned = false;
+      headingIntegral = 0.0;
+      headingRequestId = activeReq.request_id;
+    }
+    if (std::abs(error) < 0.015) {
+      headingIntegral = 0.0;
+    } else if (std::abs(error) < 0.35) {
+      // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
+      headingIntegral = std::clamp(headingIntegral + 2.5 * error * dt, -0.50, 0.50);
+    }
+    // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
+    headingAligned = std::abs(error) < 0.05 &&
+      (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
+    const bool gimbalLowered = gimbalLowerProgress >= 0.99;
+    const bool ready = headingAligned && (!wantLower || gimbalLowered);
+    const double wzCmd = std::clamp(5.5 * error + headingIntegral - 0.32 * yawRate, -4.5, 4.5);
+
+    // 50 Hz（或状态跃迁时立刻）回报统一就绪状态；闭环力矩在 500 Hz 物理步直接施加。
+    if (newRequest || ready != lastReadyPublished || (ns - headingFeedbackPubNs) >= 20000000) {
+      headingFeedbackPubNs = ns;
+      lastReadyPublished = ready;
+      Feedback feedback;
+      feedback.stamp = rclcpp::Time(ns, RCL_ROS_TIME);
+      feedback.request_id = activeReq.request_id;
+      feedback.aligned = headingAligned;
+      feedback.gimbal_lowered = gimbalLowered;
+      feedback.ready = ready;
+      feedback.yaw_rate_command = wzCmd;
+      headingPub->publish(feedback);
+    }
+    return wzCmd;
+  }
 
   /// \brief 输出真值里程计。
   public: void UpdateOdometry(
@@ -78,23 +172,22 @@ class SrmVelocitySystemPrivate
   public: ignition::gazebo::Entity modelEntity{
     ignition::gazebo::kNullEntity};
 
-  /// \brief 输入缓存互斥锁。
+  public: using SimDuration = std::chrono::steady_clock::duration;
+
+  /// \brief 接收线程只保存待采样命令，物理线程以仿真时间排队和执行。
   public: std::mutex targetVelMutex;
-
-  /// \brief 最新的速度命令（车体系，x 前 y 左 z 上）。
-  public: ignition::msgs::Twist targetVel;
-
-  /// \brief 最近一次收到命令的仿真时间。
-  public: std::chrono::steady_clock::duration lastCommandSimTime{0};
+  public: std::optional<ignition::msgs::Twist> incoming;
+  public: std::deque<std::pair<SimDuration, ignition::msgs::Twist>> pending;
+  public: ignition::msgs::Twist applied;
+  public: std::optional<SimDuration> lastReceived;
+  public: SimDuration previousStep{};
+  public: SimDuration actuationDelay{};
 
   /// \brief 翻车检测：开始倾斜的时刻（仿真时间），0 表示未倾斜。
   public: std::chrono::steady_clock::duration flipSimTime{0};
 
   /// \brief 翻车检测：是否已在持续倾斜状态。
   public: bool flipping{false};
-
-  /// \brief 是否已经收到过至少一条命令。
-  public: bool commandReceived{false};
 
   /// \brief 命令超时（秒），<= 0 表示不启用超时清零。
   public: double commandTimeout{0.1};
@@ -103,10 +196,14 @@ class SrmVelocitySystemPrivate
   public: double driveMass{0.0};
 
   /// \brief 平移速度的一阶响应时间（秒），可由 SDF 的 speed_response_time 覆盖。
-  public: double speedResponseTime{0.025};
+  public: double speedResponseTime{0.0};
 
   /// \brief 驱动力除以整车质量的上限（m/s²），可由 max_drive_acceleration 覆盖。
-  public: double maxDriveAcceleration{12.0};
+  public: double maxDriveAcceleration{0.0};
+  public: double brakingDeceleration{0.0};
+  public: double yawResponseTime{0.0};
+  public: double maxYawAcceleration{0.0};
+  public: double yawInertia{0.0};
 
   /// \brief 真值里程计发布频率（Hz）。
   public: double odomPublishFrequency{50.0};
@@ -121,13 +218,10 @@ class SrmVelocitySystemPrivate
   public: bool odomPublishInitialized{false};
 
   /// \brief 里程计 frame_id。
-  public: std::string odomFrameId{"odom"};
+  public: std::string odomFrameId{"gazebo_world"};
 
   /// \brief 里程计 child_frame_id。
   public: std::string odomChildFrameId{"base_link"};
-
-  /// \brief 是否已经打过一次超时清零日志，避免刷屏。
-  public: bool timeoutLogged{false};
 
   /// \brief 云台关节实体（<gimbal_joint>，默认 gimbal_yaw_joint）。
   public: ignition::gazebo::Entity gimbalJoint{
@@ -199,12 +293,19 @@ void SrmVelocitySystem::Configure(
     return;
   }
 
+  const auto pivot = ignition::gazebo::worldPose(this->dataPtr->chassisLink, _ecm);
   for (const auto link : model.Links(_ecm))
   {
     const auto *inertial = _ecm.Component<ignition::gazebo::components::Inertial>(link);
     if (inertial)
     {
-      this->dataPtr->driveMass += inertial->Data().MassMatrix().Mass();
+      const double mass = inertial->Data().MassMatrix().Mass();
+      this->dataPtr->driveMass += mass;
+      const auto pose = ignition::gazebo::worldPose(link, _ecm);
+      const auto center = pose.Pos() + pose.Rot().RotateVector(inertial->Data().Pose().Pos());
+      const auto offset = pivot.Rot().RotateVectorReverse(center - pivot.Pos());
+      this->dataPtr->yawInertia += inertial->Data().Moi()(2, 2) +
+          mass * (offset.X() * offset.X() + offset.Y() * offset.Y());
     }
   }
   if (!std::isfinite(this->dataPtr->driveMass) || this->dataPtr->driveMass <= 0.0)
@@ -228,26 +329,40 @@ void SrmVelocitySystem::Configure(
   {
     this->dataPtr->commandTimeout = _sdf->Get<double>("command_timeout");
   }
-  // 非法动力学参数回退到已验证的插件默认值。
+  // 动力学由车模生成的 SDF 提供，拒绝缺项，避免控制器和执行端使用不同标定。
   const auto configurePositive = [&](const char *name, double &value)
   {
-    if (!_sdf || !_sdf->HasElement(name))
+    value = _sdf && _sdf->HasElement(name) ? _sdf->Get<double>(name) : 0.0;
+    if (!std::isfinite(value) || value <= 0.0)
     {
+      ignerr << "SrmVelocitySystem: " << name << " 必须为正有限数，速度插件停用。"
+             << std::endl;
+      return false;
+    }
+    return true;
+  };
+  if (!configurePositive("speed_response_time", this->dataPtr->speedResponseTime) ||
+      !configurePositive("max_drive_acceleration", this->dataPtr->maxDriveAcceleration) ||
+      !configurePositive("braking_deceleration", this->dataPtr->brakingDeceleration) ||
+      !configurePositive("yaw_response_time", this->dataPtr->yawResponseTime) ||
+      !configurePositive("max_yaw_acceleration", this->dataPtr->maxYawAcceleration))
+  {
+    this->dataPtr->chassisLink = ignition::gazebo::kNullEntity;
+    return;
+  }
+  if (_sdf && _sdf->HasElement("actuation_delay"))
+  {
+    const double seconds = _sdf->Get<double>("actuation_delay");
+    if (!std::isfinite(seconds) || seconds < 0.0 ||
+        (this->dataPtr->commandTimeout > 0.0 && seconds >= this->dataPtr->commandTimeout))
+    {
+      ignerr << "SrmVelocitySystem: 执行延迟必须非负且小于命令超时，速度插件停用。" << std::endl;
+      this->dataPtr->chassisLink = ignition::gazebo::kNullEntity;
       return;
     }
-    const double configured = _sdf->Get<double>(name);
-    if (std::isfinite(configured) && configured > 0.0)
-    {
-      value = configured;
-    }
-    else
-    {
-      ignwarn << "SrmVelocitySystem: " << name << " 必须为正有限数，使用默认值 "
-              << value << std::endl;
-    }
-  };
-  configurePositive("speed_response_time", this->dataPtr->speedResponseTime);
-  configurePositive("max_drive_acceleration", this->dataPtr->maxDriveAcceleration);
+    this->dataPtr->actuationDelay = std::chrono::duration_cast<SrmVelocitySystemPrivate::SimDuration>(
+        std::chrono::duration<double>(seconds));
+  }
   if (_sdf && _sdf->HasElement("odom_publish_frequency"))
   {
     this->dataPtr->odomPublishFrequency =
@@ -328,6 +443,19 @@ void SrmVelocitySystem::Configure(
     }
   }
 
+  if (_sdf->Get<bool>("passage_alignment", false).first) {
+    auto & d = *this->dataPtr;
+    d.rosContext = std::make_shared<rclcpp::Context>();
+    d.rosContext->init(0, nullptr);
+    rclcpp::NodeOptions options;
+    options.context(d.rosContext).use_global_arguments(false);
+    d.headingNode = std::make_shared<rclcpp::Node>("chassis_heading", "/" + modelName, options);
+    using Heading = srm27_minco_interfaces::msg::PassageHeading;
+    using Feedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
+    d.headingSub = d.headingNode->create_subscription<Heading>("passage/heading_request", 1,
+        [](Heading::ConstSharedPtr) {});
+    d.headingPub = d.headingNode->create_publisher<Feedback>("passage/heading_feedback", 1);
+  }
   const auto resolvedCommandTopic = modelName + "/" + commandTopic;
   const auto resolvedOdomTopic = modelName + "/" + odomTopic;
 
@@ -357,16 +485,50 @@ void SrmVelocitySystem::Configure(
 void SrmVelocitySystemPrivate::OnCmdVel(const ignition::msgs::Twist &_msg)
 {
   std::lock_guard<std::mutex> lock(this->targetVelMutex);
-  // 诊断（节流）：每秒至多 1 条，确认 ign 链路是否把指令送达插件。
-  static std::chrono::steady_clock::time_point lastLog;
-  const auto now = std::chrono::steady_clock::now();
-  if (now - lastLog > std::chrono::seconds(1))
+  this->incoming = _msg;
+}
+
+void SrmVelocitySystemPrivate::ClearCommands()
+{
+  this->incoming.reset();
+  this->pending.clear();
+  this->applied.Clear();
+  this->lastReceived.reset();
+}
+
+ignition::msgs::Twist SrmVelocitySystemPrivate::CommandAt(
+    const ignition::gazebo::UpdateInfo &_info)
+{
+  std::lock_guard<std::mutex> lock(this->targetVelMutex);
+  const auto now = _info.simTime;
+  if (_info.paused || now < this->previousStep)
   {
-    lastLog = now;
-    ignmsg << "[srm-vel] 收到指令 vx=" << _msg.linear().x()
-           << " vy=" << _msg.linear().y() << std::endl;
+    this->ClearCommands();
   }
-  this->targetVel = _msg;
+  this->previousStep = now;
+  if (_info.paused)
+  {
+    return this->applied;
+  }
+
+  if (this->incoming)
+  {
+    this->pending.emplace_back(now + this->actuationDelay, std::move(*this->incoming));
+    this->incoming.reset();
+    this->lastReceived = now;
+  }
+  if (this->lastReceived && this->commandTimeout > 0.0 &&
+      now - *this->lastReceived > std::chrono::duration<double>(this->commandTimeout))
+  {
+    this->ClearCommands();
+    ignwarn << "SrmVelocitySystem: 仿真时间内未收到新命令，已清空执行队列。" << std::endl;
+  }
+  while (!this->pending.empty() && this->pending.front().first <= now)
+  {
+    this->applied = std::move(this->pending.front().second);
+    this->pending.pop_front();
+  }
+  return this->applied;
 }
 
 //////////////////////////////////////////////////
@@ -427,53 +589,10 @@ void SrmVelocitySystem::PreUpdate(
     }
   }
 
-  // 暂停时不推进，物理引擎也不会积分；直接清空缓存，恢复后必须重新收到命令
-  // 才会运动，避免沿用暂停前的旧速度。
+  const auto targetVel = this->dataPtr->CommandAt(_info);
   if (_info.paused)
   {
-    std::lock_guard<std::mutex> lock(this->dataPtr->targetVelMutex);
-    this->dataPtr->targetVel.clear_linear();
-    this->dataPtr->targetVel.clear_angular();
-    this->dataPtr->commandReceived = false;
-    this->dataPtr->timeoutLogged = false;
     return;
-  }
-
-  ignition::msgs::Twist targetVel;
-  {
-    std::lock_guard<std::mutex> lock(this->dataPtr->targetVelMutex);
-    // 仿真重置会让 simTime 归零；此时旧命令与旧时间戳都失效。
-    if (this->dataPtr->commandReceived &&
-        _info.simTime < this->dataPtr->lastCommandSimTime)
-    {
-      this->dataPtr->targetVel.clear_linear();
-      this->dataPtr->targetVel.clear_angular();
-      this->dataPtr->commandReceived = false;
-      this->dataPtr->timeoutLogged = false;
-    }
-    targetVel = this->dataPtr->targetVel;
-
-    // 命令超时清零：输入中断后不允许底盘继续按旧速度运动。
-    if (this->dataPtr->commandReceived && this->dataPtr->commandTimeout > 0.0)
-    {
-      const std::chrono::duration<double> sinceLastCommand =
-          _info.simTime - this->dataPtr->lastCommandSimTime;
-      if (sinceLastCommand.count() > this->dataPtr->commandTimeout)
-      {
-        targetVel.clear_linear();
-        targetVel.clear_angular();
-        this->dataPtr->targetVel.clear_linear();
-        this->dataPtr->targetVel.clear_angular();
-        this->dataPtr->commandReceived = false;
-        if (!this->dataPtr->timeoutLogged)
-        {
-          this->dataPtr->timeoutLogged = true;
-          ignwarn << "SrmVelocitySystem: 命令超时 "
-                  << this->dataPtr->commandTimeout
-                  << " s，已清零底盘速度。" << std::endl;
-        }
-      }
-    }
   }
 
   const auto linearVel =
@@ -529,8 +648,7 @@ void SrmVelocitySystem::PreUpdate(
             _ecm, ignition::math::Vector3d::Zero);
         {
           std::lock_guard<std::mutex> lock(this->dataPtr->targetVelMutex);
-          this->dataPtr->targetVel.clear_linear();
-          this->dataPtr->targetVel.clear_angular();
+          this->dataPtr->ClearCommands();
         }
         this->dataPtr->flipping = false;
         ignwarn << "SrmVelocitySystem: 检测到翻车（倾角 "
@@ -583,22 +701,31 @@ void SrmVelocitySystem::PreUpdate(
   {
     // 直接覆盖速度时，物理引擎的加速度漏掉驱动分量，IMU 可能只测到反向摩擦。
     // 用有限推力跟踪速度，让加减速经过物理积分并进入原生 IMU。
+    const auto headingWz = this->dataPtr->SampleHeading(
+        _info.simTime, wpComp->Data().Rot().Yaw(), angularVel.Z());
+    const double effectiveWz = headingWz.value_or(wz);
     const double speedResponseTime = this->dataPtr->speedResponseTime;
-    const double maxDriveAcceleration = this->dataPtr->maxDriveAcceleration;
     ignition::math::Vector3d acceleration(
         (vxBody - linearVel.X()) / speedResponseTime,
         (vyBody - linearVel.Y()) / speedResponseTime, 0.0);
+    const bool braking =
+        acceleration.X() * linearVel.X() + acceleration.Y() * linearVel.Y() < 0.0;
+    const double limit = braking ? this->dataPtr->brakingDeceleration
+                                 : this->dataPtr->maxDriveAcceleration;
     const double norm = acceleration.Length();
-    if (norm > maxDriveAcceleration)
+    if (norm > limit)
     {
-      acceleration *= maxDriveAcceleration / norm;
+      acceleration *= limit / norm;
     }
-    chassisLink.AddWorldForce(_ecm,
-        wpComp->Data().Rot().RotateVector(acceleration) * this->dataPtr->driveMass);
+    // 平移和 yaw 都通过力/力矩由物理引擎积分，保留接触和 IMU 动态响应。
+    const double yawAcceleration = std::clamp(
+        (effectiveWz - angularVel.Z()) / this->dataPtr->yawResponseTime,
+        -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration);
+    const auto rotation = wpComp->Data().Rot();
+    chassisLink.AddWorldWrench(_ecm,
+        rotation.RotateVector(acceleration) * this->dataPtr->driveMass,
+        rotation.RotateVector({0.0, 0.0, this->dataPtr->yawInertia * yawAcceleration}));
   }
-  chassisLink.SetAngularVelocity(
-      _ecm, ignition::math::Vector3d(
-          angularVel.X(), angularVel.Y(), wz));
 
   // 云台匀速自转：每个物理步都写一次 JointVelocityCmd，等价于"恒速电机"。
   // 它与底盘速度完全独立 —— 底盘可以不动、云台照样转（小陀螺的语义）。

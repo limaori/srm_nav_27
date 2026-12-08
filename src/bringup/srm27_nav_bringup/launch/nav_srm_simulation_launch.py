@@ -14,7 +14,7 @@
 
 """SRM 仿真导航入口。
 
-数据流（**唯一**链路：fakeyaw 迁移 + 云台系，`wz` 与导航完全解耦）::
+数据流（fakeyaw 转换平移，独立输入底盘角速度）::
 
     MINCO/Nav2（gimbal_yaw_fake，只出 vx/vy）──cmd_vel_nav_fake──► fake_vel_transform
         ──cmd_vel_nav_body──► srm_cmd_mux ◄── rotation_cmd（决策层底盘 wz）
@@ -24,7 +24,8 @@
 2026-11-12：仿真与实车链对齐（云台系）。导航的"车"是云台 `gimbal_yaw`：
 `odom -> gimbal_yaw` 只依赖固定外参，TF 树反过来（URDF `gimbal_is_root:=true`）。
 导航**只出平移**（`yaw_policy.mode=xy_only`），底盘 `wz` 由决策层发
-`rotation_cmd`，在 `srm_cmd_mux` 里合成 —— 不经过 MINCO，也不经过平滑器。
+`rotation_cmd`，在 `srm_cmd_mux` 里合成。有窄段配置时，`passage_rotation` 先仲裁
+决策自转与 MINCO 通道对正请求。
 云台系导航必须走 fakeyaw 转换（`use_fakeyaw_transform:=False` 会直接报错）。
 
 两个开关必须与参数文件一致，本入口按 `params_file` 的文件名给出默认值，并在启动时
@@ -39,8 +40,8 @@
   gimbal_yaw_fake（与 odom 平行、朝向稳定）；定位与里程计用真实云台 gimbal_yaw。
 * 速度出口由 `cmd_vel_nav_topic` 决定，再由 srm_cmd_mux 合成 cmd_vel_sim；底盘执行由
   srm27_gazebo_simulator 的 SRM 速度插件负责（`velocity_command_frame:=gimbal`）。
-* 通过 start_simulation / start_chassis_control 选择是否由本入口一并拉起仿真与
-  底盘控制链路；默认由 scripts/bringup/start_sim_nav.sh 分标签页启动。
+* 本入口默认同时启动 Gazebo 和底盘控制。脚本分标签页启动 Gazebo 时传
+  start_simulation:=False，确保仿真实例只有一个。
 
 用法：
   ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py \\
@@ -48,13 +49,14 @@
 
   # 云台系迁移链路（空场 + 真值里程计）
   ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py \\
-    params_file:=.../nav2_params_srm_fakeyaw.yaml
+    truth_odom:=True params_file:=.../nav2_params_srm_fakeyaw.yaml
 """
 
 import math
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 import yaml
 
@@ -75,7 +77,8 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
-from srm27_robot_description import load_geometry
+from srm27_robot_description import load_geometry, sim_control
+from srm27_robot_description.model_builder import yaw_origin
 from srm27_gazebo_simulator.scene import Scene, load_yaml, select_scene
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
@@ -83,9 +86,18 @@ from srm27_gazebo_simulator.scene import Scene, load_yaml, select_scene
 _SCRIPTS_DIR = os.path.join(
     get_package_prefix("srm27_nav_tools"), "lib", "srm27_nav_tools"
 )
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_PASSAGE_SCRIPTS_DIR = os.path.join(
+    get_package_prefix("srm27_passage"), "lib", "srm27_passage"
+)
+for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
+    if _dir not in sys.path:
+        sys.path.insert(0, _dir)
 
+from srm_passage import (  # noqa: E402
+    configure_passage_goal_recovery,
+    configure_passages,
+    passage_spin_guard_node,
+)
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
 
 #: fakeyaw 迁移链上 Nav2 的输出话题（fake_vel_transform 的输入）。
@@ -108,6 +120,12 @@ def _resolve_simulation_scene(context):
         config_file=settings["sim_config_file"], require_map=not _as_bool(settings["slam"]))
     values = {"world": selected.world, "map": str(selected.map_file or ""),
               "sim_config_file": str(selected.scene.path)}
+    has_passages = bool(selected.scene.data.get("passage_model"))
+    if has_passages and not settings["mux_spin_topic"]:
+        raise ValueError("狗洞地图需要 rotation_cmd 输入以仲裁底盘航向")
+    values["passage_rotation_enabled"] = str(has_passages)
+    values["selected_spin_topic"] = (
+        "passage/rotation_cmd" if has_passages else settings["mux_spin_topic"])
     for axis, value in zip(("x", "y", "yaw"), selected.origin):
         name = f"map_to_odom_{axis}"
         values[name] = settings[name] or str(value)
@@ -120,6 +138,81 @@ def _resolve_simulation_scene(context):
         prior = Path(share) / "maps" / "pcd" / f"{map_name}_mapframe.pcd"
         legacy_prior = Path(bringup) / "pcd" / "simulation" / f"{selected.world}.pcd"
         values["prior_pcd_file"] = str(prior if prior.is_file() else legacy_prior)
+    lio = _as_bool(settings["use_lio_odometry"])
+    gicp = _as_bool(settings["use_pcd_localization"])
+    slam = _as_bool(settings["slam"])
+    truth = _as_bool(settings["truth_odom"])
+    backend = _as_bool(settings["use_zlocalization_backend"])
+    prior = _as_bool(settings["zlocalization_prior_enabled"])
+    values.update(use_lio_odometry=str(lio), use_pcd_localization=str(gicp), slam=str(slam),
+                  use_zlocalization_backend=str(backend))
+    if sum((lio, gicp, slam, truth)) > 1:
+        raise ValueError("truth_odom、use_lio_odometry、use_pcd_localization、slam 互斥")
+    if backend and (not lio or settings["odometry_frontend"] != "zlio"):
+        raise ValueError("定位后端要求 use_lio_odometry:=True 和 odometry_frontend:=zlio")
+    if not backend and (any(_as_bool(settings[name]) for name in (
+            "zlocalization_prior_enabled", "zlocalization_prior_initialization_only",
+            "zlocalization_loop_enabled", "zlocalization_uwb_enabled")) or any(
+                settings[name] for name in ("zlocalization_prior_map", "zlocalization_backend_config",
+                                            "zlocalization_trajectory_directory"))):
+        raise ValueError("先验地图、回环、UWB 和后端配置要求 use_zlocalization_backend:=True")
+    if _as_bool(settings["zlocalization_prior_initialization_only"]) and not prior:
+        raise ValueError("zlocalization_prior_initialization_only 需要启用先验定位")
+    if lio and settings["odometry_frontend"] == "zlio":
+        get_package_prefix("frontend")
+        lidar = load_geometry()["lidar"]
+        zlio = load_yaml(settings["zlio_config"])
+        zlio["sensor"].update(minimum_range=float(lidar["range_min"]),
+                              maximum_range=float(lidar["range_max"]))
+        zlio["sensor"]["body_from_lidar"]["translation"] = [0.0, 0.0, float(lidar.get("scan_offset_z", 0.03))]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as stream:
+            yaml.safe_dump(zlio, stream)
+            values["zlio_config"] = stream.name
+        values["zlio_body_frame"] = lidar["link_name"]
+    if backend:
+        backend_share = Path(get_package_share_directory("srm27_zlocalization_backend"))
+        bundle = settings["zlocalization_prior_map"] or selected.prior_bundle(Path(share) / "maps")
+        if prior:
+            if not bundle:
+                raise ValueError("场景没有配套先验地图包；请指定 zlocalization_prior_map 或显式选择对照模式")
+            bundle = Path(bundle)
+            if (not bundle.is_absolute() or not (bundle / "keyframes.txt").is_file()
+                    or not (bundle / "sc_descriptors.bin").is_file()
+                    or not (bundle / "clouds").is_dir()):
+                raise ValueError(f"先验地图包不完整: {bundle}")
+            values["zlocalization_prior_map"] = str(bundle)
+        if not settings["zlocalization_backend_config"]:
+            geometry = load_geometry()
+            lidar = geometry["lidar"]
+            yaw_xyz = yaw_origin(geometry)
+            # 后端 body 使用与雷达刚性连接的云台，外参符号按 BodyTransform 的定义。
+            profile = {
+                "extends": str(backend_share / "config/srm27_localization_sim.yaml"),
+                "common": {
+                    "body": {
+                        "frame": "gimbal_yaw",
+                        "offset": dict(zip(("x", "y", "z"),
+                                           (a - b for a, b in zip(yaw_xyz, lidar["xyz"])))),
+                        "rotation": dict(zip(("roll_deg", "pitch_deg", "yaw_deg"),
+                                             map(math.degrees, lidar["rpy"]))),
+                    },
+                    "scan_context": {"lidar_height": float(lidar["xyz"][2])},
+                },
+            }
+            # 场地标定的出生点只给首次几何配准提供搜索初值。
+            if prior and selected.paired and selected.prior_bundle(Path(share) / "maps"):
+                robot = selected.scene.data["robot"]
+                profile["startup_hint"] = {
+                    "enabled": True, "force_until_matched": False,
+                    "x": float(values["map_to_odom_x"]), "y": float(values["map_to_odom_y"]),
+                    "z": float(robot["z"]) + yaw_xyz[2],
+                    "yaw_deg": math.degrees(float(values["map_to_odom_yaw"])),
+                }
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as stream:
+                yaml.safe_dump(profile, stream)
+                values["zlocalization_backend_config"] = stream.name
+        elif not Path(settings["zlocalization_backend_config"]).is_file():
+            raise ValueError(f"定位后端配置不存在: {settings['zlocalization_backend_config']}")
     trajectory_source = settings["trajectory_source"]
     if selected.paired and not trajectory_source:
         trajectory_source = selected.scene.data.get("trajectory_source", "")
@@ -222,11 +315,13 @@ def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
                 "两者必须同时是 gimbal_yaw_fake（fake_vel_transform 转一次），"
                 "否则会重复旋转或完全不旋转。"
             )
+    spin_input = LaunchConfiguration(
+        "selected_spin_topic", default=LaunchConfiguration("mux_spin_topic")).perform(context)
     messages.append(
-        "[速度链] 导航 → fakeyaw 转换（云台系；导航只出平移，wz 归决策层）:\n"
+        "[速度链] 导航 → fakeyaw 转换（云台系）:\n"
         f"    Nav2[{cmd_vel_nav_topic}] → fake_vel_transform"
-        f"[{mux_nav_topic}] → srm_cmd_mux ◄─ rotation_cmd（决策层 wz）"
-        " → cmd_vel_sim → Gazebo\n"
+        f"[{mux_nav_topic}] → srm_cmd_mux → cmd_vel_sim → Gazebo\n"
+        f"    srm_cmd_mux 角速度输入：{spin_input or '导航输入'}\n"
         "    TF owner: odom->gimbal_yaw = 定位/真值里程计；"
         "gimbal_yaw->gimbal_yaw_fake = fake_vel_transform"
     )
@@ -307,7 +402,12 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 / max(1, rings - 1),
             )
         if "point_lio" in config:
-            mapping = config["point_lio"]["ros__parameters"]["mapping"]
+            point_lio = config["point_lio"]["ros__parameters"]
+            if "preprocess" in point_lio:
+                point_lio["preprocess"].update(scan_rate=int(lidar["update_rate"]),
+                                               scan_line=int(lidar["vertical_samples"]),
+                                               blind=float(lidar["range_min"]))
+            mapping = point_lio["mapping"]
             roll, pitch, _ = lidar["rpy"]
             g = float(mapping.get("acc_norm", 9.81))
             gravity = [g * math.sin(pitch), -g * math.cos(pitch) * math.sin(roll),
@@ -315,6 +415,13 @@ class SimPlannerSmootherParams(RewrittenYaml):
             mapping.update(gravity=gravity, gravity_init=list(gravity),
                            extrinsic_T=[0.0, 0.0, lidar.get("scan_offset_z", 0.03)])
 
+        bridge = _find_node_section(config, "zlio_bridge")
+        if bridge is not None:
+            bridge["lidar_frame"] = lidar["link_name"]
+        control = sim_control(geometry)
+        fake = _find_node_section(config, "fake_vel_transform")
+        if fake is not None:
+            fake["actuation_delay"] = control["sim_actuation_delay"]
         collision = geometry["collision"]
         body_radius = collision["envelope_radius"]
         clearance_radius = scene_config.get("navigation_clearance_radius", body_radius)
@@ -324,7 +431,11 @@ class SimPlannerSmootherParams(RewrittenYaml):
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
         if "safety" in follow:
             safety = follow["safety"]
-            safety["robot_radius"] = clearance_radius
+            safety.update(
+                robot_radius=clearance_radius,
+                braking_deceleration=control["sim_braking_deceleration"],
+                reaction_latency=round(control["sim_actuation_delay"] + control["sim_reaction_margin"], 9),
+            )
             radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
             if "recovery" in follow:
                 follow["recovery"].update(stuck_clearance=radius,
@@ -342,6 +453,12 @@ class SimPlannerSmootherParams(RewrittenYaml):
 
         if trajectory_source:
             follow["trajectory_source"] = trajectory_source
+
+        if passages := scene_config.get("passage_model"):
+            if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
+                raise ValueError("过洞需要本入口同时启动底盘控制")
+            configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
+                               float(scene_config.get("passage_static_half_width", 0.0)))
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
@@ -396,6 +513,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 "$(find-pkg-share srm27_nav_bringup)/nav2_bt/"
                 "navigate_through_poses_w_smoothing.xml")
 
+        if scene_config.get("passage_model"):
+            configure_passage_goal_recovery(config)
         with open(path, "w", encoding="utf-8") as stream:
             yaml.safe_dump(config, stream)
         return path
@@ -448,8 +567,7 @@ def generate_launch_description():
     run_immediately = LaunchConfiguration("run_immediately")
     start_chassis_control = LaunchConfiguration("start_chassis_control")
 
-    # 空场调试用的真值里程计：三种定位模式都不启用时，由仿真真值提供
-    # odom -> gimbal_yaw。三种定位模式下由 Point-LIO / GICP / SLAM 提供。
+    # 仅在显式真值模式下用 Gazebo 里程计发布 odom -> gimbal_yaw。
     use_ground_truth_odometry = PythonExpression([
         "not ", slam, " and not ", use_pcd_localization,
         " and not ", use_lio_odometry,
@@ -472,12 +590,12 @@ def generate_launch_description():
         "else 'xy_only')",
     ])
 
-    # 云台自转：auto = 跟随航向策略（仅在 mux 单输入 + spin 的 A/B 下 = 2.0，其余 0）。
+    # 全链启动时由门控在定位可用后放开云台。
     gimbal_rate_arg = LaunchConfiguration("gimbal_spin_rate")
     effective_gimbal_rate = PythonExpression([
-        "'2.0' if ('", gimbal_rate_arg, "' == 'auto' and '", effective_yaw_mode,
-        "' == 'spin') else ('0.0' if '", gimbal_rate_arg, "' == 'auto' else '",
-        gimbal_rate_arg, "')",
+        "(('-1.0' if ", use_zlocalization_backend,
+        " else ('2.0' if '", effective_yaw_mode, "' == 'spin' else '0.0'))",
+        " if '", gimbal_rate_arg, "' == 'auto' else '", gimbal_rate_arg, "')",
     ])
 
     # 判停器：导航只出平移（xy_only），到点时底盘可能仍在自转（决策层小陀螺驻车），
@@ -577,8 +695,7 @@ def generate_launch_description():
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
 
-    # 3.5) LIO 模式专属：云台自转门控（等 Point-LIO 稳定后才开始转）。
-    # 真值里程计模式不需要它 —— 那时转速由 SDF 直接交给仿真插件，起来就转。
+    # LIO 里程计和 map -> odom 就绪后允许云台自转。真值模式由 SDF 直接驱动关节。
     start_gimbal_spin_gate = Node(
         # IfCondition 接受 'True'/'true'/'1'，与脚本传入的写法兼容。
         condition=IfCondition(use_lio_odometry),
@@ -589,8 +706,6 @@ def generate_launch_description():
         namespace=namespace,
         parameters=[
             {"use_sim_time": use_sim_time},
-            # 必须显式声明类型：gimbal_spin_rate 可能是 'auto'，直接塞字符串会让
-            # 节点的 double 参数声明抛 InvalidParameterTypeException（实测节点当场退出）。
             {
                 "spin_rate": ParameterValue(
                     effective_gimbal_rate, value_type=float
@@ -598,6 +713,7 @@ def generate_launch_description():
             },
             {"odometry_topic": "lidar_odometry"},
             {"command_topic": "cmd_gimbal_vel"},
+            {"require_map_to_odom": ParameterValue(use_zlocalization_backend, value_type=bool)},
         ],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
@@ -619,6 +735,8 @@ def generate_launch_description():
             "use_pcd_localization": use_pcd_localization,
             "use_lio_odometry": use_lio_odometry,
             "odometry_frontend": odometry_frontend,
+            "zlio_config": LaunchConfiguration("zlio_config"),
+            "zlio_body_frame": LaunchConfiguration("zlio_body_frame"),
             # 迁移链路：fake_vel_transform 夹在 Nav2 输出与 mux 之间（方案 §4.4）。
             "use_fake_vel_transform": use_fakeyaw_transform,
             "use_velocity_smoother": use_velocity_smoother,
@@ -671,8 +789,13 @@ def generate_launch_description():
             "nav_topic": mux_nav_topic,
             # 决策层底盘自转（只取 angular.z）：与实车链同名同义。仿真里
             # --chassis-spin / scripts/manual/spin_control.sh 发的就是这个话题。
-            "spin_topic": mux_spin_topic,
+            "spin_topic": LaunchConfiguration("selected_spin_topic", default=mux_spin_topic),
         }.items(),
+    )
+
+    passage_rotation = passage_spin_guard_node(
+        namespace, use_sim_time, mux_spin_topic, use_zlocalization_backend,
+        IfCondition(LaunchConfiguration("passage_rotation_enabled")),
     )
 
     rviz_cmd = IncludeLaunchDescription(
@@ -686,7 +809,10 @@ def generate_launch_description():
     )
 
     ld = LaunchDescription()
-    ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
+    ld.add_action(DeclareLaunchArgument(
+        "decision_required", default_value="false",
+        description="需要行为树许可时开启。手动发 Nav2 目标默认直接使用 mux 输出。",
+    ))
 
     ld.add_action(
         DeclareLaunchArgument(
@@ -718,11 +844,24 @@ def generate_launch_description():
             description="Use prior-PCD localization instead of a fixed simulation origin",
         )
     )
+    ld.add_action(DeclareLaunchArgument("zlio_body_frame", default_value="front_mid360"))
+    ld.add_action(DeclareLaunchArgument(
+        "zlio_config",
+        default_value=os.path.join(bringup_dir, "config/simulation/zlio_mid360.yaml"),
+        description="仿真 ZLIO 基础配置，装配外参和量程由车模覆盖",
+    ))
+    ld.add_action(DeclareLaunchArgument(
+        "truth_odom", default_value="False",
+        description="显式用 Gazebo 真值定位，供对照及空场测试",
+    ))
     ld.add_action(
         DeclareLaunchArgument(
             "use_lio_odometry",
-            default_value="False",
-            description="Point-LIO odometry without GICP relocalization",
+            default_value=PythonExpression([
+                "not any(v.lower() in ('true', '1', 'yes', 'on') for v in ('",
+                LaunchConfiguration("truth_odom"), "', '", slam, "', '", use_pcd_localization, "'))",
+            ]),
+            description="使用激光惯性里程计；默认与先验定位后端协同",
         )
     )
     ld.add_action(
@@ -758,17 +897,6 @@ def generate_launch_description():
                 bringup_dir, "config", "simulation", "nav2_params_srm_fakeyaw.yaml"
             ),
             description="Full path to the ROS2 parameters file to use for all launched nodes",
-        )
-    )
-    ld.add_action(
-        DeclareLaunchArgument(
-            "gimbal_spin_rate",
-            default_value="auto",
-            description=(
-                "云台匀速自转角速度 (rad/s, 负值反向, 0=不转)。auto = 跟随 yaw_mode："
-                "spin 时 2.0，其它 0。由 SrmVelocitySystem 每个物理步直接施加，云台连同其上的"
-                "雷达匀速转，Point-LIO 直接感知该自转。直接用 ros2 launch 起也不会忘记传。"
-            ),
         )
     )
     ld.add_action(
@@ -905,9 +1033,12 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "use_zlocalization_backend",
-            default_value="False",
+            default_value=PythonExpression([
+                "'", use_lio_odometry, "'.lower() in ('true', '1', 'yes', 'on') and '",
+                odometry_frontend, "' == 'zlio'",
+            ]),
             description=(
-                "用 srm27_zlocalization_backend 发布 map->odom（实验模式，默认关闭）。"
+                "用 srm27_zlocalization_backend 发布 map->odom（默认启用）。"
                 "要求 use_lio_odometry:=True + odometry_frontend:=zlio；先验/回环/UWB 独立选择；"
                 "与 use_pcd_localization / 静态 map->odom / slam 互斥"
             ),
@@ -924,8 +1055,8 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument(
-        "zlocalization_prior_enabled", default_value="False",
-        description="启用先验配准，独立开关，默认关闭",
+        "zlocalization_prior_enabled", default_value=use_zlocalization_backend,
+        description="启用先验配准，默认随定位后端启用",
     ))
     ld.add_action(DeclareLaunchArgument(
         "zlocalization_prior_initialization_only", default_value="False",
@@ -948,7 +1079,7 @@ def generate_launch_description():
             default_value="",
             description=(
                 "先验地图包绝对目录（keyframes.txt + clouds/ + 描述符）。"
-                "由 start_*_nav.sh 的 --zloc-map 传入"
+                "官方配套场景自动选择，也可由 --zloc-map 覆盖"
             ),
         )
     )
@@ -961,8 +1092,8 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "start_simulation",
-            default_value="False",
-            description="是否由本入口一并启动 Gazebo 与 SRM 模型（默认由启动脚本单独拉起）",
+            default_value="True",
+            description="同时启动 Gazebo 与 SRM 模型；外部已经启动时传 False",
         )
     )
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
@@ -973,12 +1104,19 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument("gui", default_value="True"))
-    ld.add_action(DeclareLaunchArgument("run_immediately", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("run_immediately", default_value="True"))
     ld.add_action(
         DeclareLaunchArgument(
             "start_chassis_control",
             default_value="True",
             description="是否启动速度出口 srm_cmd_mux",
+        )
+    )
+    ld.add_action(
+        DeclareLaunchArgument(
+            "gimbal_spin_rate",
+            default_value="auto",
+            description="云台自转速度 (rad/s)，auto 在全链初始化后为 -1.0，0 为锁定",
         )
     )
     # 启动时核对并打印最终速度链与 TF owner（方案 §4.4 的启动日志要求）。
@@ -1009,6 +1147,7 @@ def generate_launch_description():
     ld.add_action(start_simulation_odometry)
     ld.add_action(start_gimbal_spin_gate)
     ld.add_action(bringup_cmd)
+    ld.add_action(passage_rotation)
     ld.add_action(chassis_control_cmd)
     ld.add_action(rviz_cmd)
 

@@ -50,24 +50,24 @@ bool resolveCommandFrame(
 
 Eigen::Vector2d brakingPathLimitedVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _velocity, double _required_clearance,
-  double _braking_deceleration, double _reaction_latency)
+  const Eigen::Vector2d & _velocity, double _required_clearance, double _braking_deceleration,
+  double _reaction_latency)
 {
   const auto here = _esdf.query(_position.x(), _position.y());
   if (!here.valid) {
     return Eigen::Vector2d::Zero();
   }
   const Eigen::Vector2d velocity = clearanceLimitedVelocity(
-    _velocity, here.gradient, here.distance, _required_clearance,
-    _braking_deceleration, _reaction_latency);
+    _velocity, here.gradient, here.distance, _required_clearance, _braking_deceleration,
+    _reaction_latency);
   const double speed = velocity.norm();
   if (speed < 1.0e-6) {
     return velocity;
   }
 
   const Eigen::Vector2d direction = velocity / speed;
-  const double stopping_distance = speed * _reaction_latency +
-    speed * speed / (2.0 * _braking_deceleration);
+  const double stopping_distance =
+    speed * _reaction_latency + speed * speed / (2.0 * _braking_deceleration);
   const double step = 0.5 * _esdf.resolution();
   // If already inside the margin, allow an escape that does not reduce clearance.
   const double clearance = std::min(here.distance, _required_clearance);
@@ -93,7 +93,8 @@ Eigen::Vector2d brakingPathLimitedVelocity(
       }
     }
     const double denominator = _reaction_latency + std::sqrt(
-      _reaction_latency * _reaction_latency + 2.0 * safe_distance / _braking_deceleration);
+                                                     _reaction_latency * _reaction_latency +
+                                                     2.0 * safe_distance / _braking_deceleration);
     const double safe_speed = denominator > 0.0 ? 2.0 * safe_distance / denominator : 0.0;
     return direction * safe_speed;
   }
@@ -102,8 +103,8 @@ Eigen::Vector2d brakingPathLimitedVelocity(
 
 Eigen::Vector2d limitExecutionVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured,
-  double _required_clearance, double _braking_deceleration, double _reaction_latency)
+  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured, double _required_clearance,
+  double _braking_deceleration, double _reaction_latency)
 {
   const Eigen::Vector2d measured_limit = brakingPathLimitedVelocity(
     _esdf, _position, _measured, _required_clearance, _braking_deceleration, _reaction_latency);

@@ -36,7 +36,7 @@ def xyz(path):
     return np.column_stack([cloud[name] for name in "xyz"])
 
 
-def tunnel_geometry(mesh, scene, roof):
+def tunnel_geometry(mesh, scene, roof, vehicle_height):
     """核验横梁真实碰撞表面及其正下方中点的通行判定。"""
     x, y = roof["center_xy_m"]
     x_min, x_max = roof["probe_x_range_m"]
@@ -53,10 +53,13 @@ def tunnel_geometry(mesh, scene, roof):
     col, row = np.floor((xy - nav["origin"][:2]) / nav["resolution"]).astype(int)
     with Image.open(scene / nav["image"]) as grid:
         center_blocked = grid.getpixel((col, grid.height - 1 - row)) == 0
-    if lower_hits or len(upper_hits) != 2 or len(levels) != 3 or not center_blocked:
-        raise ValueError("横梁通道的实体、下方空腔或通行图禁行状态不符合场地标定")
+    if lower_hits or len(upper_hits) != 2 or len(levels) != 3:
+        raise ValueError("横梁通道的实体或下方空腔不符合场地标定")
+    headroom = levels[1] - levels[0]
+    if center_blocked != (headroom < vehicle_height):
+        raise ValueError("横梁中点的通行图与实测净高及投影车高不符")
     return {"lower_horizontal_ray_hits": lower_hits, "roof_face_x_m": upper_hits,
-            "surface_levels_m": levels, "geometric_headroom_m": levels[1] - levels[0],
+            "surface_levels_m": levels, "geometric_headroom_m": headroom,
             "sentry_grid_blocked": center_blocked}
 
 
@@ -81,7 +84,8 @@ def main():
     manifest = json.loads((args.scene / "scene_manifest.json").read_text())
     roof = manifest.get("audit", {}).get("roof")
     if roof:
-        report["ul_tunnel_geometry"] = tunnel_geometry(mesh, args.scene, roof)
+        report["ul_tunnel_geometry"] = tunnel_geometry(
+            mesh, args.scene, roof, manifest["navigation"]["vehicle_height_m"])
     for path in cloud_paths:
         points = xyz(path)
         sample = points[rng.choice(len(points), min(len(points), 10_000), replace=False)]

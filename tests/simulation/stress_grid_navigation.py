@@ -5,19 +5,20 @@ import argparse
 from collections import Counter, defaultdict
 import gzip
 import json
-from math import asin, atan2, cos, hypot, isfinite, sin
+from math import asin, atan2, cos, degrees, hypot, isfinite, sin
 from pathlib import Path
 import subprocess
 import time
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, Twist, TwistStamped
 from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as RosPath
 import numpy as np
+import yaml
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -26,7 +27,10 @@ from rosgraph_msgs.msg import Clock
 from scipy.ndimage import distance_transform_edt
 from sensor_msgs.msg import Imu, JointState, PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
-from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from srm27_minco_interfaces.msg import (
+    MincoPathRequest, MincoTrajectory, PassageHeading, PassageHeadingFeedback,
+)
+from std_msgs.msg import Header, String, UInt32
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -77,18 +81,27 @@ class Trace:
         self.start_wall = time.monotonic()
         self.origin = None
         self.plan = None
+        self.passage_locked = False
+        self.passage_lease_received = 0.0
         self.request_limits = set()
         self.clock = None
         self.clock_leads = []
         self.external_validation_results = Counter()
         self.environment = {}
         self.clock_window = []
-        self.tf_buffer = None
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, node)
+        self.check_zlio = check_zlio
+        self.map_corrections = []
+        self.localization_states = Counter()
+        self.localization_latest = None
         self.lio_frames = []
         self.lio_faults = []
-        self.lio_poses = {}
+        self.map_poses = {}
         self.imu_times = defaultdict(list)
         self.joint_yaw = []
+        self.wheel_motion = []
+        self.subscribe(TwistStamped, "chassis_speed", self.chassis_speed)
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.subscribe(OccupancyGrid, "map", self.static_grid, qos)
         self.subscribe(OccupancyGrid, "local_costmap/costmap", self.local_grid, qos)
@@ -96,10 +109,13 @@ class Trace:
         self.subscribe(Odometry, "odometry", self.navigation_odometry)
         self.subscribe(Odometry, "chassis_odometry_gt", self.truth_sample)
         self.subscribe(TFMessage, "tf", self.tf_sample)
+        self.subscribe(String, "backend_node/localization_state", self.localization_state, qos)
         self.subscribe(PointCloud2, "livox/lidar", lambda m: self.cloud("raw", m))
         self.subscribe(PointCloud2, "velodyne_points", lambda m: self.cloud("converted", m))
         self.subscribe(PointCloud2, "sensor_scan", lambda m: self.cloud("sensor_scan", m))
         self.subscribe(PointCloud2, "registered_scan", lambda m: self.cloud("registered", m))
+        for topic in ("terrain_map", "terrain_map_ext"):
+            self.subscribe(PointCloud2, topic, lambda m, name=topic: self.cloud(name, m))
         self.subscribe(MincoPathRequest, "planning/follow_path", self.request)
         self.subscribe(MincoTrajectory, "planning/minco_trajectory", self.trajectory)
         self.subscribe(RosPath, "FollowPath/mpc_prediction", self.prediction)
@@ -107,16 +123,21 @@ class Trace:
         self.subscribe(DiagnosticArray, "FollowPath/diagnostics", self.diagnostic)
         self.subscribe(DiagnosticArray, "planning/diagnostics", self.planner_diagnostic)
         self.subscribe(DiagnosticArray, "fake_vel_transform/diagnostics", self.transform_diagnostic)
-        for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd"):
+        for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd", "passage/rotation_cmd"):
             self.subscribe(Twist, topic, lambda m, name=topic: self.command(name, m))
-        for name in ("navigate_to_pose", "navigate_through_poses", "backup", "srm27_behavior"):
+        self.subscribe(Header, "passage/commit", self.passage_lease)
+        self.subscribe(UInt32, "passage/blocked_lane",
+                       lambda msg: self.event("passage_blocked", lane=msg.data))
+        for name in ("navigate_to_pose", "navigate_through_poses", "follow_path", "backup", "srm27_behavior"):
             self.subscribe(GoalStatusArray, name + "/_action/status",
                            lambda m, action=name: self.action_status(action, m), qos)
         if check_zlio:
             from localization_interfaces.msg import FrontendFrame, FrontendSession
-
-            self.tf_buffer = Buffer()
-            self.tf_listener = TransformListener(self.tf_buffer, node)
+            self.subscribe(PassageHeading, "passage/heading_request", lambda m: self.event(
+                "heading_request", request_id=m.request_id, enabled=m.enabled, yaw=m.yaw))
+            self.subscribe(PassageHeadingFeedback, "passage/heading_feedback", lambda m: self.event(
+                "heading_feedback", request_id=m.request_id, aligned=m.aligned,
+                yaw_rate_command=m.yaw_rate_command))
             self.subscribe(FrontendFrame, "zlio/frame", self.zlio_frame, QoSProfile(depth=64))
             self.subscribe(FrontendSession, "zlio/session", self.zlio_session, qos)
             for topic in ("livox/imu", "livox/imu_saturated"):
@@ -145,6 +166,14 @@ class Trace:
                                           wall=round(time.monotonic() - self.start_wall, 7),
                                           **values), allow_nan=False) + "\n")
 
+    def passage_lease(self, msg):
+        active = bool(msg.frame_id)
+        self.passage_lease_received = time.monotonic()
+        if active != self.passage_locked:
+            self.passage_locked = active
+            stamped = msg.stamp.sec + msg.stamp.nanosec * 1e-9
+            self.event("passage_lease", active=active, stamp=stamped)
+
     def receive_clock(self, msg):
         self.clock = msg.clock.sec + msg.clock.nanosec / 1e9
         measurement = self.clock, time.monotonic()
@@ -165,6 +194,18 @@ class Trace:
     def gimbal_joint(self, msg):
         if "gimbal_yaw_joint" in msg.name:
             self.joint_yaw.append((stamp(msg), msg.position[msg.name.index("gimbal_yaw_joint")]))
+
+    def chassis_speed(self, msg):
+        v = msg.twist
+        self.wheel_motion.append((stamp(msg), hypot(v.linear.x, v.linear.y), v.angular.z))
+        self.event("chassis_speed", stamp=stamp(msg), vx=v.linear.x, vy=v.linear.y, wz=v.angular.z)
+
+    def start_rotation_ready(self, rate):
+        window = [wz for t, _, wz in reversed(self.wheel_motion[-32:]) if abs(t - self.now) < 0.4]
+        if len(window) < 12:
+            return False
+        return (max(map(abs, window)) < 0.16 if rate == 0 else
+                all(wz * rate > 0.60 * rate ** 2 for wz in window))
 
     def navigation_odometry(self, msg):
         if self.clock is not None:
@@ -203,6 +244,9 @@ class Trace:
     def truth_sample(self, message):
         old = self.truth
         self.truth = message
+        if self.passage_locked and time.monotonic() - self.passage_lease_received > 0.35:
+            self.passage_locked = False
+            self.event("passage_lease", active=False, expired=True)
         p = pose(message)
         q = message.pose.pose.orientation
         roll = atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x**2 + q.y**2))
@@ -220,18 +264,29 @@ class Trace:
             (self.now, self.xy, self.speed, p["z"], p["yaw"], lateral, clearance, actual_vel, roll, pitch))
         self.event("truth", **p, speed=self.speed, actual_vel=actual_vel.tolist(),
                    lateral=lateral, clearance=clearance, roll=roll, pitch=pitch)
-        if self.tf_buffer is not None:
-            try:
-                tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
-            except TransformException:
-                return
-            t = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
-            if t not in self.lio_poses:
-                self.lio_poses[t] = position(tf.transform.translation)
-                self.event("lio_map_pose", stamp=t, xy=self.lio_poses[t].tolist())
+        try:
+            tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
+        except TransformException:
+            return
+        t = stamp(tf)
+        if t not in self.map_poses:
+            xy = position(tf.transform.translation)
+            angle = yaw(tf.transform.rotation)
+            self.map_poses[t] = (xy, angle)
+            self.event("map_pose", stamp=t, xy=xy.tolist(), yaw=angle)
+
+    def localization_state(self, message):
+        fields = dict(field.split("=", 1) for field in message.data.split(";") if "=" in field)
+        state = fields.get("status", "unknown")
+        self.localization_states[state] += 1
+        self.localization_latest = state
+        self.event("localization_state", **fields)
 
     def tf_sample(self, message):
         for tf in message.transforms:
+            if (tf.header.frame_id, tf.child_frame_id) == ("map", "odom"):
+                self.map_corrections.append(
+                    (stamp(tf), position(tf.transform.translation), yaw(tf.transform.rotation)))
             if tf.child_frame_id not in ("base_link", "gimbal_yaw", "gimbal_yaw_fake"):
                 continue
             t = tf.header.stamp.sec + tf.header.stamp.nanosec / 1e9
@@ -242,6 +297,8 @@ class Trace:
     def cloud(self, name, message):
         t = message.header.stamp.sec + message.header.stamp.nanosec / 1e9
         self.lidar[name].append(t)
+        if name in ("terrain_map", "terrain_map_ext") and message.width * message.height > 0:
+            self.environment[f"{name}_nonempty"] = self.environment.get(f"{name}_nonempty", 0) + 1
         values = {"name": name, "t": t, "points": message.width * message.height}
         if name == "converted" and len(self.lidar[name]) % 8 == 1 and any(f.name == "time" for f in message.fields):
             offsets = read_points(message, field_names=("time",))["time"]
@@ -365,14 +422,29 @@ class Trace:
                 "commands": {k: {"speed_mps": metrics([hypot(v[1], v[2]) for v in values]),
                                  "yaw_rate_radps": metrics([v[3] for v in values])}
                              for k, values in self.cmd.items()}}
-        if self.tf_buffer is not None:
-            times = np.asarray([row[0] for row in self.samples])
+        times = np.asarray([row[0] for row in self.samples])
+        errors, yaw_errors = [], []
+        if len(times):
             xy = np.asarray([row[1] for row in self.samples])
-            errors = []
-            for t, estimated in self.lio_poses.items():
-                if len(times) and times[0] <= t <= times[-1]:
+            angles = np.unwrap([row[4] for row in self.samples])
+            for t, (estimated, heading) in self.map_poses.items():
+                if times[0] <= t <= times[-1]:
                     truth = [np.interp(t, times, axis) for axis in xy.T]
                     errors.append(float(np.linalg.norm(estimated - truth)))
+                    yaw_errors.append(abs(degrees(wrap(heading - np.interp(t, times, angles)))))
+        correction_pairs = [(a, b) for a, b in zip(self.map_corrections, self.map_corrections[1:])
+                            if b[0] > a[0]]
+        result["map_pose"] = {
+            "xy_error_m": metrics(errors),
+            "yaw_error_deg": metrics(yaw_errors),
+            "map_to_odom_step_m": metrics([float(np.linalg.norm(b[1] - a[1]))
+                                          for a, b in correction_pairs]),
+            "map_to_odom_step_deg": metrics([abs(degrees(wrap(b[2] - a[2])))
+                                            for a, b in correction_pairs]),
+            "backend_states": dict(self.localization_states),
+            "backend_final_state": self.localization_latest,
+        }
+        if self.check_zlio:
             result["zlio"] = {
                 "xy_error_m": metrics(errors),
                 "final_xy_error_m": errors[-1] if errors else None,
@@ -385,6 +457,17 @@ class Trace:
                 "truth_subscribers": [endpoint.node_name for endpoint in
                                       self.node.get_subscriptions_info_by_topic(self.ns + "chassis_odometry_gt")],
             }
+            if self.samples and self.wheel_motion:
+                times = [row[0] for row in self.samples]
+                actual = [row[2] for row in self.samples]
+                paired = [(speed, np.interp(t, times, actual)) for t, speed, _ in self.wheel_motion
+                          if times[0] <= t <= times[-1]]
+                moving = [(speed, truth) for speed, truth in paired if truth >= 0.15]
+                result["wheel_feedback"] = {
+                    "moving_samples": len(moving),
+                    "speed_error_mps": metrics([abs(speed - truth) for speed, truth in moving]),
+                    "speed_ratio": metrics([speed / truth for speed, truth in moving]),
+                }
             result["gimbal_yaw_rate_radps"] = metrics(
                 [wrap(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(self.joint_yaw, self.joint_yaw[1:])
                  if b[0] > a[0]])
@@ -493,7 +576,7 @@ def waypoint_test(trace, to_pose, through, routes, result):
         float(np.linalg.norm(b[7] - a[7]) / (b[0] - a[0]))
         for a, b in zip(transition, transition[1:]) if b[0] - a[0] >= 0.015
     ])
-    if trace.tf_buffer is not None:
+    if trace.check_zlio:
         # RViz 点击发送新的 NavigateToPose 也是通过直接发新目标来抢占当前点击目标。
         _, old, _, _ = begin_goal(trace, to_pose, NavigateToPose, [routes["patrol"][0]])
         trace.wait(lambda: trace.speed >= 1.0 or old.done(), 25, "moving before replacement goal")
@@ -609,7 +692,7 @@ def obstacle_test(trace, to_pose, backup, routes, spawn, result, detour=False):
                           "first_lethal_delay_s": occupied[0][0] - injected_at if occupied else None,
                           "backup_action_states": recovery, "baseline_lethal_cells": prior_lethal,
                           "first_stopped_delay_s": next((r[0] - injected_at for r in window if r[2] < 0.06), None)}
-    if trace.tf_buffer is not None:
+    if trace.check_zlio:
         from srm27_robot_description import load_geometry
 
         geometry = load_geometry()
@@ -696,6 +779,31 @@ def autonomous(trace, result, seconds):
     result["patrol_motion"] = trace.segment(start_sim, trace.now)
 
 
+def observe_passage(trace, section, origin=(0.0, 0.0), axis=(1.0, 0.0)):
+    beam_start, beam_end, center_y, half_width = section
+    rear_clearance = 0.30
+    origin_side = 0
+    beam_samples = 0
+    for _, xy, *_ in trace.samples:
+        dx, dy = xy - origin
+        x = dx * axis[0] + dy * axis[1]
+        y = dy * axis[0] - dx * axis[1]
+        if abs(y - center_y) >= half_width:
+            origin_side = 0
+            beam_samples = 0
+            continue
+        side = -1 if x < beam_start - rear_clearance else (
+            1 if x > beam_end + rear_clearance else 0)
+        if side and origin_side and side != origin_side and beam_samples:
+            return {"crossed": True, "direction": side, "beam_samples": beam_samples}
+        if side:
+            origin_side = side
+            beam_samples = 0
+        elif origin_side and beam_start <= x <= beam_end:
+            beam_samples += 1
+    return {"crossed": False, "direction": 0, "beam_samples": beam_samples}
+
+
 def acceptance(result):
     def reached(leg):
         speed = leg["post_result_peak_speed_mps"]
@@ -775,13 +883,40 @@ def main():
     parser.add_argument("--seconds", type=float, default=200)
     parser.add_argument("--speed-limit", type=float)
     parser.add_argument("--probe-limit-point", action="store_true")
+    parser.add_argument("--forbid-contact-with", metavar="MODEL", help="记录底盘与指定 Gazebo 模型的物理接触并判为失败")
+    parser.add_argument("--start-spin-rate", type=float, help="实测轮速达到指定起旋状态后发点")
     parser.add_argument("--settle", type=float, default=0.0)
     parser.add_argument("--check-zlio", action="store_true")
     parser.add_argument("--goal", type=float, nargs=2, action="append")
+    parser.add_argument("--route-timeout", type=float, default=34)
     parser.add_argument("--park-seconds", type=float, default=0.8)
+    section_args = parser.add_mutually_exclusive_group()
+    section_args.add_argument("--require-lane", type=int, help="按场景中从零开始的通道编号审计穿梁真值")
+    section_args.add_argument("--require-passage", type=float, nargs=4,
+                        metavar=("BEAM_X_MIN", "BEAM_X_MAX", "LANE_Y", "CENTER_TOLERANCE"),
+                        help="route 模式同时要求 Gazebo 真值连续穿过指定梁下截面")
     args = parser.parse_args()
+    if args.start_spin_rate is not None and not isfinite(args.start_spin_rate):
+        parser.error("--start-spin-rate 必须为有限数值")
     if not isfinite(args.park_seconds) or args.park_seconds < 0.4:
         parser.error("--park-seconds must be finite and at least 0.4")
+    if not isfinite(args.route_timeout) or args.route_timeout <= 0:
+        parser.error("--route-timeout must be finite and positive")
+    origin, axis = (0.0, 0.0), (1.0, 0.0)
+    if args.require_lane is not None:
+        lanes = yaml.safe_load((args.scene / "sim.yaml").read_text())["passage_model"]
+        if not 0 <= args.require_lane < len(lanes):
+            parser.error("--require-lane 超出场景通道范围")
+        ax, ay, bx, by, width, _, _, start, end = lanes[args.require_lane]
+        origin = (ax, ay)
+        length = hypot(bx - ax, by - ay)
+        axis = ((bx - ax) / length, (by - ay) / length)
+        args.require_passage = (start, end, 0.0, width)
+    if args.require_passage is not None:
+        xmin, xmax, _, width = args.require_passage
+        if (args.mode != "route" or not all(map(isfinite, args.require_passage))
+                or xmin >= xmax or width <= 0.0):
+            parser.error("--require-passage requires route mode and valid section dimensions")
     name = args.scene.parent.name
     routes = json.loads(Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
     spawn_data = json.loads((args.scene / "goals.json").read_text())["spawn"]
@@ -789,12 +924,14 @@ def main():
     rclpy.init()
     ns = "/red_standard_robot1/"
     tf_remaps = ["--ros-args", "-r", "/tf:=" + ns + "tf", "-r", "/tf_static:=" + ns + "tf_static"]
-    node = rclpy.create_node("grid_stress", cli_args=tf_remaps if args.check_zlio else None)
+    node = rclpy.create_node("grid_stress", cli_args=tf_remaps)
     trace = Trace(node, args.output, args.check_zlio)
     to_pose = ActionClient(node, NavigateToPose, trace.ns + "navigate_to_pose")
     through = ActionClient(node, NavigateThroughPoses, trace.ns + "navigate_through_poses")
     backup = ActionClient(node, BackUp, trace.ns + "backup")
     result = {"map": name, "mode": args.mode, "speed_limit_mps": args.speed_limit}
+    contact_monitor = None
+    contact_path = args.output / "chassis-contacts.log"
     try:
         trace.wait(lambda: trace.truth is not None and trace.grid is not None
                    and trace.lidar["raw"] and to_pose.server_is_ready(),
@@ -802,9 +939,22 @@ def main():
         wait_for_navigation_ready(node, trace.ns, trace.wait)
         if args.settle > 0.0:
             trace.elapsed(args.settle)
+        if args.forbid_contact_with:
+            topic = f"/world/default/model/{ns.strip('/')}/link/base_link/sensor/chassis_contact/contact"
+            info = subprocess.check_output(["ign", "topic", "-i", "-t", topic], timeout=5, text=True)
+            if "ignition.msgs.Contacts" not in info:
+                raise RuntimeError(f"底盘接触传感器未发布 {topic}")
+            with contact_path.open("wb") as stream:
+                contact_monitor = subprocess.Popen(["stdbuf", "-oL", "ign", "topic", "-e", "-t", topic],
+                                                   stdout=stream)
+            trace.elapsed(0.5)
+        if args.start_spin_rate is not None:
+            trace.wait(lambda: trace.start_rotation_ready(args.start_spin_rate),
+                       30, "measured chassis starting angular speed")
+            result["initial_chassis_wz_radps"] = trace.wheel_motion[-1][2]
         result["initial"] = pose(trace.truth)
         if args.check_zlio:
-            trace.wait(lambda: len(trace.lio_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
+            trace.wait(lambda: len(trace.map_poses) >= 3 and bool(trace.lio_frames), 15, "ZLIO map pose")
         if args.mode == "spin":
             result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target]) for target in routes["spin"]]
         elif args.mode == "waypoints":
@@ -829,7 +979,8 @@ def main():
             if not args.goal:
                 raise RuntimeError("route mode requires at least one --goal X Y")
             result["legs"] = [navigate(trace, to_pose, NavigateToPose, [target],
-                                       park_seconds=args.park_seconds) for target in args.goal]
+                                       timeout=args.route_timeout, park_seconds=args.park_seconds)
+                              for target in args.goal]
         else:
             autonomous(trace, result, args.seconds)
     except (RuntimeError, subprocess.SubprocessError) as error:
@@ -837,7 +988,24 @@ def main():
     finally:
         result.update(trace.summary())
         result["checks"] = acceptance(result) if "error" not in result else {}
+        if contact_monitor:
+            listening = contact_monitor.poll() is None
+            if listening:
+                contact_monitor.terminate()
+            contact_monitor.wait(timeout=5)
+            prefix = f'name: "{args.forbid_contact_with}::'.encode()
+            with contact_path.open("rb") as stream:
+                contacts = sum(prefix in line for line in stream)
+            result["chassis_contact"] = {"model": args.forbid_contact_with, "samples": contacts}
+            result["checks"]["no_contact_with_model"] = listening and contacts == 0 and "error" not in result
+        if args.require_passage is not None:
+            result["passage"] = observe_passage(trace, args.require_passage, origin, axis)
+            if "error" not in result:
+                result["checks"]["physically_crossed_passage"] = result["passage"]["crossed"]
         if args.check_zlio and result["checks"]:
+            if trace.localization_states:
+                result["checks"]["backend_stayed_localized"] = (
+                    trace.localization_latest == "NORMAL" and trace.localization_states["LOST"] == 0)
             zlio = result["zlio"]
             result["checks"]["zlio_stayed_live"] = (
                 len(zlio["epochs"]) == 1 and not zlio["faults"] and zlio["lidar_updates"] > 0
@@ -845,8 +1013,7 @@ def main():
             result["checks"]["localized_with_lidar"] = (
                 zlio["xy_error_m"].get("p95", float("inf")) <= 0.15
                 and set(zlio["truth_subscribers"]) == {node.get_name()})
-        if trace.tf_buffer is not None:
-            trace.tf_listener.unregister()
+        trace.tf_listener.unregister()
         trace.stream.close()
         (args.output / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         node.destroy_node()

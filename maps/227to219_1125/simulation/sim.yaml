@@ -3,6 +3,7 @@ world_sdf: world.sdf
 navigation_map: ../227to219_1125.yaml
 gui_config: ''
 gui: false
+map_to_odom: {x: 0.1750000000000007, y: 1.0350000000000001, yaw: 0.0}
 robot:
   name: red_standard_robot1
   x: 0.1750000000000007

@@ -499,24 +499,22 @@ def test_backend_config_disables_unused_outputs_and_uwb():
             "轨迹目录必须由入口给绝对路径（不依赖进程 CWD）")
 
 
-def test_backend_profiles_only_override_sensor_frame():
-    """平台 profile 只覆盖接线与实车标定项，算法参数不许分叉。"""
-    import yaml
+def test_backend_profiles_share_protection_limits():
+    """验证真实配置加载路径中的恢复、锚点、转速与二维投影设置。"""
+    from runpy import run_path
 
-    # 2026-11-27 更新：实车 profile 除了 common.sensor_frame，还按实车地图包/运行
-    # 标定覆盖 scan_context.lidar_height（common 内）以及 output/recovery/tracking/
-    # correction_anchor。后者都是 2026-11-26/27 复盘后有意写进实车 profile 的，
-    # 不属于"算法参数分叉"；这里只钉住顶层 key 白名单和 sensor_frame。
-    allowed_top = {"common", "output", "recovery", "tracking", "correction_anchor"}
-    for name, expected in (("srm27_localization_real.yaml", "livox_imu"),
-                           ("srm27_localization_sim.yaml", "front_mid360")):
-        params = yaml.safe_load(_config_text(name))
-        _assert(params.get("extends") == "backend.yaml", f"{name} 必须继承 backend.yaml")
-        overrides = {key for key in params if key != "extends"}
-        _assert(overrides <= allowed_top,
-                f"{name} 只允许覆盖 {sorted(allowed_top)}，实际 {overrides}")
-        _assert(params["common"].get("sensor_frame") == expected,
-                f"{name} common.sensor_frame 必须是 {expected}，实际 {params['common']}")
+    load_params = run_path(str(BACKEND_CONFIG.parent / "launch/backend.launch.py"))["load_params"]
+    real = load_params(BACKEND_CONFIG / "srm27_localization_real.yaml")
+    sim = load_params(BACKEND_CONFIG / "srm27_localization_sim.yaml")
+    _assert(real["common"]["sensor_frame"] == "livox_imu", "实车传感系错误")
+    _assert(sim["common"]["sensor_frame"] == "front_mid360", "仿真传感系错误")
+    for key in ("tracking", "recovery", "correction_anchor", "output"):
+        _assert(sim[key] == real[key], f"仿真和实车的 {key} 必须共用配置")
+    _assert(sim["tracking"]["max_body_angular_rate_deg"] > 0, "高速自转屏蔽必须启用")
+    _assert(sim["recovery"]["max_translation_correction"] > 0, "恢复平移预算必须启用")
+    _assert(sim["recovery"]["max_rotation_correction_deg"] > 0, "恢复旋转预算必须启用")
+    _assert(sim["correction_anchor"]["enabled"], "累计锚点闸必须启用")
+    _assert(sim["output"]["planar_map_to_odom"], "二维地图必须共面")
 
 
 def main():
@@ -535,7 +533,7 @@ def main():
         test_reset_without_any_frame_does_not_claim_boundary,
         test_identity_transform_message_is_unit,
         test_backend_config_disables_unused_outputs_and_uwb,
-        test_backend_profiles_only_override_sensor_frame,
+        test_backend_profiles_share_protection_limits,
     ]
     for test in tests:
         test()

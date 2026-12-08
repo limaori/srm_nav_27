@@ -41,6 +41,7 @@
 #include "rm_decision_interfaces/msg/rfid_status.hpp"
 #include "rm_decision_interfaces/msg/robot_status.hpp"
 #include "rm_decision_interfaces/msg/switch_position.hpp"
+#include "srm27_minco_interfaces/msg/passage_state.hpp"
 namespace srm27_behavior
 {
 
@@ -106,6 +107,16 @@ void SentryBehaviorServer::initBlackboardDefaults()
   bb->set("rfid_supply", false);
   bb->set("rfid_center", false);
   bb->set("rfid_fortress", false);
+
+  bb->set("passage_active", false);
+  bb->set("passage_phase", 0);
+  bb->set("passage_lane", -1);
+  bb->set("passage_under_beam", false);
+  bb->set("passage_committed", false);
+  bb->set("passage_lower_gimbal", false);
+  bb->set("passage_chassis_ready", false);
+  bb->set("passage_blocked", false);
+  bb->set("passage_blocked_lane", 0);
 
   bb->set("nav_spin_tracker", spin_tracker_);
   spin_tracker_->syncToBlackboard();
@@ -285,7 +296,6 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
 
   for (const auto & [scoped_name, legacy_name, default_val] : std::vector<std::tuple<std::string, std::string, std::string>>{
       {"ul.fallback_waypoint", "ul_fallback_waypoint", "rmul_center_fallback"},
-      {"ul.semantic_map_file", "ul_semantic_map_file", "params/rmul_semantic_map.yaml"},
       {"uc.semantic_map_file", "uc_semantic_map_file", "params/rmuc_semantic_map.yaml"}}) {
     declare_scoped_param(scoped_name, legacy_name, default_val);
   }
@@ -318,6 +328,50 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   }
   initRefereeInputs();
   initNavActionStatus();
+  initPassageInputs();
+}
+
+void SentryBehaviorServer::initPassageInputs()
+{
+  subscriptions_.push_back(
+    node()->create_subscription<srm27_minco_interfaces::msg::PassageState>(
+      "passage/state", 10,
+      [this](const srm27_minco_interfaces::msg::PassageState::SharedPtr msg) {
+        using Msg = srm27_minco_interfaces::msg::PassageState;
+        auto bb = globalBlackboard();
+        const bool active = msg->phase != Msg::PHASE_IDLE;
+        bb->set("passage_active", active);
+        bb->set("passage_phase", static_cast<int>(msg->phase));
+        bb->set("passage_lane", static_cast<int>(msg->lane_index));
+        bb->set("passage_under_beam", static_cast<bool>(msg->under_beam));
+        bb->set("passage_committed", static_cast<bool>(msg->committed));
+        bb->set("passage_lower_gimbal", static_cast<bool>(msg->lower_gimbal_requested || msg->under_beam));
+        bb->set("passage_chassis_ready", static_cast<bool>(msg->chassis_ready));
+        bb->set("passage_blocked", msg->phase == Msg::PHASE_BLOCKED);
+        bb->set("passage_blocked_lane", static_cast<int>(msg->blocked_lane));
+        last_passage_state_rx_ = std::chrono::steady_clock::now();
+        has_passage_state_rx_ = true;
+      }));
+}
+
+void SentryBehaviorServer::refreshPassageState()
+{
+  if (!has_passage_state_rx_) {
+    return;
+  }
+  const auto age = std::chrono::steady_clock::now() - last_passage_state_rx_;
+  if (age > std::chrono::milliseconds(600)) {
+    auto bb = globalBlackboard();
+    bb->set("passage_active", false);
+    bb->set("passage_phase", 0);
+    bb->set("passage_lane", -1);
+    bb->set("passage_under_beam", false);
+    bb->set("passage_committed", false);
+    bb->set("passage_lower_gimbal", false);
+    bb->set("passage_chassis_ready", false);
+    bb->set("passage_blocked", false);
+    has_passage_state_rx_ = false;
+  }
 }
 
 void SentryBehaviorServer::initNavActionStatus()
@@ -402,6 +456,7 @@ void SentryBehaviorServer::onTreeCreated(BT::Tree & tree)
 std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStatus /*status*/)
 {
   ++tick_count_;
+  refreshPassageState();
   auto bb = globalBlackboard();
   const bool dry_run = bb->get<bool>("dry_run");
   // 测试模式（enforce_mux_guard=false）跳过这里，避免把启动脚本设好的
@@ -484,6 +539,9 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
        << ",\"own_outpost_control\":" << bb->get<int>("own_outpost_control")
        << ",\"enemy_outpost_control\":" << bb->get<int>("enemy_outpost_control")
        << ",\"waypoints_calibrated\":" << bb->get<bool>("waypoints_calibrated")
+       << ",\"passage_phase\":" << bb->get<int>("passage_phase")
+       << ",\"passage_under_beam\":" << bb->get<bool>("passage_under_beam")
+       << ",\"passage_lower_gimbal\":" << bb->get<bool>("passage_lower_gimbal")
        << ",\"posture_transport\":\"unavailable\"}";
   std_msgs::msg::String report;
   report.data = json.str();

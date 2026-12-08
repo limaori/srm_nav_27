@@ -194,6 +194,7 @@ def test_params_file_topics_match_the_launch_wiring():
     fake = cfg["fake_vel_transform"]["ros__parameters"]
     nav2 = _nav2_include_arguments(includes, context)
     chassis = _chassis_include_arguments(includes, context)
+    _assert(chassis["decision_required"] == "false", "直接启动仿真应允许手动 Nav2 目标")
 
     _assert(fake["input_cmd_vel_topic"] == nav2["cmd_vel_nav_topic"],
             f"fake 输入 {fake['input_cmd_vel_topic']} != Nav2 输出 {nav2['cmd_vel_nav_topic']}")
@@ -314,6 +315,18 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
         follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
         assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
 
+    lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
+    parameters = read_parameters({"passage_model": lanes, "passage_surfaces": [[0.0, 0.25]] * len(lanes)})
+    follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
+    assert follow["passage"]["model"] == lanes[0]
+    assert follow["safety"]["use_center_space_costmap"]
+    assert follow["safety"]["robot_radius"] == radius
+    for name in ("local_costmap", "global_costmap"):
+        costmap = parameters[name][name]["ros__parameters"]
+        assert costmap["plugins"][-2:] == ["inflation_layer", "passage_layer"]
+        assert costmap["passage_layer"]["model"] == lanes[0]
+        assert costmap["passage_layer"]["route_exclusion"] == (name == "global_costmap")
+
 
 def test_optional_yastar_and_minisnap_injection():
     """可选规划插件的参数注入：默认不改链路，打开后只替换两段。"""
@@ -427,6 +440,27 @@ def test_yastar_override_keeps_a_params_file_that_is_already_yastar():
     _assert(grid["simplify_epsilon"] == 0.25, "参数文件里的调参被硬编码值覆盖了")
     _assert(grid["mask_num_layers"] == 4, "文件里没写的规范键应该被补上")
     _assert(grid["treat_unknown_as_obstacle"] is False, "仿真档 unknown 不挡")
+
+
+def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():
+    from xml.etree import ElementTree
+
+    trees = PACKAGE_ROOT / "nav2_bt"
+    for name in (
+        "navigate_to_pose_w_replanning_and_recovery.xml",
+        "navigate_through_poses_w_replanning_and_recovery.xml",
+        "navigate_through_poses_route_aware.xml",
+        "navigate_to_pose_w_smoothing.xml",
+        "navigate_through_poses_w_smoothing.xml",
+    ):
+        root = ElementTree.parse(trees / name)
+        rate = root.find(".//RateController")
+        guard = rate.find("./ReactiveFallback")
+        assert guard[0].tag == "PassageCommitted", name
+        copy = guard.find(".//SetBlackboard")
+        active_path = root.find(".//FollowPath").attrib["path"]
+        assert copy.attrib["output_key"] == active_path[1:-1], name
+        assert copy.attrib["value"] != active_path, name
 
 
 def _run_all():

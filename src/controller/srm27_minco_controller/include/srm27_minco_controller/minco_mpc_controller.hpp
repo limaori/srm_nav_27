@@ -18,6 +18,7 @@
 #include <Eigen/Core>
 #include <atomic>
 #include <cstdint>
+#include <geometry_msgs/msg/polygon_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
@@ -30,20 +31,18 @@
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <string>
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
 
-#include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
+#include "srm27_map_core/esdf_2d.hpp"
+#include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_minco_controller/diagnostics.hpp"
-#include "srm27_minco_pipeline/planning_worker.hpp"
-#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
-#include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 #include "srm27_minco_controller/state_adapter.hpp"
 #include "srm27_minco_controller/terminal_stop.hpp"
 #include "srm27_minco_controller/yaw_policy.hpp"
-#include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_minco_core/minco_optimizer.hpp"
 #include "srm27_minco_core/mpc_solver.hpp"
 #include "srm27_minco_core/recovery_decider.hpp"
@@ -51,6 +50,10 @@
 #include "srm27_minco_core/tracking_reference.hpp"
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
+#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
+#include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_pipeline/planning_worker.hpp"
+#include "srm27_passage/passage_executor.hpp"
 
 namespace srm27_minco_controller
 {
@@ -106,7 +109,7 @@ private:
   srm27_minco_core::TrajectoryValidatorConfig makeValidatorConfig() const;
 
   /// \brief 每个控制周期刷新地图快照与距离场。
-  void refreshMap(double _stamp, const ControllerDiagnostics & _diagnostics);
+  void refreshMap(double _stamp);
   void inhibitSpin();
 
   /// \brief 依据重规划策略提交一次后台规划请求。
@@ -114,10 +117,12 @@ private:
     const srm27_minco_core::State2D & _state, const PlanarCommandLimits & _planar,
     double _now_stamp, double _now_steady);
 
+  bool publishExternalRequestIfDue(const PlanarCommandLimits & planar);
   /// \brief 取回并提交后台规划结果。
   ///
   /// `_state` 只用于规划失败时的脱困分诊（读自身净空），不参与轨迹提交。
-  void refreshExternalTrajectory(const srm27_minco_core::State2D & state, double now_stamp);
+  void refreshExternalTrajectory(
+    const srm27_minco_core::State2D & state, double now_stamp, const PlanarCommandLimits & planar);
   void harvestPlanningResult(const State2D & _state, double _now_stamp);
 
   /// \brief 把里程计坐标系下的路径转换到规划坐标系。
@@ -184,6 +189,11 @@ private:
 
   /// \brief 在读取输入之前清理控制调用长时间中断后留下的恢复状态。
   bool abortStaleRecovery(double _now_stamp, double _call_gap_sec);
+
+  PlanarCommandLimits planarLimits() const;
+
+  // 独立过洞执行器（来自 srm27_passage 包，以组合方式持有）。
+  srm27_passage::PassageExecutor passage_executor_{};
 
   // 插件与生命周期
   rclcpp_lifecycle::LifecycleNode::WeakPtr parent_{};
@@ -315,6 +325,7 @@ private:
   srm27_minco_core::MincoOptimizerConfig minco_config_{};
   srm27_minco_core::TrajectoryInitializer::Config initializer_config_{};
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double esdf_footprint_offset_{0.0};
   srm27_minco_core::TrackingReferenceConfig reference_config_{};
 
   // 运行状态

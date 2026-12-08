@@ -13,6 +13,12 @@
 
 namespace zlio::ros {
 namespace {
+using SteadyClock = std::chrono::steady_clock;
+
+double milliseconds(SteadyClock::duration duration) {
+    return std::chrono::duration<double, std::milli>(duration).count();
+}
+
 /// 保存同一后验时刻的新旧里程计坐标系变换及其源代次。
 void setResetBoundary(localization_interfaces::srv::ResetFrontend::Response& response,
                       std::uint64_t source_epoch, const State& previous, const State& current) {
@@ -247,9 +253,15 @@ void OdometryNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
             std::lock_guard<std::mutex> lock(prediction_mutex_);
             output = predictor_->addImu(sample);
         }
-        if (output)
-            publish(*output, sample.angular_velocity);
+        // 先交估计线程，再进入可能等待 DDS 的预测输出。
         queue_->push(sample);
+        if (output) {
+            const auto publish_begin = SteadyClock::now();
+            publish(*output, sample.angular_velocity);
+            const double publish_ms = milliseconds(SteadyClock::now() - publish_begin);
+            if (publish_ms >= 20.)
+                RCLCPP_WARN(get_logger(), "ZLIO prediction publish: %.2f ms", publish_ms);
+        }
     } catch (const InputDiscontinuity& error) {
         interruptInput(std::string("IMU input interrupted: ") + error.what());
     } catch (const std::exception& error) {
@@ -375,7 +387,8 @@ void OdometryNode::commit(const Estimate& estimate) {
 }
 
 /// 处理可用观测并发布后验结果。
-void OdometryNode::collect(bool flush) {
+void OdometryNode::collect(std::optional<Time>& last_watermark, bool flush) {
+    const auto compute_begin = SteadyClock::now();
     if (odometry_->initialized() && !has_posterior_) {
         commit(odometry_->estimate());
         has_posterior_ = true;
@@ -383,6 +396,7 @@ void OdometryNode::collect(bool flush) {
     const auto results = odometry_->processAvailable(flush);
     if (!results.empty())
         commit(results.back().estimate);
+    const auto publish_begin = SteadyClock::now();
     for (const auto& result : results) {
         localization_interfaces::msg::FrontendFrame message;
         message.instance_id = reset_cache_.frontendInstanceId();
@@ -397,9 +411,20 @@ void OdometryNode::collect(bool flush) {
         posterior_pub_->publish(message.odometry);
         frame_pub_->publish(message);
     }
-    if (const auto watermark = odometry_->posteriorWatermark()) {
+    if (const auto watermark = odometry_->posteriorWatermark();
+        watermark && watermark != last_watermark) {
         std::lock_guard<std::mutex> lock(prediction_mutex_);
         predictor_->discardBefore(*watermark);
+        last_watermark = watermark;
+    }
+    if (!results.empty()) {
+        const double compute_ms = milliseconds(publish_begin - compute_begin);
+        const double publish_ms = milliseconds(SteadyClock::now() - publish_begin);
+        RCLCPP_DEBUG(get_logger(), "ZLIO posterior: frames=%zu compute_ms=%.2f publish_ms=%.2f",
+                     results.size(), compute_ms, publish_ms);
+        if (compute_ms >= 50. || publish_ms >= 20.)
+            RCLCPP_WARN(get_logger(), "ZLIO slow posterior: frames=%zu compute_ms=%.2f publish_ms=%.2f",
+                        results.size(), compute_ms, publish_ms);
     }
 }
 
@@ -407,13 +432,25 @@ void OdometryNode::collect(bool flush) {
 void OdometryNode::work() {
     try {
         bool received_input = false;
+        std::optional<Time> last_watermark;
         while (auto event = queue_->take()) {
             received_input = true;
-            if (const auto* imu = std::get_if<Imu>(&*event))
+            const auto dequeued = SteadyClock::now();
+            const double queue_ms = milliseconds(dequeued - event->enqueued);
+            const auto* imu = std::get_if<Imu>(&event->value);
+            if (imu)
                 odometry_->addImu(*imu);
             else
-                odometry_->addScan(std::move(std::get<Scan>(*event)));
-            collect();
+                odometry_->addScan(std::move(std::get<Scan>(event->value)));
+            const double input_ms = milliseconds(SteadyClock::now() - dequeued);
+            if (!imu || input_ms >= 50.) {
+                RCLCPP_DEBUG(get_logger(), "ZLIO input: pending=%zu queue_ms=%.2f input_ms=%.2f",
+                             event->pending, queue_ms, input_ms);
+                if (queue_ms >= 100. || input_ms >= 50.)
+                    RCLCPP_WARN(get_logger(), "ZLIO slow input: pending=%zu queue_ms=%.2f input_ms=%.2f",
+                                event->pending, queue_ms, input_ms);
+            }
+            collect(last_watermark);
             if (!odometry_->initialized()) {
                 RCLCPP_INFO_THROTTLE(
                     get_logger(), *get_clock(), 5000, "Waiting for initialization: %s",
@@ -421,7 +458,7 @@ void OdometryNode::work() {
             }
         }
         if (!queue_->failed())
-            collect(true);
+            collect(last_watermark, true);
         // 等待启动或尚无数据时，正常停止不属于初始化失败。
         if (!queue_->failed() && received_input && !odometry_->initialized())
             fail("initialization incomplete: " + odometry_->initializationStatus().reason);
@@ -436,14 +473,23 @@ void OdometryNode::work() {
 
 /// 发布主里程计及对应坐标变换。
 void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocity) {
+    const bool publish_odom = odom_pub_->get_subscription_count() != 0 ||
+                              odom_pub_->get_intra_process_subscription_count() != 0;
+    const bool publish_prediction = prediction_pub_->get_subscription_count() != 0 ||
+                                    prediction_pub_->get_intra_process_subscription_count() != 0;
+    if (!publish_odom && !publish_prediction && !broadcaster_)
+        return;
     const auto odometry = makeOdometryMessage(estimate, angular_velocity, frames_,
                                               config_.noise.gyro_sample_variance);
-    odom_pub_->publish(odometry);
-    localization_interfaces::msg::FrontendOdometry message;
-    message.instance_id = reset_cache_.frontendInstanceId();
-    message.epoch = epoch_;
-    message.odometry = odometry;
-    prediction_pub_->publish(message);
+    if (publish_odom)
+        odom_pub_->publish(odometry);
+    if (publish_prediction) {
+        localization_interfaces::msg::FrontendOdometry message;
+        message.instance_id = reset_cache_.frontendInstanceId();
+        message.epoch = epoch_;
+        message.odometry = odometry;
+        prediction_pub_->publish(message);
+    }
     if (broadcaster_) {
         geometry_msgs::msg::TransformStamped transform;
         transform.header = odometry.header;

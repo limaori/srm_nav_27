@@ -449,6 +449,98 @@ def test_yastar_planner_opt_in_preserves_the_real_navigation_chain():
             _assert(follow_path["command_frame"] == "gimbal_yaw_fake", "Unexpected command frame")
 
 
+
+def test_passage_profile_controls_both_costmaps_and_routes_rotation_through_arbiter():
+    from tempfile import TemporaryDirectory
+
+    import yaml
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    geometry = load_geometry()
+    height = geometry["collision"].get(
+        "terrain_vehicle_height", geometry["collision"]["overall_height"])
+    model = [2.0, 1.0, 4.0, 3.0, 0.35, 0.10, 2.70, 1.30, 1.60]
+    with TemporaryDirectory() as tmp:
+        profile = Path(tmp) / "passage_profile.yaml"
+        profile.write_text(yaml.safe_dump({
+            "calibrated": True,
+            "map_name": "rmuc_2027_real",
+            "terrain_vehicle_height": height,
+            "passage_static_half_width": 0.385,
+            "passage_model": [model],
+            "passage_surfaces": [[0.0, height + 0.01]],
+        }))
+        # 不传 passage_geometry 时自动使用 srm27_robot_description 唯一默认车模。
+        _, context, includes, _, _ = _make_context(module, {
+            "map": str(Path(tmp) / "rmuc_2027_real.yaml"),
+            "params_file": str(FAKEYAW_PARAMS),
+            "passage_profile": str(profile),
+        })
+        for action in module._resolve_passage_rotation(context):
+            action.execute(context)
+        nav_args = _include_arguments(includes, context, "nav2_stack_launch.py")
+        mux_args = _include_arguments(includes, context, "srm_chassis_control.launch.py")
+        assert mux_args["spin_topic"] == "passage/rotation_cmd"
+        assert mux_args["output_topic"] == "cmd_vel_chassis"
+        params = yaml.safe_load(Path(nav_args["params_file"]).read_text())
+        follow = params["controller_server"]["ros__parameters"]["FollowPath"]
+        assert follow["passage"]["model"] == model
+        assert abs(follow["passage"]["static_half_width"] - 0.385) < 1e-6
+        for name in ("local_costmap", "global_costmap"):
+            layer = params[name][name]["ros__parameters"]["passage_layer"]
+            assert layer["model"] == model
+            assert abs(layer["static_half_width"] - 0.385) < 1e-6
+            assert layer["route_exclusion"] == (name == "global_costmap")
+
+
+def test_passage_profile_rejects_uncalibrated_or_mismatched_map():
+    from tempfile import TemporaryDirectory
+
+    import yaml
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    geometry = load_geometry()
+    height = geometry["collision"].get(
+        "terrain_vehicle_height", geometry["collision"]["overall_height"])
+    model = [2.0, 1.0, 4.0, 3.0, 0.35, 0.10, 2.70, 1.30, 1.60]
+    with TemporaryDirectory() as tmp:
+        uncalibrated = Path(tmp) / "uncalibrated.yaml"
+        uncalibrated.write_text(yaml.safe_dump({
+            "terrain_vehicle_height": height,
+            "passage_model": [model],
+        }))
+        _, context, includes, _, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS),
+            "passage_profile": str(uncalibrated),
+        })
+        try:
+            _include_arguments(includes, context, "nav2_stack_launch.py")
+        except ValueError as err:
+            assert "calibrated" in str(err)
+        else:
+            raise AssertionError("未标记 calibrated: true 的通道配置必须被拒绝")
+
+        wrong_map = Path(tmp) / "wrong_map.yaml"
+        wrong_map.write_text(yaml.safe_dump({
+            "calibrated": True,
+            "map_name": "rmuc_2027_real",
+            "terrain_vehicle_height": height,
+            "passage_model": [model],
+        }))
+        _, context, includes, _, _ = _make_context(module, {
+            "map": str(Path(tmp) / "other_field.yaml"),
+            "params_file": str(FAKEYAW_PARAMS),
+            "passage_profile": str(wrong_map),
+        })
+        try:
+            _include_arguments(includes, context, "nav2_stack_launch.py")
+        except ValueError as err:
+            assert "不一致" in str(err)
+        else:
+            raise AssertionError("map_name 与加载地图不一致时必须被拒绝")
+
 def _run_all():
     failures = 0
     for name, function in sorted(globals().items()):

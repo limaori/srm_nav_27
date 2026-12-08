@@ -40,15 +40,20 @@ Point-LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而�
 
 与真值里程计模式的关系
 ======================
-真值模式（不加 `--lio`）不需要本节点：云台转速由 SDF 里的 `gimbal_spin_rate`
+真值模式（`--ground-truth`）不需要本节点：云台转速由 SDF 里的 `gimbal_spin_rate`
 直接交给 SrmVelocitySystem，起来就匀速转。本节点只在 LIO 模式下启动。
 """
 
+import signal
 import sys
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformListener
 
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64
@@ -67,6 +72,11 @@ class GimbalSpinGate(Node):
         self.declare_parameter("min_messages", 10)
         self.declare_parameter("odom_timeout", 1.0)
         self.declare_parameter("publish_hz", 10.0)
+        self.declare_parameter("require_map_to_odom", False)
+        self.tf_buffer = None
+        if self.get_parameter("require_map_to_odom").value:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.spin_rate = float(self.get_parameter("spin_rate").value)
         odom_topic = str(self.get_parameter("odometry_topic").value)
@@ -100,10 +110,11 @@ class GimbalSpinGate(Node):
 
     def _on_odometry(self, msg: Odometry):
         del msg
-        self.messages += 1
         now = self._now()
-        if self.first_stamp is None:
+        if self.last_recv is None or not 0.0 <= now - self.last_recv <= self.odom_timeout:
+            self.messages = 0
             self.first_stamp = now
+        self.messages += 1
         self.last_recv = now
 
     def _should_spin(self):
@@ -116,7 +127,7 @@ class GimbalSpinGate(Node):
         # 里程计还在来：否则说明 LIO 挂了/停了，不能转。
         if self.last_recv is None or self._now() - self.last_recv > self.odom_timeout:
             return False
-        return True
+        return self.tf_buffer is None or self.tf_buffer.can_transform("map", "odom", Time())
 
     def _publish(self, rate):
         msg = Float64()
@@ -143,11 +154,14 @@ class GimbalSpinGate(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # ROS 上下文保持有效，直到退出路径发出最后一条归零命令。
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     node = GimbalSpinGate()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         # 退出前显式归零：JointController 不会因为发布者消失就停。
@@ -156,7 +170,7 @@ def main(args=None):
         except Exception:  # noqa: BLE001 - 退出路径上尽力而为
             pass
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
     return 0
 
 

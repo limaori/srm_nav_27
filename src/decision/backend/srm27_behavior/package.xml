@@ -29,6 +29,7 @@
   <depend>rclcpp_components</depend>
   <depend>rm_decision_interfaces</depend>
   <depend>srm27_behavior_core</depend>
+  <depend>srm27_minco_interfaces</depend>
   <depend>std_msgs</depend>
   <depend>tf2_ros</depend>
 

@@ -84,6 +84,45 @@ bool Localization::bodyRateGateLocked() {
     return newest.timestamp < body_rate_gate_until_;
 }
 
+void Localization::updatePassageLease(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    passage_lease_renewal_ = active ? clock_.nowSteadyTimestamp() : Timestamp{};
+}
+
+void Localization::updatePassageRegion(const std::array<Eigen::Vector2d, 4>& corners) {
+    if (!std::all_of(corners.begin(), corners.end(),
+                     [](const Eigen::Vector2d& corner) { return corner.allFinite(); }) ||
+        (corners[1] - corners[0]).norm() < 0.1 ||
+        (corners[3] - corners[0]).norm() < 0.1) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    passage_region_ = corners;
+}
+
+bool Localization::passageProtectionActiveLocked() {
+    if (!passage_lease_renewal_.isZero() &&
+        clock_.nowSteadyTimestamp() - passage_lease_renewal_ < 0.35) {
+        return true;
+    }
+    if (!passage_region_ || !frames_.hasLatest()) {
+        return false;
+    }
+    const Eigen::Matrix4d map_sensor = poses_.transform() * frames_.latest().odom_pose;
+    const Eigen::Vector2d position = map_sensor.block<2, 1>(0, 3);
+    const auto& corners = *passage_region_;
+    bool inside = position.allFinite();
+    for (std::size_t i = 0; inside && i < corners.size(); ++i) {
+        const Eigen::Vector2d edge = corners[(i + 1) % corners.size()] - corners[i];
+        const Eigen::Vector2d relative = position - corners[i];
+        inside = edge.x() * relative.y() - edge.y() * relative.x() >= 0.0;
+    }
+    if (!inside) {
+        passage_region_.reset();
+    }
+    return inside;
+}
+
 /// 冻结当前可信关键帧及其全局观测所需的因果输入。
 std::optional<GlobalObservationWork> Localization::captureTracking() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -102,7 +141,7 @@ std::optional<GlobalObservationWork> Localization::captureTracking() {
     // initialization_only：首次先验匹配验收后，先验不再参与任何全局观测；
     // 若同时启用了 UWB 等独立来源，跟踪周期仍可为它们运行。
     const bool prior_observations_allowed =
-        config_.prior_map_enabled && !spinning_too_fast &&
+        config_.prior_map_enabled && !spinning_too_fast && !passageProtectionActiveLocked() &&
         !(config_.prior_map_initialization_only && prior_initialization_only_done_);
     work.prior_input.configured =
         prior_observations_allowed && work.runtime.index != last_lidar_observation_runtime_index_;
@@ -450,6 +489,11 @@ GlobalObservationCommit Localization::commit(const GlobalObservationWork& work,
     GlobalObservationCommit commit;
     GlobalObservationTransaction transaction;
     withOutputCommit([&] {
+        // 配准在锁外运行。进洞后才完成的旧观测同样不能触发地图校正或重定位。
+        if (work.prior_input.configured && passageProtectionActiveLocked()) {
+            commit.stale = true;
+            return;
+        }
         const ObservationEvidence* invalid_evidence = nullptr;
         if (prior_observation.evidence.configured &&
             prior_observation.evidence.disposition == ObservationDisposition::ModelInvalid) {

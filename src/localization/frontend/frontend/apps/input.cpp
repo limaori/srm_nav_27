@@ -52,14 +52,14 @@ void InputQueue::push(Event event) {
         const auto points = scan ? scan->size() : 0;
         if (events_.size() >= maximum_events_ || points > maximum_points_ - queued_points_)
             throw std::length_error("input event queue capacity exceeded");
-        events_.push_back(std::move(event));
+        events_.push_back({std::move(event), std::chrono::steady_clock::now()});
         queued_points_ += points;
     }
     changed_.notify_one();
 }
 
 /// 取得下一事件，在关闭并完成排空后返回空值。
-std::optional<InputQueue::Event> InputQueue::take() {
+std::optional<InputQueue::QueuedEvent> InputQueue::take() {
     std::unique_lock<std::mutex> lock(mutex_);
     changed_.wait(lock, [&] {
         return state_ == State::Failed || !events_.empty() ||
@@ -67,9 +67,10 @@ std::optional<InputQueue::Event> InputQueue::take() {
     });
     if (state_ == State::Failed || events_.empty())
         return std::nullopt;
-    Event event = std::move(events_.front());
+    QueuedEvent event = std::move(events_.front());
     events_.pop_front();
-    if (const auto* scan = std::get_if<Scan>(&event))
+    event.pending = events_.size();
+    if (const auto* scan = std::get_if<Scan>(&event.value))
         queued_points_ -= scan->size();
     return event;
 }

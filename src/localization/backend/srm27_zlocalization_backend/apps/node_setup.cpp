@@ -124,6 +124,27 @@ void LocalizationNode::configureExecution() {
         create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     map_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     configureInputs();
+    passage_lease_sub_ = create_subscription<std_msgs::msg::Header>(
+        "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
+            const double age = (now() - rclcpp::Time(msg->stamp, get_clock()->get_clock_type())).seconds();
+            if (age >= -0.05 && age < 0.35)
+                controller_->updatePassageLease(msg->frame_id == parameters_.input.map_frame);
+        });
+    passage_region_sub_ = create_subscription<geometry_msgs::msg::PolygonStamped>(
+        "passage/occupied_region", 1, [this](geometry_msgs::msg::PolygonStamped::ConstSharedPtr msg) {
+            const double age =
+                (now() - rclcpp::Time(msg->header.stamp, get_clock()->get_clock_type())).seconds();
+            if (msg->header.frame_id != parameters_.input.map_frame ||
+                msg->polygon.points.size() != 4 || age < -0.05 || age >= 0.35) {
+                return;
+            }
+            std::array<Eigen::Vector2d, 4> corners;
+            for (std::size_t i = 0; i < corners.size(); ++i) {
+                const auto& point = msg->polygon.points[i];
+                corners[i] = {point.x, point.y};
+            }
+            controller_->updatePassageRegion(corners);
+        });
 }
 
 /// 创建前端重置客户端及地图保存、重定位和系统重置服务。

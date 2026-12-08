@@ -92,7 +92,7 @@ void MincoPlanner::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
-  costmap_config.occupied_cost_threshold = 253;
+  costmap_config.occupied_cost_threshold = esdf_footprint_offset_ > 0.0 ? 252 : 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw std::runtime_error("MincoPlanner: costmap adapter: " + reason);
   }
@@ -190,6 +190,7 @@ void MincoPlanner::loadParameters()
   declare("safety.robot_radius", 0.33);
   declare("safety.clearance_margin", 0.05);
   declare("safety.unknown_is_obstacle", true);
+  declare("safety.use_center_space_costmap", false);
   declare("safety.braking_deceleration", 0.0);
   declare("safety.reaction_latency", 0.0);
 
@@ -258,6 +259,10 @@ void MincoPlanner::loadParameters()
   get("safety.robot_radius", minco_config_.robot_radius);
   get("safety.clearance_margin", minco_config_.clearance_margin);
   get("safety.unknown_is_obstacle", esdf_config_.unknown_is_seed);
+  bool use_center_space_costmap = false;
+  get("safety.use_center_space_costmap", use_center_space_costmap);
+  esdf_footprint_offset_ =
+    use_center_space_costmap ? minco_config_.robot_radius + minco_config_.clearance_margin : 0.0;
 
   double braking = 0.0;
   double reaction = 0.0;
@@ -355,13 +360,20 @@ void MincoPlanner::activate()
         }
         std::lock_guard<std::mutex> lock(mutex_);
         const double now = steadyNow();
-        if (!follow_path_request_ || request->goal_epoch != follow_path_request_->goal_epoch ||
-          now - follow_path_received_ > state_timeout_)
+        const bool new_goal = !follow_path_request_ ||
+          request->goal_epoch != follow_path_request_->goal_epoch ||
+          now - follow_path_received_ > state_timeout_;
+        const bool changed = new_goal || request->path_version != follow_path_request_->path_version;
+        if (new_goal)
         {
           has_warm_start_ = false;
         }
         follow_path_received_ = now;
         follow_path_request_ = std::move(request);
+        if (changed) {
+          plan_pending_ = true;
+          plan_ready_.notify_one();
+        }
       });
   }
   odom_sub_ = node->create_subscription<nav_msgs::msg::Odometry>(
@@ -400,6 +412,8 @@ void MincoPlanner::deactivate()
   odom_sub_.reset();
   std::lock_guard<std::mutex> lock(mutex_);
   follow_path_request_.reset();
+  plan_pending_ = false;
+  esdf_.reset();
   has_goal_ = false;
   has_odom_ = false;
   has_warm_start_ = false;
@@ -410,6 +424,7 @@ void MincoPlanner::cleanup()
   stopLoop();
   active_.store(false);
   yastar_.cleanup();
+  esdf_.reset();
   costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
   costmap_ros_.reset();
   tf_.reset();
@@ -418,7 +433,11 @@ void MincoPlanner::cleanup()
 
 void MincoPlanner::stopLoop()
 {
-  running_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_.store(false);
+  }
+  plan_ready_.notify_one();
   if (loop_.joinable()) {
     loop_.join();
   }
@@ -449,6 +468,10 @@ nav_msgs::msg::Path MincoPlanner::createPlan(
   latest_plan_ = plan;
   latest_plan_stamp_ = rclcpp::Time(plan.header.stamp).seconds();
   ++path_version_;
+  if (new_goal) {
+    plan_pending_ = true;
+    plan_ready_.notify_one();
+  }
   return plan;
 }
 
@@ -649,18 +672,22 @@ void MincoPlanner::publishTrajectory(
 
 void MincoPlanner::runLoop()
 {
-  const double period = 1.0 / std::max(1.0, opt_frequency_);
-  double next = steadyNow();
+  using Clock = std::chrono::steady_clock;
+  const auto period = std::chrono::duration<double>(1.0 / std::max(1.0, opt_frequency_));
+  auto next = Clock::now();
+  std::unique_lock<std::mutex> lock(mutex_);
   while (running_.load()) {
-    next += period;
-    tick();
-    const double now = steadyNow();
-    const double sleep_for = next - now;
-    if (sleep_for > 0.0) {
-      std::this_thread::sleep_for(std::chrono::duration<double>(sleep_for));
-    } else {
-      next = now;  // 落后太多就重新对齐，避免补偿式狂跑
+    plan_ready_.wait_until(lock, next, [this] {return plan_pending_ || !running_.load();});
+    if (!running_.load()) {
+      break;
     }
+    plan_pending_ = false;
+    const auto began = Clock::now();
+    lock.unlock();
+    tick();
+    next = std::max(Clock::now(), began +
+        std::chrono::duration_cast<Clock::duration>(period));
+    lock.lock();
   }
 }
 
@@ -706,6 +733,7 @@ void MincoPlanner::tick()
   }
 
   // 距离场快照（放到请求里给工作线程只读使用）。
+  const double snapshot_begin = steadyNow();
   srm27_map_core::GridSnapshot snapshot;
   std::uint64_t map_version = 0;
   if (!costmap_adapter_.snapshot(state.sample_stamp, snapshot, map_version, &reason)) {
@@ -713,12 +741,20 @@ void MincoPlanner::tick()
       node->get_logger(), *clock_, 2000, "MincoPlanner: 代价地图快照失败: %s", reason.c_str());
     return;
   }
-  auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
-  if (!esdf->build(snapshot, esdf_config_)) {
-    RCLCPP_WARN_THROTTLE(
-      node->get_logger(), *clock_, 2000, "MincoPlanner: 距离场构建失败");
-    return;
+  const double esdf_begin = steadyNow();
+  const bool reuse_esdf = esdf_ && map_version == map_version_ &&
+    state.sample_stamp >= esdf_->stamp() &&
+    state.sample_stamp - esdf_->stamp() < 0.5 * validator_config_.map_timeout;
+  if (!reuse_esdf) {
+    auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
+    if (!esdf->build(snapshot, esdf_config_, esdf_footprint_offset_)) {
+      RCLCPP_WARN_THROTTLE(
+        node->get_logger(), *clock_, 2000, "MincoPlanner: 距离场构建失败");
+      return;
+    }
+    esdf_ = std::move(esdf);
   }
+  const double esdf_ms = (steadyNow() - esdf_begin) * 1.0e3;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     map_version_ = map_version;
@@ -747,7 +783,7 @@ void MincoPlanner::tick()
   request.path_centering_max_displacement = path_centering_max_displacement_;
   request.validity_window = validity_window_;
   request.terminal_reached_radius = terminal_reached_radius_;
-  request.esdf = esdf;
+  request.esdf = esdf_;
   request.replan_type = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -772,6 +808,9 @@ void MincoPlanner::tick()
       return;
     }
     last_result_ = result;
+    last_snapshot_ms_ = (esdf_begin - snapshot_begin) * 1.0e3;
+    last_esdf_ms_ = esdf_ms;
+    last_esdf_reused_ = reuse_esdf;
     has_result_ = true;
     last_result_stamp_ = state.sample_stamp;
 
@@ -837,6 +876,9 @@ void MincoPlanner::publishDiagnostics()
     add_text("planning_result", last_result_.status);
     add_text("terminal_reason", last_result_.terminal_reason);
     add_number("planning_time_ms", last_result_.total_time_ms);
+    add_number("costmap_snapshot_ms", last_snapshot_ms_);
+    add_number("esdf_build_ms", last_esdf_ms_);
+    add_text("esdf_reused", last_esdf_reused_ ? "true" : "false");
     add_number("frontend_time_ms", last_result_.frontend_time_ms);
     add_number("pre_time_ms", last_result_.pre_time_ms);
     add_number("finely_time_ms", last_result_.finely_time_ms);

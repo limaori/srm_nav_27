@@ -28,22 +28,18 @@
 # 详见 docs/导航速度调试指南.md §1/§2。
 #
 # 模式说明 (本脚本只做导航):
-#   slam:=False  use_pcd_localization:=False
-#     -> 由 map_server 加载现成的 PGM/YAML 地图, map->odom 为静态 TF,
-#        odom->gimbal_yaw 由 simulation_ground_truth_odometry 给出;
-#        不启动 slam_toolbox / Point-LIO / small_gicp_relocalization。
-#   如果需要建图, 请另起 launch (slam:=True), 不要与本脚本同时运行,
-#   否则多个节点会争抢 map->odom。
+#   默认使用 ZLIO 与先验定位后端。官方 UC/UL 地图自动选取对应地图包。
+#   云台等待里程计与 map->odom 到位后以 -1.0 rad/s 转动；底盘自转由参数或决策请求。
+#   --ground-truth（别名 --truth-odom、--no-lio）启用静态 map->odom 和 Gazebo 真值 odom->gimbal_yaw。
+#   建图使用 start_sim_slam.sh。
 #
-#   Z-Localization backend 实验模式 (默认关闭; 验收未通过前不要用于正式评测):
+#   自定义后端模式:
 #   ./scripts/bringup/start_sim_nav.sh --lio --zloc-backend --zloc-prior --zloc-map <先验地图包目录>
 #     由 srm27_zlocalization_backend 用先验地图包发布 map->odom；静态 map->odom、
-#     small_gicp、slam_toolbox 都不会启动（launch 里有冲突检查）。需要 --lio +
-#     --lio-frontend zlio。先验地图包必须由 maps/pcd/<site>_mapframe.pcd 生成
-#     （地图系，不是建图时的 camera_init 系）。
+#     small_gicp、slam_toolbox 都不会启动。需要 ZLIO 前端与地图系先验包。
 #
-#   初始重定位 (GICP):
-#   ./scripts/bringup/start_sim_nav.sh                                    # 默认: Gazebo 真值里程计 (纯控制链路调试)
+#   其他定位模式：
+#   ./scripts/bringup/start_sim_nav.sh --truth-odom                       # 真值定位对照
 #   ./scripts/bringup/start_sim_nav.sh --lio                              # 纯 LIO 里程计, 默认前端 = ZLIO
 #   ./scripts/bringup/start_sim_nav.sh --lio --lio-frontend point_lio \
 #       -w rmuc_2025 -m rmuc_2025                                # 回退: 前端换回 Point-LIO (A/B 对照)
@@ -59,10 +55,9 @@
 #
 # 用法:
 #   ./scripts/bringup/start_sim_nav.sh                                  # 默认 2027 UC 官图和配套世界
-#   ./scripts/bringup/start_sim_nav.sh -m rmuc_2025                     # 显式选择 2025 UC 兼容场景
+#   ./scripts/bringup/start_sim_nav.sh --lio -m rmuc_2025                # 旧 UC 场景使用纯 LIO
 #   ./scripts/bringup/start_sim_nav.sh -m rmuc_2027                     # 使用同目录的 2027 配套场景（rmul_2027 同理）
-#   ./scripts/bringup/start_sim_nav.sh -w srm_empty                     # 空场 (Gazebo 起来自动开始运行)
-#   ./scripts/bringup/start_sim_nav.sh                                  # 默认: 云台系导航, 底盘与云台都不转
+#   ./scripts/bringup/start_sim_nav.sh --truth-odom -w srm_empty         # 空场用真值里程计
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin                   # 底盘小陀螺 2.0 rad/s (mux 消费)
 #   ./scripts/bringup/start_sim_nav.sh --gimbal-spin                    # 云台自转 -1.0 rad/s (底盘不转)
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin --gimbal-spin     # 两个一起: 底盘 2.0 + 云台 -1.0
@@ -78,8 +73,7 @@
 #   ./scripts/bringup/start_sim_nav.sh --gicp --prior-pcd /abs/prior.pcd \
 #       --init-pose "0,0,0,0,0,0.5236"                          # 手动给 map->odom 初值
 #   DRY_RUN=1 ./scripts/bringup/start_sim_nav.sh                         # 只打印将执行的命令
-#   SRM27_SENTRY_GEOMETRY=/abs/srm27_sentry_geometry.yaml ./scripts/bringup/start_sim_nav.sh
-#                             Gazebo、RViz 和导航同时切回旧几何配置。
+#   默认使用 COS 哨兵。SRM27_SENTRY_GEOMETRY 可指定一份自定义几何配置。
 #
 # 参数:
 #   -w, --world   <name>      rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
@@ -97,36 +91,21 @@
 #                            但会校验两者不矛盾: 选错直接报错, 不让"名字是 MINCO、跑的是 Omni"溜过去。
 #       --minco             等价于 --controller minco
 #                            (--omni / -c omni 已随独立自转链一起删除, 见下)
-#       --lio / --no-lio         是否用 Point-LIO 出里程计 (**默认关闭** = Gazebo 真值)。
-#                                LIO 需要场景有几何结构: 空场(srm_empty)里 x/y 不可观, 会跑飞。
-#                                最接近实车: odom->base_link 由 sensor_scan_generation 从 LIO 反推,
-#                                点云会被 LIO 去畸变。与 --gicp 互斥。
+#       默认                     ZLIO + 后端先验定位，官方 UC/UL 地图包自动选择。
+#       --lio                    纯 ZLIO 里程计，场景提供静态 map->odom。
+#       --ground-truth            真值里程计，用于空场与规划控制对照（别名 --truth-odom、--no-lio）。
 #       --lio-frontend <point_lio|zlio>
-#                                --lio 时由哪个前端产生里程计。**默认 zlio**(2026-11-05 切换);
-#                                point_lio = 回退到迁移前的前端(方案 §9 第 1 级回退)。
-#                                没构建 frontend 包时默认值会自动退回 point_lio 并告警。
-#                                zlio = z-localization 的 frontend 包 (ZLIO):
-#                                  * 第 ① 层换成 ZLIO, 第 ② 层(坐标系改写)由 zlio_bridge
-#                                    承担, loam_interface 不再启动;
-#                                  * 需要先构建 frontend 与 localization_interfaces:
-#                                    colcon build --symlink-install \
-#                                      --packages-select localization_interfaces frontend
-#                                  * 方案文档: docs/仿真LIO前端替换Z-LIO实施方案(ai).md
-#                                  * 需要 --lio; --gicp 暂不接入 ZLIO。
-#                                  环境变量: LIO_FRONTEND
-#       --zloc-backend           Z-Localization backend 实验模式 (默认关闭):
-#                                backend_node 统一融合并发布 map->odom。
-#                                需要 --lio + --lio-frontend zlio；三项融合能力独立选择；
-#                                与 --gicp/--no-lio 互斥（map->odom 只能有一个所有者）。
-#       --zloc-prior            启用先验配准（默认关闭；需要 --zloc-map）
+#                                --lio 的前端选择，默认 zlio，缺少所选前端时直接报错。
+#       --zloc-backend            自定义 ZLIO 后端组合，可独立开启先验、回环和 UWB。
+#       --zloc-prior              在自定义后端组合中开启先验配准，配套场景自动选包。
 #       --zloc-prior-once       先验只在初始化时匹配一次（隐含 --zloc-prior）:
 #                               首次匹配建立 map->odom 后锁存，之后定位全走前端 zlio 里程计。
 #       --zloc-loop             启用运行轨迹回环（默认关闭，可与先验/UWB 同开）
 #       --zloc-uwb              启用 UWB 融合（默认关闭；需配置实际话题/坐标/外参）
 #       --zloc-config <文件>    backend YAML 绝对路径（可用 extends 继承默认配置）
-#       --zloc-map <目录>       先验地图包绝对路径，仅指定路径，不隐式启用先验
+#       --zloc-map <目录>       先验地图包绝对路径，覆盖场景配套路径
 #       --zloc-trajectory <目录> backend 轨迹地图包输出目录（先验定位不使用）
-#       --gicp / --no-gicp       是否用 GICP 初始重定位 (默认关闭 = 原来的静态地图模式)
+#       --gicp / --no-gicp       是否使用旧版 GICP 先验点云链，默认关闭
 #       --prior-pcd <绝对路径>   先验点云 PCD (--gicp 时必填)
 #       --prior-pcd-manifest <绝对路径>
 #                                先验点云清单 (重建工具生成的 *_manifest.yaml);
@@ -153,7 +132,7 @@
 #                                   **不加这个参数 = 云台不转**(旧版"默认 2.0 一直转"已取消)。
 #                                   由仿真器 SrmVelocitySystem 直接施加, 不经 ROS 话题。
 #                                   也可用环境变量 GIMBAL_SPIN_WZ 覆盖。
-#       --no-gimbal-spin            等价于 --gimbal-spin 0。
+#       --no-gimbal-spin            锁定云台，覆盖全链默认的 -1.0 rad/s。
 #       (--wz-source / --fakeyaw / --no-fakeyaw 已删除:
 #        2026-11-12 云台系后 wz 归决策层, 导航只出平移)
 #       --verify-spin       一步验证小陀螺导航: 强制无头 (--no-rviz --no-gui, direct 模式),
@@ -166,7 +145,7 @@
 #       --rviz-config <路径>      用自定义 .rviz 配置 (默认包内 rviz/nav2_default_view.rviz)。
 #                                 例: --rviz-config viz/cloud_only.rviz —— 只看 3D 点云,
 #                                 不显示二维地图与代价地图
-#       --sim-config <绝对路径>   加载地图配套的 Gazebo 场景配置与出生位姿
+#       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
 #       --gui / --no-gui          Gazebo 是否带 GUI (默认带)
 #       --run / --no-run          Gazebo 是否直接开始运行 (默认直接运行, 即 gz sim -r;
 #                                 --no-run 则保持暂停等你点播放)
@@ -181,7 +160,6 @@
 #       --behavior <树名>          同时起决策行为树（srm27_behavior）；mux 要求决策许可
 #       --test-behavior [树名]     测试行为树模式：默认 test_spin_speed；mux 不要求
 #                                  决策许可，无裁判输入也能动
-#       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
 #       --no-behavior              不起决策行为树
 #
 # 环境变量:
@@ -270,8 +248,7 @@ GIMBAL_SPIN_DEFAULT="-1.0"                     # --gimbal-spin 不带数值时�
 # 自定义 RViz 配置（留空 = 用包内 rviz/nav2_default_view.rviz；--rviz-config 覆盖）
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
 BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
-BEHAVIOR_PARAMS_FILE=""
-SIM_CONFIG_OVERRIDE=""
+SIM_CONFIG_OVERRIDE="${SIM_CONFIG_FILE:-}"
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
@@ -288,21 +265,16 @@ CONTROLLER_CLI_GIVEN=0
 
 # 初始重定位 (GICP)
 USE_GICP="${USE_GICP:-0}"                    # 1 = use_pcd_localization:=True
-# 默认 Gazebo 真值里程计；要用 Point-LIO 出里程计(最接近实车链路)显式加 --lio / USE_LIO_ODOMETRY=1。
-USE_LIO_ODOMETRY="${USE_LIO_ODOMETRY:-0}"    # 1 = use_lio_odometry:=True（Point-LIO 出里程计）
-LIO_CLI_GIVEN="${LIO_CLI_GIVEN:-0}"          # 1 = 命令行显式给过 --lio/--no-lio
-# --lio 用哪个前端（方案 §6.2 / §8.0）：**默认 zlio**（2026-11-05 切换），point_lio = 回退。
-# 回退有三级，随时可用：
-#   1) 运行期：--lio-frontend point_lio
-#   2) 构建期：不构建 frontend/localization_interfaces —— 本脚本会自动退回 point_lio 并告警
-#   3) 代码期：把下面这行的缺省改回 point_lio（四个 launch 的默认值同理）
+# 空值选择默认全链；显式设置兼容已有纯里程计与真值对照。
+USE_LIO_ODOMETRY="${USE_LIO_ODOMETRY:-}"
+LIO_CLI_GIVEN=0
 LIO_FRONTEND="${LIO_FRONTEND:-zlio}"
 LIO_FRONTEND_CLI_GIVEN="${LIO_FRONTEND_CLI_GIVEN:-0}"  # 1 = 命令行显式给过 --lio-frontend
 PRIOR_PCD_FILE="${PRIOR_PCD_FILE:-}"         # 先验点云 PCD 绝对路径
 PRIOR_PCD_MANIFEST="${PRIOR_PCD_MANIFEST:-}" # 先验点云清单 (可选, 用于推导 init_pose)
 PRIOR_PCD_SEARCH_DIRS="${PRIOR_PCD_SEARCH_DIRS:-}"  # 额外搜索目录 (冒号分隔)
 INIT_POSE="${INIT_POSE:-}"                   # map->odom 初值 [x,y,z,roll,pitch,yaw]
-# Z-Localization backend 实验模式（默认关闭）。map->odom 的第五个候选所有者，
+# 自定义后端模式的显式开关。
 # 与 --gicp / 真值里程计互斥；backend 只吃 ZLIO 的 FrontendFrame，故要求 --lio + zlio。
 USE_ZLOC="${USE_ZLOC:-0}"
 # 三项能力仅由本次 CLI 显式开启，不继承环境变量中的历史开关。
@@ -358,8 +330,12 @@ while [ $# -gt 0 ]; do
     --zloc-config) ZLOC_CONFIG="${2:?--zloc-config 需要配置文件}"; shift 2 ;;
     --zloc-map)   ZLOC_MAP="${2:?--zloc-map 需要先验地图包目录}"; shift 2 ;;
     --zloc-trajectory) ZLOC_TRAJECTORY_DIR="${2:?--zloc-trajectory 需要目录}"; shift 2 ;;
-    --lio)        USE_LIO_ODOMETRY="1"; LIO_CLI_GIVEN=1; shift ;;
-    --no-lio)     USE_LIO_ODOMETRY="0"; LIO_CLI_GIVEN=1; shift ;;
+    --lio)
+                  [ "$LIO_CLI_GIVEN" = "truth" ] && { echo "[错误] --lio 与 --ground-truth / --truth-odom / --no-lio 互斥。" >&2; exit 2; }
+                  USE_LIO_ODOMETRY=1; LIO_CLI_GIVEN=lio; shift ;;
+    --ground-truth|--truth-odom|--no-lio)
+                  [ "$LIO_CLI_GIVEN" = "lio" ] && { echo "[错误] --lio 与 --ground-truth / --truth-odom / --no-lio 互斥。" >&2; exit 2; }
+                  USE_LIO_ODOMETRY=0; LIO_CLI_GIVEN=truth; shift ;;
     --lio-frontend) LIO_FRONTEND="${2:?--lio-frontend 需要 point_lio|zlio}"
                     LIO_FRONTEND_CLI_GIVEN=1; shift 2 ;;
     --prior-pcd)          PRIOR_PCD_FILE="${2:?--prior-pcd 需要绝对路径}"; shift 2 ;;
@@ -369,7 +345,7 @@ while [ $# -gt 0 ]; do
     --no-rviz)    USE_RVIZ="False"; shift ;;
     --rviz-config) RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
-    --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要绝对路径}"; shift 2 ;;
+    --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
     --run)        RUN_IMMEDIATELY="true"; shift ;;
     --no-run)     RUN_IMMEDIATELY="false"; shift ;;
@@ -405,25 +381,12 @@ while [ $# -gt 0 ]; do
                   else
                     BEHAVIOR_TREE="$TEST_BEHAVIOR_TREE"; shift
                   fi ;;
-    --behavior-params) BEHAVIOR_PARAMS_FILE="${2:?--behavior-params 需要绝对路径}"; shift 2 ;;
     --no-behavior) BEHAVIOR_TREE=""; BEHAVIOR_TEST=0; shift ;;
     --verify-spin) VERIFY_SPIN=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
-
-if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
-  if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
-    echo "[错误] --behavior-params 需要使用 --behavior/--test-behavior 并传入存在的绝对路径。" >&2
-    exit 2
-  fi
-fi
-
-if [ -n "$SIM_CONFIG_OVERRIDE" ] && [[ "$SIM_CONFIG_OVERRIDE" != /* || ! -f "$SIM_CONFIG_OVERRIDE" ]]; then
-  echo "[错误] --sim-config 需要传入存在的绝对路径。" >&2
-  exit 2
-fi
 
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ]; then
@@ -469,8 +432,8 @@ case "$YAW_MODE" in
   *) echo "[错误] --yaw-mode 只支持 auto / xy_only / spin / se2" >&2; exit 2 ;;
 esac
 
-# ---------- 底盘 / 云台自转（默认都不转）----------
-# 约定（2026-11-05 起）：**不加参数 = 不转**。旧版本"云台默认 2.0 rad/s 一直转"已取消。
+# ---------- 底盘 / 云台自转 ----------
+# 默认全链的云台转速在定位模式解析后设置。
 # 显式给参数但不带数值时用各自的默认转速：
 #   --chassis-spin -> 2.0 rad/s（负值反向）；--gimbal-spin -> -1.0 rad/s（负值反向）。
 if [ "$CHASSIS_SPIN_GIVEN" = "1" ]; then
@@ -570,19 +533,11 @@ require_pkg_from_ws() {
 
 if [ "$DRY_RUN" != "1" ]; then
   WS_CHECK_PKGS=(srm27_nav_bringup srm27_nav_tools srm27_chassis_control
+                 srm27_robot_description srm27_gazebo_simulator
                  srm27_minco_controller srm27_minco_core srm27_nav_plugins
                  srm27_costmap_plugins srm27_nav_behavior_plugins)
   if [ "$USE_ZLOC" = "true" ]; then
     WS_CHECK_PKGS+=(srm27_zlocalization_backend srm27_localization_adapter)
-  fi
-  if [ -n "$BEHAVIOR_TREE" ]; then
-    WS_CHECK_PKGS+=(srm27_behavior srm27_behavior_plugins)
-  fi
-  if [ "$USE_YASTAR_PLANNER" = "True" ]; then
-    WS_CHECK_PKGS+=(srm27_nav_planner)
-  fi
-  if [ "$USE_MINISNAP_SMOOTHER" = "True" ]; then
-    WS_CHECK_PKGS+=(srm27_nav_smoother)
   fi
   for _pkg in "${WS_CHECK_PKGS[@]}"; do
     require_pkg_from_ws "$_pkg" || exit 1
@@ -593,6 +548,14 @@ fi
 if [ "$DRY_RUN" != "1" ] && ! command -v flock >/dev/null 2>&1; then
   echo "[错误] 未找到 flock, 无法保证 Gazebo 单实例启动。" >&2
   exit 1
+fi
+
+if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
+  if [ ! -f "$SIM_CONFIG_OVERRIDE" ]; then
+    echo "[错误] --sim-config 指定的文件不存在: $SIM_CONFIG_OVERRIDE" >&2
+    exit 1
+  fi
+  SIM_CONFIG_OVERRIDE="$(readlink -f "$SIM_CONFIG_OVERRIDE")"
 fi
 
 # ---------- 地图 / 参数文件解析 ----------
@@ -672,14 +635,6 @@ if [ "$SCENE_FIXED_ODOM_ORIGIN" = "True" ]; then
   echo "[场景] 使用场地配套通行图: $MAP_FILE"
 fi
 
-# 赛制树自带航点仅适用于其同名场地，实验地图需提供自己的航点和语义区。
-if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
-   [ -n "$BEHAVIOR_TREE" ] && [ -f "$MAPS_DIR/$BEHAVIOR_TREE/simulation/sim.yaml" ] &&
-   [ "$WORLD" != "$BEHAVIOR_TREE" ]; then
-  echo "[错误] $BEHAVIOR_TREE 在 $WORLD 场景需要通过 --behavior-params 提供航点和语义区。" >&2
-  exit 2
-fi
-
 if [ ! -f "$PARAMS_FILE" ]; then
   echo "[错误] 参数文件不存在: $PARAMS_FILE" >&2
   exit 1
@@ -742,10 +697,35 @@ RUN_IMMEDIATELY="$(norm_switch "$RUN_IMMEDIATELY")"
 # ---------- 初始重定位 (GICP) 前置解析 ----------
 USE_GICP="$(norm_switch "${USE_GICP:-0}")"
 USE_ZLOC="$(norm_switch "${USE_ZLOC:-0}")"
-USE_LIO_ODOMETRY="$(norm_switch "${USE_LIO_ODOMETRY:-0}")"
+if [ "$USE_GICP" = "true" ] && { [ -n "$USE_LIO_ODOMETRY" ] || [ "$LIO_FRONTEND_CLI_GIVEN" = "1" ]; }; then
+  echo "[错误] --gicp 与 --lio / --ground-truth / --truth-odom / --no-lio / --lio-frontend 互斥。" >&2
+  exit 2
+fi
+# 显式 --lio 保留纯里程计；ZLoc 实验开关保留既有独立组合。
+DEFAULT_FULL_CHAIN=0
+if [ -z "$USE_LIO_ODOMETRY" ] && [ "$USE_GICP" = "false" ] && [ "$USE_ZLOC" = "false" ]; then
+  DEFAULT_FULL_CHAIN=1
+  USE_ZLOC=true
+  ZLOC_PRIOR=1
+fi
+if [ "$USE_GICP" = "true" ]; then
+  USE_LIO_ODOMETRY=false
+else
+  USE_LIO_ODOMETRY="$(norm_switch "${USE_LIO_ODOMETRY:-1}")"
+fi
+if [ "$DEFAULT_FULL_CHAIN" = "1" ] && [ "$GIMBAL_SPIN_GIVEN" != "1" ]; then
+  GIMBAL_SPIN_WZ="$GIMBAL_SPIN_DEFAULT"
+fi
+if [ "$USE_ZLOC" = "true" ] && [ "$ZLOC_PRIOR" = "1" ] && [ -z "$ZLOC_MAP" ]; then
+  ZLOC_MAP="${SCENE_FIELDS[prior_bundle]}"
+fi
 # backend 模式：map->odom 由 backend_node 发布，所以不能同时用 GICP，也不许关掉 LIO。
 if [ "$USE_ZLOC" = "true" ] && [ "$USE_GICP" = "true" ]; then
   echo "[错误] --zloc-backend 与 --gicp 互斥: 两者都要发布 map->odom。" >&2
+  exit 2
+fi
+if [ "$USE_LIO_ODOMETRY" = "false" ] && [ "$LIO_FRONTEND_CLI_GIVEN" = "1" ]; then
+  echo "[错误] 真值模式不接受 --lio-frontend。" >&2
   exit 2
 fi
 if [ "$USE_ZLOC" = "true" ] && [ "$USE_LIO_ODOMETRY" != "true" ]; then
@@ -753,13 +733,16 @@ if [ "$USE_ZLOC" = "true" ] && [ "$USE_LIO_ODOMETRY" != "true" ]; then
   echo "       用法: ./scripts/bringup/start_sim_nav.sh --lio --zloc-backend --zloc-prior --zloc-map <dir>" >&2
   exit 2
 fi
-if [ "$USE_ZLOC" != "true" ] && { [ "$ZLOC_PRIOR" = "1" ] || [ "$ZLOC_PRIOR_ONCE" = "1" ] || [ "$ZLOC_LOOP" = "1" ] || [ "$ZLOC_UWB" = "1" ] || [ -n "$ZLOC_CONFIG" ]; }; then
-  echo "[错误] --zloc-prior / --zloc-prior-once / --zloc-loop / --zloc-uwb / --zloc-config 需要 --zloc-backend。" >&2
+if [ "$USE_ZLOC" != "true" ] && { [ "$ZLOC_PRIOR" = "1" ] || [ "$ZLOC_PRIOR_ONCE" = "1" ] || [ "$ZLOC_LOOP" = "1" ] || [ "$ZLOC_UWB" = "1" ] || [ -n "$ZLOC_CONFIG$ZLOC_MAP$ZLOC_TRAJECTORY_DIR" ]; }; then
+  echo "[错误] --zloc-* 参数需要 --zloc-backend。" >&2
   exit 2
 fi
 if [ "$USE_ZLOC" = "true" ]; then
   _zloc_problems=()
   [ "$LIO_FRONTEND" = "zlio" ] || _zloc_problems+=("需要 --lio-frontend zlio（当前: $LIO_FRONTEND）")
+  if [ "$ZLOC_PRIOR" != "1" ] && [ -n "$ZLOC_MAP" ]; then
+    echo "[提示] 未开启先验配准，忽略 --zloc-map。" >&2
+  fi
   if [ "$ZLOC_PRIOR" = "1" ]; then
     if [ -z "$ZLOC_MAP" ]; then
       _zloc_problems+=("需要 --zloc-map <先验地图包目录>")
@@ -788,19 +771,8 @@ if [ "$USE_ZLOC" = "true" ]; then
     exit 2
   fi
 fi
-if [ "$USE_GICP" = "true" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && [ "$LIO_CLI_GIVEN" = "1" ]; then
-  echo "[错误] --gicp 与 --lio 互斥: --gicp 本身就用 LIO + 先验点云重定位。" >&2
-  echo "       想要纯 LIO 就只给 --lio; 想要重定位就只给 --gicp --prior-pcd <pcd>。" >&2
-  exit 2
-fi
-# 默认是 LIO，但 --gicp 自带 LIO 重定位：没有显式 --lio 时静默让位，不报错。
-if [ "$USE_GICP" = "true" ] && [ "$LIO_CLI_GIVEN" != "1" ]; then
-  USE_LIO_ODOMETRY="0"
-fi
-
 # ---------- 里程计前端（--lio-frontend） ----------
-# 放在 --gicp 归一化之后：--gicp 会把 USE_LIO_ODOMETRY 静默改成 false，
-# 那时再判 "zlio 需要 --lio" 才准确。
+# 先判定定位模式，再校验里程计前端。
 case "$LIO_FRONTEND" in
   point_lio|zlio) ;;
   *)
@@ -822,42 +794,31 @@ if [ "$LIO_FRONTEND" = "zlio" ] && [ "$USE_LIO_ODOMETRY" != "true" ]; then
   LIO_FRONTEND="point_lio"
 fi
 
-# ZLIO 前端需要 frontend 包。默认值没构建时**自动退回** Point-LIO 并告警（方案 §9 第 2 级回退：
-# 不装那两个包，其余照旧应该还能跑）；显式要求 zlio 时则直接失败，不让人以为在跑 ZLIO。
-if [ "$LIO_FRONTEND" = "zlio" ] && [ "$DRY_RUN" != "1" ]; then
-  if ! require_pkg_from_ws frontend >/dev/null 2>&1; then
-    if [ "$LIO_FRONTEND_CLI_GIVEN" = "1" ]; then
-      echo "[错误] --lio-frontend zlio 需要 frontend 包（z-localization 的 LIO 前端），当前未找到。" >&2
-      echo "       构建方法: colcon build --symlink-install --packages-select localization_interfaces frontend" >&2
-      echo "       或者用 Point-LIO 前端: --lio-frontend point_lio" >&2
-      exit 1
+# 定位链依赖在 Gazebo 启动前检查，缺包时直接报错。
+if [ "$DRY_RUN" != "1" ]; then
+  if [ "$LIO_FRONTEND" = "zlio" ]; then
+    require_pkg_from_ws frontend || exit 1
+  fi
+  if [ "$USE_ZLOC" = "true" ]; then
+    require_pkg_from_ws srm27_zlocalization_backend || exit 1
+    if [ "$ZLOC_PRIOR" = "1" ] && { [ ! -s "$ZLOC_MAP/sc_descriptors.bin" ] || [ ! -d "$ZLOC_MAP/clouds" ]; }; then
+      echo "[错误] 先验地图包缺 sc_descriptors.bin 或 clouds/: $ZLOC_MAP" >&2
+      exit 2
     fi
-    echo "[警告] 默认前端 zlio 需要 frontend 包，但当前工作空间里没有构建它 ——" >&2
-    echo "       本次自动退回 Point-LIO（方案 §9 第 2 级回退）。要试 ZLIO 请先:" >&2
-    echo "         colcon build --symlink-install --packages-select localization_interfaces frontend" >&2
-    LIO_FRONTEND="point_lio"
   fi
 fi
 
-# ---------- 云台驱动方式：谁来让云台转 ----------
-# system  = 仿真插件按 gimbal_spin_rate 直接驱动（真值里程计模式，起来就转）
-# external = 插件不驱动，改由 ROS 话题 + gz JointController；LIO 模式下由
-#            gimbal_spin_gate 等 Point-LIO 初始化稳定之后才发转速。
+# ---------- 云台驱动方式 ----------
+# system 由仿真插件直接驱动，external 由初始化门控通过 ROS 和 Gazebo 关节控制。
 #
-# 为什么 LIO 要 external：Point-LIO 把"雷达 + IMU 所在刚体"当机体系（本工程里
-# 就是云台系，见 loam_interface 的 base_frame: gimbal_yaw；车体位姿由
-# sensor_scan_generation 每帧查 TF 换到 base_link），所以云台**可以**转；
-# 但 Point-LIO 初始化要求传感器静止几秒，一上电就 2 rad/s 会直接发散
-# （实测：RViz 里车飞出去、Gazebo 里不动）。所以只在初始化稳定后才开始转。
+# 雷达和前端 IMU 固定在云台。LIO 启动时保持静止，定位就绪后才转动关节。
 GIMBAL_DRIVER="system"
 if [ "$USE_LIO_ODOMETRY" = "true" ]; then
   GIMBAL_DRIVER="external"
-  # LIO 下云台转太快会让 Point-LIO 的里程计抖（每帧转角随转速线性变大）：
-  # 2 rad/s @10 Hz 时每帧 11.5°，实测会抖；1.0 rad/s 稳得多。这里不擅自改用户的
-  # 数值（默认已是 -1.0），只提醒一句。
+  # 提高云台转速会增大扫描间转角。保留用户设置并提示风险。
   if awk -v v="$GIMBAL_SPIN_WZ" 'BEGIN{ a = (v < 0) ? -v : v; exit !(a > 1.0) }'; then
     echo "[警告] LIO 模式下云台转速 ${GIMBAL_SPIN_WZ} rad/s 偏快（|wz| > 1.0）：" >&2
-    echo "       Point-LIO 每帧转角变大，里程计容易抖。建议 --gimbal-spin 1.0 或更小。" >&2
+    echo "       扫描间转角增大，里程计容易抖。建议把 |--gimbal-spin| 设在 1.0 以内。" >&2
   fi
   GIMBAL_SPIN_NOTE_LIO=1
 fi
@@ -907,22 +868,16 @@ else
   NAV_EXTRA_ARGS=" use_pcd_localization:=False"
   if [ "$USE_LIO_ODOMETRY" = "true" ]; then
     # 空场世界只有地面(平面)，点云在 x/y 上不可观：LIO 只能靠 IMU 推算，必然漂 → 会"跑飞"。
-    if [ "$WORLD" = "srm_empty" ]; then
+    if [ "$WORLD" = "srm_empty" ] && [ -z "${SCENE_FIELDS[world_sdf]}" ]; then
       echo "[警告] -w srm_empty 是空场世界(只有地面，没有任何墙面/障碍)。" >&2
-      echo "       Point-LIO 在这种场景下 x/y 不可观，位姿只能靠 IMU 推算，很快就会漂，" >&2
+      echo "       LIO 在这种场景下 x/y 不可观，位姿只能靠 IMU 推算，很快就会漂，" >&2
       echo "       表现为导航'跑飞'、净空/轨迹校验失败、到点 ABORT。建议二选一：" >&2
       echo "         · 换有结构的世界(如 -w rmuc_2025 -m rmuc_2025)再跑 LIO；" >&2
       echo "         · 或加 --no-lio 用真值里程计做控制/决策验收。" >&2
       [ "${ALLOW_LIO_EMPTY_WORLD:-0}" = "1" ] || { echo "[退出] 如确认要这么跑，加 ALLOW_LIO_EMPTY_WORLD=1。" >&2; exit 2; }
     fi
-    # 纯 LIO：odom->base_link 由 sensor_scan_generation 从 LIO 反推。
-    # ⚠ LIO 的 odom 原点 = 出生点（不是地图原点），而 map->odom 在本链路是静态发布，
-    #   所以必须把它设成**出生点在地图里的位姿**，否则机器人会被投影到离真实位置
-    #   一个出生点远的地方（默认真值模式下出生点是 (3.4, 9.5)，错位 10 m 后
-    #   净空/规划全废：实测 minimum_clearance=0.349 < 0.38 → validation_failed → ABORT）。
-    # 地图是以**出生点为原点**建的（GT 模式 map≡odom 才能正常导航），而 LIO 的 odom
-    # 原点同样是出生点 → 所以 map->odom 必须保持恒等，**不要**加出生点偏移。
-    #
+    # LIO 的 odom 原点在出生点；配套场景通过 map_to_odom 给出该点在地图中的位姿。
+    # 旧地图以出生点为原点时，沿用默认恒等变换。
     # odometry_frontend 决定第 ① 层由谁产生：point_lio（旧行为）或 zlio。
     # 第 ② 层（坐标系改写）永远是"非 point_lio 就用 zlio_bridge"，由 launch 里的
     # 条件统一处理，脚本只负责把选择传下去（方案 §6.2）。
@@ -949,7 +904,7 @@ else
   else
     # 同上：即使不用 LIO 也要显式给前端，否则 launch 会用到它自己的缺省 zlio，
     # 与 use_lio_odometry:=False 冲突 → 导航栈启动即失败（RViz 也跟着不出现）。
-    NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_lio_odometry:=False odometry_frontend:=${LIO_FRONTEND}"
+    NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_lio_odometry:=False truth_odom:=True odometry_frontend:=${LIO_FRONTEND}"
     NAV_EXTRA_ARGS="$NAV_EXTRA_ARGS use_zlocalization_backend:=False"
   fi
   if [ "$USE_ZLOC" != "true" ]; then
@@ -1160,7 +1115,7 @@ printf '参数文件  : %s\n' "$PARAMS_FILE"
 printf '控制器    : %s  (FollowPath = %s, trajectory_source = %s)\n' \
   "$CONTROLLER" "$FOLLOWPATH_PLUGIN" "$TRAJECTORY_SOURCE"
 if [ "$USE_ZLOC" = "true" ]; then
-  printf '定位方式  : Z-Localization backend (map->odom 由 backend_node 发布, 实验模式)\n'
+  printf '定位方式  : Z-Localization backend (map->odom 由 backend_node 发布)\n'
   printf '先验地图包: %s\n' "$ZLOC_MAP"
   printf '融合开关  : prior=%s prior-once=%s loop=%s uwb=%s (1=开, 0=关)\n' "$ZLOC_PRIOR" "$ZLOC_PRIOR_ONCE" "$ZLOC_LOOP" "$ZLOC_UWB"
   printf '            static map->odom / small_gicp / slam_toolbox 均不启动\n'
@@ -1179,12 +1134,15 @@ elif [ "$USE_LIO_ODOMETRY" = "true" ]; then
   else
     printf '定位方式  : Point-LIO 里程计 (slam:=False, use_pcd_localization:=False, use_lio_odometry:=True, odometry_frontend:=point_lio)\n'
   fi
-  printf '            odom->gimbal_yaw = sensor_scan_generation 从 LIO 反推; map->odom 静态\n'
+  if [ "$USE_ZLOC" = "true" ]; then
+    printf 'map->odom : zlocalization_backend（先验=%s，地图包=%s）\n' "$ZLOC_PRIOR" "$ZLOC_MAP"
+  else
+    printf 'map->odom : 静态场地原点\n'
+  fi
   printf '            点云由 LIO 去畸变; 云台 yaw = LIO 传感器 yaw（固定外参, 不含关节角）\n'
   printf '对照源    : /%s/chassis_odometry_gt (Gazebo 真值, 仿真的"下位机 yaw")\n' "$ROBOT_NS"
 else
   printf '定位方式  : 静态地图 + 仿真真值里程计 (slam:=False, use_pcd_localization:=False, use_lio_odometry:=False)\n'
-  printf '            默认值; 需要 LIO 加 --lio (最接近实车, 但要有几何结构的世界)\n'
 fi
 printf 'RViz      : %s    Gazebo GUI: %s    直接运行: %s\n' "$USE_RVIZ" "$USE_GUI" "$RUN_IMMEDIATELY"
 printf '平滑器    : %s\n' "$USE_VELOCITY_SMOOTHER"
@@ -1196,9 +1154,8 @@ if [ "$USE_YASTAR_PLANNER" = "False" ] \
   echo "            (注意: $PARAMS_FILE 里的 GridBased 本身就是 YAstar；"
   echo "             --no-yastar-planner 只关闭注入，要真回 ThetaStar 请换一份参数文件)"
 fi
-printf 'wz 归属   : 决策层 rotation_cmd -> srm_cmd_mux（导航只出平移, 完全解耦）\n'
+printf 'wz 来源   : rotation_cmd 提供自转请求，通道场景另经 passage_rotation 仲裁\n'
 printf '速度链    : Nav2[cmd_vel_nav_fake] -> fake_vel_transform[cmd_vel_nav_body] -> srm_cmd_mux -> cmd_vel_sim -> Gazebo\n'
-printf '            srm_cmd_mux 第二路: rotation_cmd (只取 angular.z, 停发 0.25 s 停转)\n'
 printf 'TF owner  : odom->gimbal_yaw = 定位/真值里程计;  gimbal_yaw->gimbal_yaw_fake = fake_vel_transform\n'
 printf '航向策略  : %s' "$YAW_MODE"
 case "$YAW_MODE" in
@@ -1213,10 +1170,10 @@ else
   printf '            与导航解耦: 没有导航目标时底盘也会转\n'
 fi
 if awk -v v="$GIMBAL_SPIN_WZ" 'BEGIN{ exit (v == 0) ? 0 : 1 }'; then
-  printf '云台自转  : 关 (默认; 要转加 --gimbal-spin [rad/s], 缺省 -1.0)\n'
+  printf '云台自转  : 锁定 (0 rad/s)\n'
 else
   if [ "$GIMBAL_DRIVER" = "external" ]; then
-    printf '云台自转  : %s rad/s (LIO 模式：等 Point-LIO 稳定后由 gimbal_spin_gate 启动；此前锁定)\n' "$GIMBAL_SPIN_WZ"
+    printf '云台自转  : %s rad/s (由 gimbal_spin_gate 等待定位就绪后启动)\n' "$GIMBAL_SPIN_WZ"
   else
     printf '云台自转  : %s rad/s (由仿真器直接施加; 云台上的雷达随之转动)\n' "$GIMBAL_SPIN_WZ"
   fi
@@ -1233,7 +1190,7 @@ prekill_leftovers
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
@@ -1307,7 +1264,7 @@ fi
 
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
-NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
+NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
 if [ -n "$TRAJECTORY_SOURCE" ]; then
   NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
 fi
@@ -1322,20 +1279,30 @@ else
 fi
 start_once "SRM27 导航 + 速度出口 + RViz" "$NAV_PATTERN" "$NAV_CMD"
 
-# Nav2 激活前动作发现和 rotation_cmd 订阅即可用；在 LIO TF 可用前也需要保持车体静止。
-BT_NAV_NODE="$(printf '%q' "/${ROBOT_NS}/bt_navigator")"
-NAV_ACTIVE_CHECK="timeout 3 ros2 lifecycle get $BT_NAV_NODE 2>/dev/null | grep -Fqx 'active [3]'"
-if [ -n "$BEHAVIOR_TREE" ]; then
-  BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py namespace:=${ROBOT_NS} use_sim_time:=True target_tree:=${BEHAVIOR_TREE}"
-  if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
-    BEHAVIOR_CMD="$BEHAVIOR_CMD params_file:=$(printf '%q' "$BEHAVIOR_PARAMS_FILE")"
+# 决策树和手动恒速都可能在没有目标时转动底盘，先留出 LIO 的静止初始化窗口。
+MOTION_READY=1
+if [ "$DRY_RUN" != "1" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && {
+     [ -n "$BEHAVIOR_TREE" ] || awk -v v="$CHASSIS_SPIN_WZ" 'BEGIN{ exit (v == 0) }'; }; then
+  echo "[启动] 等导航激活后再启动自转/决策（最长 ${CHASSIS_SPIN_READY_TIMEOUT}s）。"
+  _motion_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
+  MOTION_READY=0
+  while [ "$(date +%s)" -lt "$_motion_deadline" ]; do
+    _motion_state="$(bash -c "source '$WS_DIR/install/setup.bash' >/dev/null 2>&1; timeout 6 ros2 lifecycle get '/$ROBOT_NS/bt_navigator'" 2>/dev/null)" || true
+    if [[ "$_motion_state" == active* ]]; then
+      MOTION_READY=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$MOTION_READY" = "0" ]; then
+    echo "[错误] 导航未激活，取消本次决策树与底盘自转启动。" >&2
   fi
+fi
+
+if [ -n "$BEHAVIOR_TREE" ] && [ "$MOTION_READY" = "1" ]; then
+  BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py namespace:=${ROBOT_NS} use_sim_time:=True target_tree:=${BEHAVIOR_TREE}"
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。
   [ "$BEHAVIOR_TEST" = "1" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD enforce_mux_guard:=false"
-  BEHAVIOR_CMD="deadline=\$((SECONDS + 90)); until $NAV_ACTIVE_CHECK; do
-    if (( SECONDS >= deadline )); then echo '[错误] bt_navigator 未激活，取消启动决策树。' >&2; exit 1; fi
-    sleep 1
-  done; $BEHAVIOR_CMD"
   start_once "SRM27 决策行为树 (${BEHAVIOR_TREE})" "$BEHAVIOR_PATTERN" "$BEHAVIOR_CMD"
 fi
 
@@ -1480,7 +1447,7 @@ fi  # if [ "${BANNER_DONE:-0}" = "0" ] —— --verify-spin 不打印交互提�
 # =============================================================
 if [ "${VERIFY_SPIN:-0}" = "1" ]; then
   : # --verify-spin 自己发 VERIFY_SPIN_WZ 的请求，这里不重复起发布器
-elif awk -v v="$CHASSIS_SPIN_WZ" 'BEGIN{ exit (v == 0) ? 0 : 1 }'; then
+elif [ "$MOTION_READY" = "0" ] || awk -v v="$CHASSIS_SPIN_WZ" 'BEGIN{ exit (v == 0) ? 0 : 1 }'; then
   : # 底盘不转（未给参数或显式 --no-chassis-spin）
 else
   CHASSIS_SPIN_TOPIC="/${ROBOT_NS}/rotation_cmd"
@@ -1491,45 +1458,10 @@ else
     echo "[提示] 请求 ${CHASSIS_SPIN_WZ} rad/s 超过 mux 的 wz_max（speed_limits.yaml 当前 12.0），实际执行会被限幅。" >&2
   fi
   if [ "$DRY_RUN" = "1" ]; then
-    echo "--- [dry-run] 底盘自转: 等 ${CHASSIS_SPIN_TOPIC} 有订阅者(srm_cmd_mux)后执行"
+    echo "--- [dry-run] 底盘自转: 发布到 ${CHASSIS_SPIN_TOPIC}"
     echo "SRM27_WS_DIR='$WS_DIR' SPIN_MAX_WZ='$CHASSIS_SPIN_ABS' '$SCRIPT_DIR/../manual/spin_control.sh' on '$CHASSIS_SPIN_WZ'"
   else
-    _spin_can_start=1
-    if [ "$USE_LIO_ODOMETRY" = "true" ]; then
-      echo "[3/3] 底盘自转: 等待 LIO 提供导航 TF 并激活 Nav2 后再转。"
-      _spin_deadline=$((SECONDS + CHASSIS_SPIN_READY_TIMEOUT))
-      until bash -c "source \"\$1/install/setup.bash\" >/dev/null && $NAV_ACTIVE_CHECK" _ "$WS_DIR"; do
-        if (( SECONDS >= _spin_deadline )); then
-          echo "[警告] LIO 导航栈未激活，跳过底盘自转。" >&2
-          _spin_can_start=0
-          break
-        fi
-        sleep 1
-      done
-    elif [ "$RUN_IMMEDIATELY" != "true" ]; then
-      # Gazebo 是暂停起的 (--no-run)：仿真时钟不推进，Nav2 永远不会 configure，
-      # 等下去只会白耗 CHASSIS_SPIN_READY_TIMEOUT 秒。直接起发布器，点播放后自然生效。
-      echo "[3/3] 底盘自转: Gazebo 以暂停启动(--no-run)，不等 Nav2，直接启动发布器；点播放后请求会被消费。"
-    else
-      echo "[3/3] 底盘自转: 等 Nav2 就绪（${CHASSIS_SPIN_TOPIC} 有订阅者，最长 ${CHASSIS_SPIN_READY_TIMEOUT}s）..."
-      _spin_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
-      _spin_subs=""
-      while [ "$(date +%s)" -lt "$_spin_deadline" ]; do
-        _spin_subs="$(bash -c "source '$WS_DIR/install/setup.bash' >/dev/null 2>&1; timeout 6 ros2 topic info '$CHASSIS_SPIN_TOPIC' 2>/dev/null" 2>/dev/null \
-          | sed -n 's/^Subscription count: //p' | head -n 1)" || true
-        if [ -n "$_spin_subs" ] && [ "$_spin_subs" != "0" ]; then
-          break
-        fi
-        sleep 2
-      done
-      if [ -z "$_spin_subs" ] || [ "$_spin_subs" = "0" ]; then
-        echo "[警告] ${CHASSIS_SPIN_READY_TIMEOUT}s 内没等到 ${CHASSIS_SPIN_TOPIC} 的订阅者（srm_cmd_mux 还没起来？）" >&2
-        echo "       仍会启动发布器：等导航栈上线后请求会自动被消费。" >&2
-      fi
-    fi
-    if [ "$_spin_can_start" = "0" ]; then
-      :
-    elif SRM27_WS_DIR="$WS_DIR" SPIN_MAX_WZ="$CHASSIS_SPIN_ABS" \
+    if SRM27_WS_DIR="$WS_DIR" SPIN_MAX_WZ="$CHASSIS_SPIN_ABS" \
        "$SCRIPT_DIR/../manual/spin_control.sh" on "$CHASSIS_SPIN_WZ"; then
       printf '底盘自转  : %s rad/s 已下发 (20 Hz)；停转: %s/spin_control.sh off\n' \
         "$CHASSIS_SPIN_WZ" "$SCRIPT_DIR"
@@ -1560,7 +1492,7 @@ if [ "$VERIFY_SPIN" = "1" ]; then
   }
 
   action_ready() {
-    timeout 10 ros2 action list 2>/dev/null | grep -q "/${ROBOT_NS}/navigate_to_pose"
+    timeout 8 ros2 lifecycle get "/${ROBOT_NS}/bt_navigator" 2>/dev/null | grep -q '^active'
   }
 
   wait_ready() {
@@ -1597,8 +1529,7 @@ if [ "$VERIFY_SPIN" = "1" ]; then
 
   echo "[验证] 发自转请求 + 下发导航目标，开始断言（最长 ${VERIFY_GOAL_TIMEOUT}s）..."
   set +e
-  python3 - "$ROBOT_NS" "$VERIFY_SPIN_WZ" "$VERIFY_GOAL_DIST" "$VERIFY_GOAL_TIMEOUT" \
-  "$MAP2ODOM_X" "$MAP2ODOM_Y" "$MAP2ODOM_YAW" <<'PYCHECK'
+  python3 - "$ROBOT_NS" "$VERIFY_SPIN_WZ" "$VERIFY_GOAL_DIST" "$VERIFY_GOAL_TIMEOUT" <<'PYCHECK'
 import math
 import sys
 import threading
@@ -1608,16 +1539,14 @@ import rclpy
 import tf2_ros
 from geometry_msgs.msg import Twist
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
-from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import Imu
 
 NS, SPIN_WZ, GOAL_DIST, GOAL_TIMEOUT = (
     sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
-)
-# odom 原点在出生点；map 位姿由场景的 map→odom 变换换算。
-MAP2ODOM_X, MAP2ODOM_Y, MAP2ODOM_YAW = (
-    float(sys.argv[5]), float(sys.argv[6]), float(sys.argv[7])
 )
 
 
@@ -1643,22 +1572,17 @@ def yaw_of(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
-def wrap(angle):
-    return math.atan2(math.sin(angle), math.cos(angle))
-
-
 class Sampler(Node):
-    """采样速度链三层 + 里程计（只在导航目标激活期间采）。"""
+    """采样速度链、底盘角速度及地图系位姿。"""
 
     def __init__(self):
-        super().__init__("verify_spin_nav")
-        # LIO 模式下 odom 原点在出生点、map->odom 不为恒等，所以发目标前必须把
-        # odom 位姿换算到 map 系，否则目标会落在离车一个出生点远的地方（全不可达）。
+        super().__init__("verify_spin_nav", cli_args=[
+            "--ros-args", "-r", f"/tf:={topic('tf')}", "-r", f"/tf_static:={topic('tf_static')}",
+        ])
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.lock = threading.Lock()
-        self.samples = {"fake": [], "body": [], "sim": [], "odom_wz": []}
-        self.odom_pose = None
+        self.reset_window()
         for name, attr in (
             ("cmd_vel_nav_fake", "fake"),
             ("cmd_vel_nav_body", "body"),
@@ -1667,28 +1591,37 @@ class Sampler(Node):
             self.create_subscription(
                 Twist, topic(name), lambda msg, a=attr: self._on_twist(a, msg), 20
             )
-        self.create_subscription(Odometry, topic("odometry"), self._on_odom, 20)
+        self.create_subscription(Imu, topic("chassis_imu"), self._on_imu, qos_profile_sensor_data)
 
     def reset_window(self):
         with self.lock:
-            self.samples = {"fake": [], "body": [], "sim": [], "odom_wz": []}
+            self.samples = {"fake": [], "body": [], "sim": [], "chassis_wz": []}
+            self.last_imu_stamp = None
+            self.yaw_travel = 0.0
+            self.imu_span = 0.0
 
     def _on_twist(self, attr, msg):
         with self.lock:
             self.samples[attr].append((msg.linear.x, msg.linear.y, msg.angular.z))
 
-    def _on_odom(self, msg):
+    def _on_imu(self, msg):
         with self.lock:
-            self.samples["odom_wz"].append(msg.twist.twist.angular.z)
-            p = msg.pose.pose
-            self.odom_pose = (p.position.x, p.position.y, yaw_of(p.orientation))
+            wz = msg.angular_velocity.z
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self.samples["chassis_wz"].append(wz)
+            if self.last_imu_stamp is not None:
+                dt = stamp - self.last_imu_stamp
+                if 0.0 < dt < 0.1:
+                    self.yaw_travel += abs(wz) * dt
+                    self.imu_span += dt
+            self.last_imu_stamp = stamp
 
     def mean(self, key):
         with self.lock:
             data = list(self.samples[key])
         if not data:
             return None
-        if key == "odom_wz":
+        if key == "chassis_wz":
             return sum(data) / len(data)
         return tuple(sum(v[i] for v in data) / len(data) for i in range(3))
 
@@ -1702,7 +1635,7 @@ class Sampler(Node):
             data = list(self.samples[key])
         if not data:
             return None
-        if key == "odom_wz":
+        if key == "chassis_wz":
             values = [v for v in data if abs(v) > 0.05]
         else:
             values = [v[2] for v in data if abs(v[2]) > 0.05]
@@ -1717,8 +1650,11 @@ class Sampler(Node):
             return {k: len(v) for k, v in self.samples.items()}
 
     def pose(self):
-        with self.lock:
-            return self.odom_pose
+        try:
+            transform = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time()).transform
+        except tf2_ros.TransformException:
+            return None
+        return transform.translation.x, transform.translation.y, yaw_of(transform.rotation)
 
 
 rclpy.init()
@@ -1737,29 +1673,19 @@ def spin_loop():
 
 print("  提示: wz 与导航解耦（xy_only）：自转请求由 srm_cmd_mux 消费，导航只出平移。")
 print("        先探测可达目标、发目标，再在目标激活期间采速度链断言。")
-threading.Thread(target=spin_loop, daemon=True).start()
-time.sleep(0.5)
-
 pose = node.pose()
 deadline = time.time() + 3.0
 while pose is None and time.time() < deadline:
     rclpy.spin_once(node, timeout_sec=0.1)
     pose = node.pose()
 if pose is None:
-    check(False, "能读到里程计位姿", "没有 /odometry")
+    check(False, "能读到地图系位姿", "没有 map→gimbal_yaw")
     node.destroy_node()
     rclpy.shutdown()
     sys.exit(1)
 
 x0, y0, yaw0 = pose
-# 换到 map 系（目标必须用 map 系下发）；LIO 模式下 map->odom 是出生点偏移。
-cos_off, sin_off = math.cos(MAP2ODOM_YAW), math.sin(MAP2ODOM_YAW)
-x_odom, y_odom = x0, y0
-x0 = MAP2ODOM_X + cos_off * x_odom - sin_off * y_odom
-y0 = MAP2ODOM_Y + sin_off * x_odom + cos_off * y_odom
-yaw0 = wrap(yaw0 + MAP2ODOM_YAW)
-print("  起点 (map 系): (%.2f, %.2f, yaw %+.2f)   [map->odom 偏移 x=%.2f y=%.2f yaw=%+.2f]"
-      % (x0, y0, yaw0, MAP2ODOM_X, MAP2ODOM_Y, MAP2ODOM_YAW))
+print("  起点 (map 系): (%.2f, %.2f, yaw %+.2f)" % (x0, y0, yaw0))
 
 client = ActionClient(node, NavigateToPose, topic("navigate_to_pose"))
 if not client.wait_for_server(timeout_sec=15.0):
@@ -1828,8 +1754,6 @@ check(chosen_dist > 0.0, "该地图/出生点至少有一个可达目标", "试�
 
 handle = None
 status = None
-yaw_travel = 0.0
-last_yaw = yaw0
 min_dist = chosen_dist if chosen_dist > 0.0 else GOAL_DIST
 motion_seconds = 0.0
 if chosen_dist > 0.0:
@@ -1841,6 +1765,7 @@ if chosen_dist > 0.0:
     goal.pose.pose.orientation.w = 1.0
     print("    下发 NavigateToPose -> (%.2f, %.2f)，距离 %.2f m" % (gx, gy, chosen_dist))
     node.reset_window()
+    threading.Thread(target=spin_loop, daemon=True).start()
     send_future = client.send_goal_async(goal)
     rclpy.spin_until_future_complete(node, send_future, timeout_sec=10.0)
     handle = send_future.result() if send_future.done() else None
@@ -1854,10 +1779,6 @@ if chosen_dist > 0.0:
             rclpy.spin_once(node, timeout_sec=0.05)
             p = node.pose()
             if p is not None:
-                dyaw = abs(wrap(p[2] - last_yaw))
-                if dyaw < 1.0:
-                    yaw_travel += dyaw
-                last_yaw = p[2]
                 min_dist = min(min_dist, math.hypot(gx - p[0], gy - p[1]))
         motion_seconds = time.time() - t_start
         if result_future.done():
@@ -1867,7 +1788,7 @@ counts = node.counts()
 fake = node.mean("fake")
 body = node.mean("body")
 sim = node.mean("sim")
-odom_wz = node.mean("odom_wz")
+yaw_travel = node.yaw_travel
 final = node.pose()
 dist = math.hypot(gx - final[0], gy - final[1]) if final else float("nan")
 print("  采样条数: %s" % counts)
@@ -1893,23 +1814,23 @@ else:
           "mux 输出的 wz 跟随决策层自转请求（rotation_cmd -> mux）",
           "sim_wz(中位)=%+.3f 请求=%+.3f" % (swz, SPIN_WZ))
     check(abs(fake[0]) > 0.05 or abs(fake[1]) > 0.05,
-          "平移也在动（不是纯原地自转）", "fake_v=(%+.3f, %+.3f)" % (fake[0], fake[1]))
+          "底盘自转期间有平移指令", "fake_v=(%+.3f, %+.3f)" % (fake[0], fake[1]))
 
-odom_med = node.median_nonzero("odom_wz")
-if odom_med is None:
-    check(False, "里程计有角速度", "odom.twist.angular.z 没采到")
+chassis_med = node.median_nonzero("chassis_wz")
+if chassis_med is None:
+    check(False, "底盘 IMU 有角速度", "没有采到 chassis_imu")
 else:
-    check(odom_med * SPIN_WZ > 0.0, "里程计实际转向与请求同号",
-          "odom_wz(中位)=%+.3f" % odom_med)
-    ratio = abs(odom_med) / abs(SPIN_WZ) if SPIN_WZ else 0.0
-    note("底盘自转执行比例 ≈ %.2f×（仿真底盘不可靠，仅记录）" % ratio)
+    check(chassis_med * SPIN_WZ > 0.0, "底盘 IMU 实测转向与请求同号",
+          "chassis_wz(中位)=%+.3f" % chassis_med)
+    ratio = abs(chassis_med) / abs(SPIN_WZ) if SPIN_WZ else 0.0
+    note("底盘自转执行比例 ≈ %.2f×" % ratio)
 
 check(status == 4, "导航到点成功（action SUCCEEDED）", "status=%s" % status)
 check(dist < max(0.6, 0.45 * chosen_dist) if chosen_dist > 0 else False,
       "终点位置误差在容差内", "%.2f m" % dist)
-expected_yaw = abs(SPIN_WZ) * max(motion_seconds, 0.1)
+expected_yaw = abs(SPIN_WZ) * node.imu_span
 check(yaw_travel > max(0.15 * expected_yaw, 0.30),
-      "导航途中持续自转（位姿 yaw 持续累计）",
+      "导航途中持续自转（按底盘 IMU 采样时间积分）",
       "%.2f rad vs 请求推算 %.2f rad" % (yaw_travel, expected_yaw))
 
 stop_spin.set()
@@ -1918,9 +1839,9 @@ node.reset_window()
 deadline = time.time() + 2.0
 while time.time() < deadline:
     rclpy.spin_once(node, timeout_sec=0.05)
-tail = node.mean("odom_wz")
-if tail is not None:
-    check(abs(tail) < 0.3, "撤回请求后车停转（mux spin_timeout）", "尾段 odom_wz=%+.3f" % tail)
+tail = node.mean("chassis_wz")
+check(tail is not None and abs(tail) < 0.3, "撤回请求后底盘停转（mux spin_timeout）",
+      "尾段 chassis_wz=%s" % tail)
 
 print()
 if failures:

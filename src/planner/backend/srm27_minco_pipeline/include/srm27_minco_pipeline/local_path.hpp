@@ -28,8 +28,11 @@ enum class LocalPathEnd { kInvalid, kGlobalGoal, kHorizon, kMapBoundary, kBlocke
 const char * toString(LocalPathEnd _end);
 
 /// Move interior reference points toward greater local ESDF clearance within
-/// a bounded distance. Keep endpoints fixed; this is only an optimizer seed,
-/// and clipping plus independent trajectory validation remain mandatory.
+/// a bounded distance. `_target_clearance` is a soft lower bound: a point keeps
+/// sliding along the ESDF gradient past it until the clearance stops growing
+/// (the ridge / corridor centre) or `_max_displacement` is used up. Endpoints
+/// stay fixed; this is only an optimizer seed, and clipping plus independent
+/// trajectory validation remain mandatory.
 std::vector<Eigen::Vector2d> improvePathClearance(
   const std::vector<Eigen::Vector2d> & _path, const srm27_map_core::Esdf2D & _esdf,
   double _target_clearance, double _max_displacement);

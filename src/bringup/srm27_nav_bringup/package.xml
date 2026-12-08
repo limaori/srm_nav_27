@@ -19,6 +19,7 @@
   <exec_depend>nav2_common</exec_depend>
   <exec_depend>srm27_costmap_plugins</exec_depend>
   <exec_depend>srm27_nav_behavior_plugins</exec_depend>
+  <exec_depend>srm27_passage</exec_depend>
   <exec_depend>srm27_nav_tools</exec_depend>
   <exec_depend>srm27_localization_adapter</exec_depend>
   <exec_depend>srm27_robot_description</exec_depend>

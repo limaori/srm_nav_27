@@ -44,7 +44,7 @@ struct CostmapConfig
 ///
 /// 持锁只覆盖 origin/resolution/size/cost 的复制；哈希（可选）也基于同一次复制，
 /// 避免两次读之间地图被滚动窗口改写。
-/// \param _content_hash 非空时输出代价数组的 FNV-1a 哈希（用于判断内容是否真的变化）。
+/// \param _content_hash 非空时输出地图几何及占用单元的 FNV-1a 哈希。
 /// \return 成功返回 true；失败时 snapshot 保持原样，reason 给出原因。
 bool makeGridSnapshot(
   nav2_costmap_2d::Costmap2D * _costmap, const CostmapConfig & _config, double _stamp,

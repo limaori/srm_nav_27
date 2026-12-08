@@ -231,6 +231,8 @@ zlio:
   ros__parameters:
     # Gazebo 本地 IMU 源支持可靠传输，ZLIO 预积分要求时间连续。
     reliable_imu: True
+    # 10 cm 输出体素会让地面、梁底和前缘共用一个代表点。配准滤波尺度保持原值。
+    output_resolution: 0.035
 
 zlio_bridge:
   ros__parameters:
@@ -529,6 +531,7 @@ bt_navigator:
       - nav2_drive_on_heading_bt_node                          # 沿指定航向直行
       - nav2_clear_costmap_service_bt_node                     # 调用清除代价地图服务
       - srm27_remove_passed_goals_bt_node                      # 自研: 按"半径 + 到过又走开"删已过的点(本文件的 route_aware BT 用)
+      - srm27_passage_bt_nodes                                 # 独立过洞包: 过洞提交期间暂停全局重规划
       - nav2_is_stuck_condition_bt_node                        # 判断机器人是否卡住
       - nav2_goal_reached_condition_bt_node                    # 判断是否到达目标
       - nav2_goal_updated_condition_bt_node                    # 判断目标是否更新
@@ -691,7 +694,12 @@ controller_server:
         # 硬阈值取下方 safety 的车体半径加额外净空。
         optimization_clearance_margin: 0.15
         resample_step: 0.10                             # 前端弧长重采样步长（米）
-        corner_speed_ratio: 0.8                       # 转角处最低速度比例
+        # 转角降速：全向底盘在 7 m/s² 加速度下允许平顺高速过弯，避免 45° 折角被压到 0.7 m/s。
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°），小于它不降速
+        turn_angle_saturation: 1.30                     # 转角饱和值（弧度，约 75°）
+        min_turn_vel: 0.12                              # 地板绝对速度（比例 > 0 时不生效）
+        min_turn_vel_ratio: 0.35                        # 转角速度地板 = 比例 × v_max
+        decay_power: 1.2                                # 转角衰减指数
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
         terminal_speed: 0.8                             # 仅视野截断且制动延伸已验证时保留；目标/地图/障碍边界停稳
@@ -756,12 +764,7 @@ controller_server:
         robot_radius: 0.388                             # cos 哨兵实测车身包络（米）
         clearance_margin: 0.06                          # 额外净空裕量（米）
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
-        # 制动校验按平滑器最小可用减速度计算，即 speed_limits.yaml 中单轴的 4.949 m/s²。
-        braking_deceleration: 4.949
-        # 仿真控制链反应延迟（秒），与允许 LIO 低频更新的 state_timeout=0.50 分开。
-        # 50 Hz 控制、速度平滑与串口回环合计留 0.15 s；不能把失联容忍门限当反应延迟，
-        # 否则已能安全停住的短轨迹也会因 0.50+v/a 的时长要求被反复拒绝。
-        reaction_latency: 0.15
+        # 制动能力和反应窗口由仿真 launch 从车模 control 注入。
       # 脱困（迁移自 navi_minco_bit 的 MincoPlanner.recovery_server.* + 其 FSM 里
       # 硬编码的 0.25/0.40 分诊与成功阈值）。
       #
@@ -1048,16 +1051,15 @@ fake_vel_transform:
     # 云台系下不能再积分"下发给底盘的 wz"：底盘 wz 不改变云台朝向（那是决策层的
     # rotation_cmd，不经过本节点）。改用云台自己的实测角速度：
     #   imu         = Mid-360 IMU 角速度（livox/imu，装在云台上 → 云台相对地面）
-    #   gimbal_rate = 下位机回传的陀螺仪转速（仿真里没有串口，保留给实车）
+    #   gimbal_rate = 仿真适配器/实车串口回传的云台陀螺仪转速
     #   cmd_wz      = 老做法（导航拥有 wz 的时代），只留给旧链路回归
     # 仿真里 IMU 由 Gazebo 直接给出，符号与安装姿态一致，不需要实车 §8.1 的符号标定。
-    # 积分区间仍是 [odom_stamp − actuation_delay, now]，全部用仿真时间。
+    # 实测转速积分到 now + actuation_delay，延迟由仿真 launch 从车模注入。
     yaw_rate_source: "imu"
     imu_topic: "livox/imu"
     imu_target_frame: "gimbal_yaw"             # 角速度旋到云台 z 轴（雷达斜装 roll 30°）
-    gimbal_rate_topic: "gimbal_yaw_rate"       # 仿真暂无发布者；yaw_rate_source=gimbal_rate 时才会订阅
+    gimbal_rate_topic: "gimbal_yaw_rate"       # 速度适配器转发云台陀螺仪测量
     gimbal_rate_timeout: 0.1
-    actuation_delay: 0.05                      # 指令→底盘执行的延迟（**仿真秒**），随实车链同值
     wz_history_window: 1.0                     # 指令历史保留时长（秒），够覆盖 odom 年龄即可
     yaw_debug_topic: yaw_debug                 # 外推结果的高频出口，示波用（Vector3: 预测/odom/积分）
     # 老的"积分下发 wz"源：只有 yaw_rate_source=cmd_wz 时才订阅（空串 = 不订阅）。
@@ -1066,7 +1068,7 @@ fake_vel_transform:
 velocity_smoother:
   ros__parameters:
     use_sim_time: True                                     # 是否使用仿真时钟
-    smoothing_frequency: 20.0                              # 速度平滑频率（Hz）
+    smoothing_frequency: 50.0                              # 与控制器同频
     scale_velocities: False                                # 超限时是否按比例缩放各速度分量
     feedback: "OPEN_LOOP"                                 # 平滑器反馈方式：开环
     # 速度上下界与加速度上限已移到 config/simulation/speed_limits.yaml

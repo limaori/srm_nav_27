@@ -146,6 +146,7 @@
   <xacro:arg name="chassis_collision_mesh" default=""/>
   <xacro:arg name="yaw_origin_xyz"    default=""/>
   <xacro:arg name="yaw_box_size"      default=""/>
+  <xacro:arg name="yaw_collision_enabled" default="true"/>
   <xacro:arg name="yaw_box_center"    default="0 0 0"/>
   <xacro:arg name="yaw_radius"        default="0.150"/>
   <xacro:arg name="yaw_length"        default="0.110"/>
@@ -521,18 +522,18 @@
           <material name="yaw_yellow"><color rgba="0.95 0.80 0.25 0.45"/></material>
         </visual>
       </xacro:unless>
-      <xacro:if value="${bool('$(arg yaw_box_size)')}">
+      <xacro:if value="${'$(arg yaw_collision_enabled)' == 'true' and bool('$(arg yaw_box_size)')}">
         <collision>
           <origin xyz="$(arg yaw_box_center)" rpy="0 0 0"/>
           <geometry><box size="$(arg yaw_box_size)"/></geometry>
         </collision>
       </xacro:if>
-      <xacro:unless value="${bool('$(arg yaw_box_size)')}">
+      <xacro:if value="${'$(arg yaw_collision_enabled)' == 'true' and not bool('$(arg yaw_box_size)')}">
         <collision>
           <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
           <geometry><cylinder radius="${yaw_radius}" length="${yaw_length}"/></geometry>
         </collision>
-      </xacro:unless>
+      </xacro:if>
       <!-- 旋转标记不在这里，见下面单独的 gimbal_mark link（同 chassis_mark 的理由） -->
     </xacro:if>
   </link>

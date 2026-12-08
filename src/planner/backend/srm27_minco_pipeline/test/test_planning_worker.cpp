@@ -126,6 +126,21 @@ TEST(PlanningWorkerTest, ShortGoalTrajectoryCanHoldAtRestForMpc)
   EXPECT_GE(result.validation.effective_prefix_duration, 0.6);
 }
 
+TEST(PlanningWorkerTest, MovingGoalApproachReservesPhysicalStoppingTime)
+{
+  auto input = request(0.65);
+  input.state.velocity = Eigen::Vector2d(1.7, 0.0);
+  input.limits.max_linear_speed = 2.6;
+  input.limits.max_linear_accel = 7.0;
+  input.validator_config.reaction_latency = 0.30;
+  input.validator_config.braking_deceleration = 3.0;
+  const auto result = runPlan(input);
+  ASSERT_TRUE(result.success) << result.reason;
+  EXPECT_GE(result.trajectory.totalDuration() + 1.0e-6, result.validation.required_stop_time);
+  EXPECT_NEAR(result.trajectory.startVelocity().x(), 1.7, 1.0e-6);
+  EXPECT_LT(result.trajectory.endVelocity().norm(), 1.0e-6);
+}
+
 TEST(PlanningWorkerTest, LowSpeedHorizonWithFixedNonzeroBoundaryUsesFeasibleTiming)
 {
   auto input = request(5.0);

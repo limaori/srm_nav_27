@@ -17,6 +17,7 @@ ament_auto_find_build_dependencies()
 # behaviortree_ros2 的插件入口是非 inline 定义，同一个 .so 只导出一个入口。
 set(SRM27_BEHAVIOR_ACTION_PLUGINS
   calculate_attack_pose
+  control_passage
   mux_stop_control
   nav_through_poses
   pub_gimbal_absolute

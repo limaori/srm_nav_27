@@ -382,6 +382,7 @@ bt_navigator:
       - nav2_drive_on_heading_bt_node                          # 沿指定航向直行
       - nav2_clear_costmap_service_bt_node                     # 调用清除代价地图服务
       - srm27_remove_passed_goals_bt_node                      # 自研: 按"半径 + 到过又走开"删已过的点(本文件的 route_aware BT 用)
+      - srm27_passage_bt_nodes                                 # 独立过洞包: 过洞提交期间暂停全局重规划
       - nav2_is_stuck_condition_bt_node                        # 判断机器人是否卡住
       - nav2_goal_reached_condition_bt_node                    # 判断是否到达目标
       - nav2_goal_updated_condition_bt_node                    # 判断目标是否更新
@@ -541,14 +542,12 @@ controller_server:
         # decay_power，衰减式逐字一致）。作用对象是弦长窗口量出来的转角：本项目输入是
         # 平滑后的密集路径，逐点夹角只有 1° 量级，所以旧的 corner_speed_ratio 长期不生效。
         # 地板用比例（0.23 ≈ 参考工程 0.7/3.0），因为速度档会在 0.5~2.6 m/s 之间切换。
-        turn_angle_deadzone: 0.10                       # 转角死区（弧度）
-        turn_angle_saturation: 0.80                     # 转角饱和值（弧度）
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°）
+        turn_angle_saturation: 1.30                     # 转角饱和值（弧度，约 75°）
         min_turn_vel: 0.12                              # 转角速度地板绝对值（比例 > 0 时不生效）
-        min_turn_vel_ratio: 0.23                        # 转角速度地板 = 比例 × v_max
-        decay_power: 1.6                                # 转角衰减指数
+        min_turn_vel_ratio: 0.35                        # 转角速度地板 = 比例 × v_max
+        decay_power: 1.2                                # 转角衰减指数
         corner_chord_window: 0.40                       # 量转角用的弦长窗口（米）
-        # 已废弃：旧实现按逐点方向变化线性插值降速，代码不再读取，保留键名只为兼容旧配置。
-        corner_speed_ratio: 0.8
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
         terminal_speed: 0.8                             # 仅视野截断且制动延伸已验证时保留；目标/地图/障碍边界停稳

@@ -19,6 +19,7 @@
 #include "srm27_map_adapter/costmap_adapter.hpp"
 #include "srm27_nav_common/path_conversion.hpp"
 #include "srm27_nav_planner/goal_resolver.hpp"
+#include "srm27_passage/passage.hpp"
 #include "tf2_ros/buffer.h"
 
 namespace srm27_nav_planner
@@ -61,6 +62,7 @@ private:
   rclcpp::Clock::SharedPtr clock_;
   bool active_{false};
   StableGoal stable_goal_;
+  std::vector<srm27_passage::Passage> passages_;
 
   /// Nav2 代价图 → 地图快照。阈值与未知策略在 configure 时确定。
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
@@ -72,6 +74,7 @@ private:
   float simplify_epsilon_{0.1f};
   float save_point_max_radius_{0.4f};
   float goal_snap_max_radius_{0.4f};
+  float goal_recovery_radius_{0.0f};
   /// "identity"（默认 w=1）或 "tangent"（由相邻路径点求 yaw）。
   srm27_nav_common::OrientationMode orientation_mode_{
     srm27_nav_common::OrientationMode::kIdentity};
