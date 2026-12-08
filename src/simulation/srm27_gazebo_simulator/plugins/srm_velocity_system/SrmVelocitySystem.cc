@@ -69,37 +69,81 @@ class SrmVelocitySystemPrivate
 
   public: uint64_t headingRequestId{0};
   public: int64_t headingSampleNs{0};
+  public: int64_t headingFeedbackPubNs{0};
   public: double headingIntegral{0.0};
+  public: double gimbalLowerProgress{0.0};
   public: bool headingAligned{false};
-  public: void SampleHeading(std::chrono::steady_clock::duration now, double yaw, double yawRate)
+  public: bool lastReadyPublished{false};
+  public: std::optional<Heading> latestHeadingReq;
+  public: std::optional<double> SampleHeading(
+      std::chrono::steady_clock::duration now, double yaw, double yawRate)
   {
+    if (!headingSub) {return std::nullopt;}
     Heading req;
     rclcpp::MessageInfo info;
-    if (!headingSub || !headingSub->take(req, info)) {return;}
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-    const auto age = ns - rclcpp::Time(req.stamp).nanoseconds();
-    if (!req.enabled || !std::isfinite(req.yaw) || age < -50000000 || age > 150000000) {return;}
-    const double error = std::remainder(req.yaw - yaw, 2.0 * M_PI);
-    const auto dt = (ns - headingSampleNs) * 1e-9;
-    const bool newRequest = req.request_id != headingRequestId || dt <= 0.0 || dt > 0.15;
-    if (newRequest) {headingAligned = false;}
-    if (newRequest || std::abs(error) < 0.015) {
-      headingIntegral = 0.0;
-    } else if (std::abs(error) < 0.3) {
-      // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
-      headingIntegral = std::clamp(headingIntegral + 2.0 * error * dt, -0.45, 0.45);
+    while (headingSub->take(req, info)) {
+      latestHeadingReq = req;
     }
-    headingRequestId = req.request_id;
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+    const double dt = headingSampleNs > 0 ? std::clamp((ns - headingSampleNs) * 1e-9, 0.0, 0.05) : 0.002;
     headingSampleNs = ns;
-    Feedback feedback;
-    feedback.stamp = rclcpp::Time(ns, RCL_ROS_TIME);
-    feedback.request_id = req.request_id;
+    constexpr double kGimbalActuationTime = 0.15;
+
+    bool active = false;
+    if (latestHeadingReq) {
+      const auto age = ns - rclcpp::Time(latestHeadingReq->stamp).nanoseconds();
+      active = latestHeadingReq->enabled && std::isfinite(latestHeadingReq->yaw) &&
+        age >= -50000000 && age <= 250000000;
+    }
+    if (!active) {
+      headingAligned = false;
+      headingIntegral = 0.0;
+      lastReadyPublished = false;
+      gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
+      return std::nullopt;
+    }
+
+    const auto & activeReq = *latestHeadingReq;
+    const bool wantLower = activeReq.lower_gimbal;
+    if (wantLower) {
+      gimbalLowerProgress = std::min(1.0, gimbalLowerProgress + dt / kGimbalActuationTime);
+    } else {
+      gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
+    }
+    const double error = std::remainder(activeReq.yaw - yaw, 2.0 * M_PI);
+    const bool newRequest = activeReq.request_id != headingRequestId;
+    if (newRequest) {
+      headingAligned = false;
+      headingIntegral = 0.0;
+      headingRequestId = activeReq.request_id;
+    }
+    if (std::abs(error) < 0.015) {
+      headingIntegral = 0.0;
+    } else if (std::abs(error) < 0.35) {
+      // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
+      headingIntegral = std::clamp(headingIntegral + 2.5 * error * dt, -0.50, 0.50);
+    }
     // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
     headingAligned = std::abs(error) < 0.05 &&
       (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
-    feedback.aligned = headingAligned;
-    feedback.yaw_rate_command = std::clamp(3.0 * error + headingIntegral - 0.15 * yawRate, -1.5, 1.5);
-    headingPub->publish(feedback);
+    const bool gimbalLowered = gimbalLowerProgress >= 0.99;
+    const bool ready = headingAligned && (!wantLower || gimbalLowered);
+    const double wzCmd = std::clamp(5.5 * error + headingIntegral - 0.32 * yawRate, -4.5, 4.5);
+
+    // 50 Hz（或状态跃迁时立刻）回报统一就绪状态；闭环力矩在 500 Hz 物理步直接施加。
+    if (newRequest || ready != lastReadyPublished || (ns - headingFeedbackPubNs) >= 20000000) {
+      headingFeedbackPubNs = ns;
+      lastReadyPublished = ready;
+      Feedback feedback;
+      feedback.stamp = rclcpp::Time(ns, RCL_ROS_TIME);
+      feedback.request_id = activeReq.request_id;
+      feedback.aligned = headingAligned;
+      feedback.gimbal_lowered = gimbalLowered;
+      feedback.ready = ready;
+      feedback.yaw_rate_command = wzCmd;
+      headingPub->publish(feedback);
+    }
+    return wzCmd;
   }
 
   /// \brief 输出真值里程计。
@@ -657,7 +701,9 @@ void SrmVelocitySystem::PreUpdate(
   {
     // 直接覆盖速度时，物理引擎的加速度漏掉驱动分量，IMU 可能只测到反向摩擦。
     // 用有限推力跟踪速度，让加减速经过物理积分并进入原生 IMU。
-    this->dataPtr->SampleHeading(_info.simTime, wpComp->Data().Rot().Yaw(), angularVel.Z());
+    const auto headingWz = this->dataPtr->SampleHeading(
+        _info.simTime, wpComp->Data().Rot().Yaw(), angularVel.Z());
+    const double effectiveWz = headingWz.value_or(wz);
     const double speedResponseTime = this->dataPtr->speedResponseTime;
     ignition::math::Vector3d acceleration(
         (vxBody - linearVel.X()) / speedResponseTime,
@@ -673,7 +719,7 @@ void SrmVelocitySystem::PreUpdate(
     }
     // 平移和 yaw 都通过力/力矩由物理引擎积分，保留接触和 IMU 动态响应。
     const double yawAcceleration = std::clamp(
-        (wz - angularVel.Z()) / this->dataPtr->yawResponseTime,
+        (effectiveWz - angularVel.Z()) / this->dataPtr->yawResponseTime,
         -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration);
     const auto rotation = wpComp->Data().Rot();
     chassisLink.AddWorldWrench(_ecm,

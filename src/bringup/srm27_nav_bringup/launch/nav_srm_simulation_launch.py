@@ -86,13 +86,17 @@ from srm27_gazebo_simulator.scene import Scene, load_yaml, select_scene
 _SCRIPTS_DIR = os.path.join(
     get_package_prefix("srm27_nav_tools"), "lib", "srm27_nav_tools"
 )
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_PASSAGE_SCRIPTS_DIR = os.path.join(
+    get_package_prefix("srm27_passage"), "lib", "srm27_passage"
+)
+for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
+    if _dir not in sys.path:
+        sys.path.insert(0, _dir)
 
 from srm_passage import (  # noqa: E402
     configure_passage_goal_recovery,
     configure_passages,
-    passage_rotation_node,
+    passage_spin_guard_node,
 )
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
 
@@ -455,7 +459,6 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
             configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
                                float(scene_config.get("passage_static_half_width", 0.0)))
-            follow["passage"]["chassis_alignment"] = True
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
@@ -790,7 +793,7 @@ def generate_launch_description():
         }.items(),
     )
 
-    passage_rotation = passage_rotation_node(
+    passage_rotation = passage_spin_guard_node(
         namespace, use_sim_time, mux_spin_topic, use_zlocalization_backend,
         IfCondition(LaunchConfiguration("passage_rotation_enabled")),
     )

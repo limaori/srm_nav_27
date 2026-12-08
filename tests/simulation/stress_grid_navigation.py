@@ -125,7 +125,6 @@ class Trace:
         self.subscribe(DiagnosticArray, "fake_vel_transform/diagnostics", self.transform_diagnostic)
         for topic in ("cmd_vel_nav_fake", "cmd_vel_sim", "rotation_cmd", "passage/rotation_cmd"):
             self.subscribe(Twist, topic, lambda m, name=topic: self.command(name, m))
-        self.subscribe(TwistStamped, "passage/rotation_override", self.passage_override)
         self.subscribe(Header, "passage/commit", self.passage_lease)
         self.subscribe(UInt32, "passage/blocked_lane",
                        lambda msg: self.event("passage_blocked", lane=msg.data))
@@ -316,10 +315,6 @@ class Trace:
         v = [message.linear.x, message.linear.y, message.angular.z]
         self.cmd[name].append((self.now, *v))
         self.event("command", topic=name, velocity=v)
-
-    def passage_override(self, msg):
-        self.event("passage_override", active=bool(msg.header.frame_id),
-                   stamp=stamp(msg), wz=msg.twist.angular.z)
 
     def request(self, msg):
         if not msg.path.poses:

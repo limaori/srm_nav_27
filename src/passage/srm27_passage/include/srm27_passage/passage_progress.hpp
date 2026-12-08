@@ -6,40 +6,8 @@
 #include <cmath>
 #include <limits>
 
-namespace srm27_minco_controller
+namespace srm27_passage
 {
-
-// 比较两次定位更新的有符号轴向位移与独立轮速。重复的 TF 帧不能提前解除等待。
-class PassageMotionCheck
-{
-public:
-  bool observe(double along, double stamp, double wheel_speed, double accel)
-  {
-    const double dt = stamp - stamp_;
-    if (dt == 0.0) {
-      return stamp >= resume_at_;
-    }
-    if (stamp_ >= 0.0 && dt > 0.0 && dt <= 0.15) {
-      const double expected = 0.5 * (wheel_speed + wheel_speed_) * dt;
-      const double margin = 0.06 + 0.25 * std::abs(expected) + 0.5 * accel * dt * dt;
-      if (std::abs(along - along_ - expected) > margin) {
-        resume_at_ = stamp + 0.10;
-      }
-    } else {
-      resume_at_ = stamp;
-    }
-    stamp_ = stamp;
-    along_ = along;
-    wheel_speed_ = wheel_speed;
-    return stamp >= resume_at_;
-  }
-
-private:
-  double stamp_{-1.0};
-  double along_{0.0};
-  double wheel_speed_{0.0};
-  double resume_at_{-1.0};
-};
 
 enum class PassagePhase { align, traverse, reverse, clear, blocked };
 
@@ -51,8 +19,21 @@ public:
     phase_ = PassagePhase::align;
     best_alignment_ = std::numeric_limits<double>::infinity();
     blocked_since_ = -1.0;
+    decision_reverse_ = false;
     remember(position, now);
   }
+
+  // 允许决策层或反方向新目标在洞内触发受控轴向退回（保持保向与压云台直到退至入口外）。
+  void requestReverse(double position, double now)
+  {
+    if (phase_ == PassagePhase::align || phase_ == PassagePhase::traverse) {
+      phase_ = PassagePhase::reverse;
+      decision_reverse_ = true;
+      remember(position, now);
+    }
+  }
+
+  bool isDecisionReverse() const {return decision_reverse_;}
 
   PassagePhase step(
     double position, double commit_at, double entry, double exit, bool aligned, bool forward_clear,
@@ -96,7 +77,8 @@ public:
         break;
       case PassagePhase::reverse:
         if (position < entry - 0.12) {
-          phase_ = PassagePhase::blocked;
+          // 决策主动撤回退到入口外后直接交还常规导航，不拉黑通道；遇障退回则标记阻塞促绕行。
+          phase_ = decision_reverse_ ? PassagePhase::clear : PassagePhase::blocked;
         } else if (position < best_ - 0.025) {
           remember(position, now);
         } else if (now - progress_time_ >= 5.0) {
@@ -112,7 +94,7 @@ public:
     return phase_;
   }
 
-  PassagePhase phase() const { return phase_; }
+  PassagePhase phase() const {return phase_;}
 
 private:
   void remember(double position, double now)
@@ -126,6 +108,7 @@ private:
   double best_alignment_{std::numeric_limits<double>::infinity()};
   double progress_time_{0.0};
   double blocked_since_{-1.0};
+  bool decision_reverse_{false};
 };
 
-}  // namespace srm27_minco_controller
+}  // namespace srm27_passage

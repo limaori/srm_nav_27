@@ -17,13 +17,14 @@
 #include "nav2_costmap_2d/costmap_layer.hpp"
 #include "nav2_costmap_2d/layer.hpp"
 #include "pluginlib/class_list_macros.hpp"
-#include "srm27_map_core/passage.hpp"
-#include "srm27_map_core/passage_walls.hpp"
+#include "srm27_costmap_plugins/layers/intensity_voxel_layer.hpp"
+#include "srm27_passage/passage.hpp"
+#include "srm27_passage/passage_walls.hpp"
 #include "std_msgs/msg/u_int32.hpp"
 #include "tf2/utils.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
-namespace srm27_nav_costmap
+namespace srm27_passage
 {
 
 class PassageLayer : public nav2_costmap_2d::Layer
@@ -38,7 +39,7 @@ public:
     declareParameter("corner_cut", rclcpp::ParameterValue(0.0));
     declareParameter("enabled", rclcpp::ParameterValue(true));
     declareParameter("route_exclusion", rclcpp::ParameterValue(false));
-    passages_ = srm27_map_core::parsePassages(
+    passages_ = parsePassages(
       node->get_parameter(getFullName("model")).as_double_array());
     const auto size = node->get_parameter(getFullName("half_size")).as_double_array();
     if (size.size() != 2 || !std::all_of(size.begin(), size.end(), [](double value) {
@@ -184,7 +185,6 @@ public:
           const bool excluded = now < excluded_until_[k] &&
             sl.x() >= lane.portal_begin - cell_size && sl.x() <= lane.portal_end + cell_size;
           if (excluded) {
-            // 封路是不可达状态。Nav2 的路径有效性检查与 YAstar 都要能识别。
             master.setCost(i, j, lethal);
             break;
           }
@@ -192,9 +192,11 @@ public:
           if (prior && observed && (observed_shift[k] || static_half_width_ > 0.0) &&
             std::abs(sl.y()) <= half_size_.y() * 0.5) {
             const Eigen::Vector2d normal(-axis.y(), axis.x());
-            // 规划中心分别与静态和实时足迹求交，侧壁横向校正也适用于实时实体。
+            const auto * lidar_layer =
+              dynamic_cast<const srm27_nav_costmap::IntensityVoxelLayer *>(observed.get());
+            const double shift = observed_shift[k].value_or(0.0);
             const bool clear = footprintClear(*prior, world, axis, true, &lane) &&
-              footprintClear(*observed, world + observed_shift[k].value_or(0.0) * normal, axis, false);
+              footprintClear(*observed, world + shift * normal, axis, false, &lane, lidar_layer, shift);
             if (clear || cost != lethal) {
               master.setCost(i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) :
                 inflated);
@@ -207,7 +209,7 @@ public:
           bool clear = true;
           for (int dy = -cells; clear && dy <= cells; ++dy) {
             for (int dx = -cells; dx <= cells; ++dx) {
-              if (!srm27_map_core::intersectsCell(
+              if (!intersectsCell(
                   Eigen::Vector2d(dx * cell_size, dy * cell_size), axis, half_size_, half_cell,
                   Eigen::Vector2d::Zero(), corner_cut_))
               {
@@ -223,7 +225,6 @@ public:
               }
             }
           }
-          // 只有圆形膨胀可替换。静态、实时和未知格均保留原含义。
           master.setCost(
             i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) : inflated);
           break;
@@ -234,13 +235,14 @@ public:
 
 private:
   std::optional<double> wallShift(
-    const srm27_map_core::Passage & lane, const nav2_costmap_2d::Costmap2D & prior,
+    const Passage & lane, const nav2_costmap_2d::Costmap2D & prior,
     const nav2_costmap_2d::Costmap2D & observed, double resolution) const
   {
+    // 覆盖 terrain_map_ext 的 10 m 观测范围：车辆在 1.3~10 m 外接近通道时若 ZLIO 存在数厘米横向漂移，
+    // 同样需通过两侧对称墙截面估计横向偏移，避免全局代价图误将畅通通道标为 253 引发半路大绕行。
     const auto body = lane.project(rotation_.inverse() * (robot_position_ - translation_));
-    if (std::abs(body.y()) > lane.half_width + 0.3 ||
-      body.x() < lane.wall_begin - 1.3 || body.x() > lane.wall_end + 1.3)
-    {
+    const double clamped_s = std::clamp(body.x(), lane.wall_begin, lane.wall_end);
+    if (std::hypot(body.x() - clamped_s, body.y()) > 10.5) {
       return std::nullopt;
     }
     const double span = lane.wall_end - lane.wall_begin;
@@ -250,17 +252,18 @@ private:
     const double origin = std::clamp(body.x(), start, end);
     const Eigen::Vector2d axis = rotation_ * lane.axis;
     const double tolerance = 0.5 * lane.half_width;
+    const double step = std::max(0.28, (end - start) / 6.0);
     for (int section = 0; section <= 6; ++section) {
       for (int side : {-1, 1}) {
         const auto center = rotation_ * lane.point(
-          std::clamp(origin + section * side * 0.28, start, end)) + translation_;
-        const auto a = srm27_map_core::detectSideWalls(
+          std::clamp(origin + section * side * step, start, end)) + translation_;
+        const auto a = detectSideWalls(
           prior, center, axis, lane.half_width, half_size_.y(), resolution,
           nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
-        const auto b = srm27_map_core::detectSideWalls(
+        const auto b = detectSideWalls(
           observed, center, axis, lane.half_width, half_size_.y(), tolerance,
           nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
-        const auto match = srm27_map_core::matchSideWalls(a, b, 2.0 * resolution, tolerance);
+        const auto match = matchSideWalls(a, b, 2.0 * resolution, tolerance);
         if (match && !match->single_wall) {
           return match->observed_shift - match->prior_shift;
         }
@@ -272,9 +275,12 @@ private:
   bool footprintClear(
     const nav2_costmap_2d::Costmap2D & grid, const Eigen::Vector2d & center,
     const Eigen::Vector2d & axis, bool unknown_blocks,
-    const srm27_map_core::Passage * surveyed = nullptr) const
+    const Passage * surveyed = nullptr,
+    const srm27_nav_costmap::IntensityVoxelLayer * lidar_layer = nullptr,
+    double observed_shift = 0.0) const
   {
-    const double half_cell = 0.5 * grid.getResolution();
+    const double resolution = grid.getResolution();
+    const double half_cell = 0.5 * resolution;
     const double radius = half_size_.norm() + half_cell;
     int left, right, bottom, top;
     grid.worldToMapNoBounds(center.x() - radius, center.y() - radius, left, bottom);
@@ -284,6 +290,7 @@ private:
     {
       return false;
     }
+    const Eigen::Vector2d normal(-axis.y(), axis.x());
     for (int row = bottom; row <= top; ++row) {
       for (int col = left; col <= right; ++col) {
         const auto cost = grid.getCost(col, row);
@@ -294,17 +301,50 @@ private:
         }
         double x, y;
         grid.mapToWorld(col, row, x, y);
-        if (srm27_map_core::intersectsCell(
-            Eigen::Vector2d(x, y) - center, axis, half_size_, half_cell,
+        const Eigen::Vector2d cell_world(x, y);
+        if (intersectsCell(
+            cell_world - center, axis, half_size_, half_cell,
             Eigen::Vector2d::Zero(), corner_cut_))
         {
-          if (surveyed && static_half_width_ > 0.0 && cost == nav2_costmap_2d::LETHAL_OBSTACLE) {
-            const auto cell = surveyed->project(rotation_.inverse() * (Eigen::Vector2d(x, y) - translation_));
+          if (surveyed && cost == nav2_costmap_2d::LETHAL_OBSTACLE) {
+            const auto cell = surveyed->project(rotation_.inverse() * (cell_world - translation_));
             const auto body = surveyed->project(rotation_.inverse() * (center - translation_));
-            // 同控制器按侧壁实测边界复核先验边格。实时占用仍由独立的观测图检查。
-            if (cell.x() >= surveyed->wall_begin && cell.x() <= surveyed->wall_end &&
-              std::abs(cell.y()) >= static_half_width_ - std::sqrt(2.0) * grid.getResolution() &&
-              std::abs(body.y()) + half_size_.y() < static_half_width_) {
+            if (lidar_layer) {
+              // 实时体素层：优先以实测点云亚栅格边界精确判断侧壁净空，避免 5 cm 栅格量化将真实
+              // 0.39 m 侧壁误标为封路障碍；对无本帧点云边界的侧壁外缘残影格亦不误封畅通通道。
+              const double cell_side = cell.y() - observed_shift;
+              const double wall_end_pad = 1.5 * resolution;
+              const double inner_band =
+                std::max(0.25, surveyed->half_width - std::sqrt(2.0) * resolution);
+              const bool on_wall =
+                cell.x() >= surveyed->wall_begin - wall_end_pad &&
+                cell.x() <= surveyed->wall_end + wall_end_pad &&
+                std::abs(cell_side) >= inner_band;
+              if (on_wall) {
+                const Eigen::Vector2d outward = std::copysign(1.0, cell_side) * normal;
+                const auto * bounds = lidar_layer->observedBounds(
+                  static_cast<unsigned int>(col), static_cast<unsigned int>(row));
+                if (bounds) {
+                  const Eigen::Vector2d closest(
+                    (*bounds)[outward.x() >= 0.0 ? 0 : 2], (*bounds)[outward.y() >= 0.0 ? 1 : 3]);
+                  if (outward.dot(closest - center) > half_size_.y() + 0.01) {
+                    continue;
+                  }
+                } else if (
+                  static_half_width_ > 0.0 &&
+                  std::abs(cell_side) >= static_half_width_ - resolution &&
+                  std::abs(body.y() - observed_shift) + half_size_.y() < static_half_width_)
+                {
+                  continue;
+                }
+              }
+            } else if (
+              static_half_width_ > 0.0 &&
+              cell.x() >= surveyed->wall_begin - 0.5 * resolution &&
+              cell.x() <= surveyed->wall_end + 0.5 * resolution &&
+              std::abs(cell.y()) >= static_half_width_ - std::sqrt(2.0) * resolution &&
+              std::abs(body.y()) + half_size_.y() < static_half_width_)
+            {
               continue;
             }
           }
@@ -317,11 +357,10 @@ private:
 
   double transitionPadding(double resolution) const
   {
-    // 直行足迹与旋转包络在出入口重叠，避免侧墙在矩形区终点留下单行膨胀断点。
     return half_size_.norm() - half_size_.x() + 2.0 * resolution;
   }
 
-  std::vector<srm27_map_core::Passage> passages_;
+  std::vector<Passage> passages_;
   std::vector<std::chrono::steady_clock::time_point> excluded_until_;
   rclcpp::Subscription<std_msgs::msg::UInt32>::SharedPtr exclusion_sub_;
   std::mutex exclusion_mutex_;
@@ -335,6 +374,6 @@ private:
   bool pose_valid_{false};
 };
 
-}  // namespace srm27_nav_costmap
+}  // namespace srm27_passage
 
-PLUGINLIB_EXPORT_CLASS(srm27_nav_costmap::PassageLayer, nav2_costmap_2d::Layer)
+PLUGINLIB_EXPORT_CLASS(srm27_passage::PassageLayer, nav2_costmap_2d::Layer)

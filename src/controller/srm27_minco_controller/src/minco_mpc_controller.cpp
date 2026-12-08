@@ -116,7 +116,7 @@ void MincoMpcController::configure(
     throw MincoMpcControllerError("MincoMpcController: " + reason);
   }
 
-  configurePassages(node);
+  passage_executor_.configure(node, plugin_name_, tf_, costmap_ros_);
 
   StateAdapter::Config state_config;
   state_config.odometry_topic = odom_topic_;
@@ -717,18 +717,15 @@ bool MincoMpcController::configureSolver(std::string * _reason)
   return true;
 }
 
+PlanarCommandLimits MincoMpcController::planarLimits() const
+{
+  return {limits_.max_linear_speed, limits_.max_linear_accel};
+}
+
 void MincoMpcController::activate()
 {
   active_ = true;
-  if (heading_pub_) {
-    heading_pub_->on_activate();
-  }
-  if (passage_rotation_pub_) {
-    passage_rotation_pub_->on_activate();
-    passage_occupancy_pub_->on_activate();
-    passage_exclusion_pub_->on_activate();
-    passage_commit_pub_->on_activate();
-  }
+  passage_executor_.activate();
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
   goal_epoch_ = 0;
   build_start_stamp_ = -1.0;
@@ -776,18 +773,8 @@ void MincoMpcController::activate()
 void MincoMpcController::deactivate()
 {
   active_ = false;
-  passage_egress_.reset();
-  if (passage_rotation_pub_) {
-    if (auto node = parent_.lock()) {
-      releasePassage(node->now());
-    }
-    passage_rotation_pub_->on_deactivate();
-    passage_occupancy_pub_->on_deactivate();
-    passage_exclusion_pub_->on_deactivate();
-    passage_commit_pub_->on_deactivate();
-  }
-  if (heading_pub_) {
-    heading_pub_->on_deactivate();
+  if (auto node = parent_.lock()) {
+    passage_executor_.deactivate(node->now());
   }
   if (path_request_pub_) {
     path_request_pub_->on_deactivate();
@@ -824,15 +811,7 @@ void MincoMpcController::deactivate()
 void MincoMpcController::cleanup()
 {
   deactivate();
-  chassis_speed_sub_.reset();
-  std::atomic_store(&chassis_speed_, geometry_msgs::msg::TwistStamped::ConstSharedPtr{});
-  heading_sub_.reset();
-  heading_pub_.reset();
-  std::atomic_store(&heading_feedback_, HeadingFeedback::ConstSharedPtr{});
-  passage_rotation_pub_.reset();
-  passage_occupancy_pub_.reset();
-  passage_exclusion_pub_.reset();
-  passage_commit_pub_.reset();
+  passage_executor_.cleanup();
   worker_.clear();
   path_request_pub_.reset();
   external_trajectory_sub_.reset();
@@ -865,15 +844,13 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
   const double now_stamp = node ? node->now().seconds() : 0.0;
   const geometry_msgs::msg::Point & new_goal_point = _path.poses.back().pose.position;
 
-  if (passage_locked_) {
+  if (passage_executor_.locked()) {
     std::lock_guard<std::mutex> lock(path_mutex_);
-    if (has_raw_path_ && path_source_frame_ == _path.header.frame_id && !raw_path_.poses.empty()) {
-      const auto & current_goal = raw_path_.poses.back().pose.position;
-      if (
-        std::hypot(current_goal.x - new_goal_point.x, current_goal.y - new_goal_point.y) <=
-        goal_change_tolerance_) {
-        return;
-      }
+    if (
+      has_raw_path_ &&
+      passage_executor_.shouldIgnoreSameGoalPlan(
+        _path, raw_path_, path_source_frame_, goal_change_tolerance_)) {
+      return;
     }
   }
 
@@ -934,9 +911,8 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
   }
 
   if (new_goal) {
-    if (auto node = parent_.lock();
-        node && !passage_occupied_ && passage_progress_.phase() == PassagePhase::align) {
-      releasePassage(node->now());
+    if (auto node = parent_.lock()) {
+      passage_executor_.onNewGoal(_path, node->now());
     }
     // 新会话：作废轨迹、热启动、重规划状态、终点急停与参考进度。
     ++goal_epoch_;
@@ -1961,9 +1937,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     (last_compute_call_stamp_ >= 0.0) ? now_stamp - last_compute_call_stamp_ : -1.0;
   last_compute_call_stamp_ = now_stamp;
   abortStaleRecovery(now_stamp, call_gap);
-  if (passage_locked_ && !passage_occupied_ && call_gap > 0.5) {
-    releasePassage(node->now());
-  }
+  passage_executor_.onControlGap(call_gap, node->now());
 
   const auto fail = [this, &node, &now_stamp](const std::string & _reason) {
     if (recovery_decider_.isRecovering()) {
@@ -1986,8 +1960,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       // 本次 FollowPath 也就此结束，下一次调用属于"新的尝试"，必须重新获得完整宽限，
       // 否则恢复行为刚结束就会因为沿用旧计时而在毫秒级再次失败。
       build_start_stamp_ = -1.0;
-      if (!passage_occupied_) {
-        releasePassage(node->now());
+      if (!passage_executor_.occupied()) {
+        passage_executor_.release(node->now());
       }
       throw MincoMpcControllerError("MincoMpcController: " + _reason);
     }
@@ -2030,7 +2004,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // 2) 定位重置：作废旧轨迹与热启动。
   if (state_adapter_.resetCount() != last_odom_reset_count_) {
     last_odom_reset_count_ = state_adapter_.resetCount();
-    passage_registration_.reset();
+    passage_executor_.onOdomReset();
     if (recovery_decider_.isRecovering()) {
       recovery_decider_.finishRecovery(false, now_stamp);
       leaveRecovery("odometry_reset", now_stamp);
@@ -2055,11 +2029,64 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   const double brake_deceleration = std::min(safety.braking_deceleration, planar.accel);
   const double reaction_time = safety.reaction_latency + diagnostics_.state_age;
   const double required_clearance = safety.robot_radius + safety.clearance_margin;
-  // 过洞使用本周期的原始占用格核查扫掠体，锁存期间不依赖常规距离场和重规划结果。
-  if (auto passage = computePassageCommand(state, reaction_time, brake_deceleration, node)) {
-    diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
-    publishDiagnostics(node, diagnostics_, now_stamp);
-    return *passage;
+  // 过洞由独立的 srm27_passage::PassageExecutor 接管，锁存期间不依赖常规距离场与重规划。
+  if (passage_executor_.enabled()) {
+    nav_msgs::msg::Path raw_path_copy;
+    std::uint64_t path_version_copy = 0;
+    {
+      std::lock_guard<std::mutex> lock(path_mutex_);
+      raw_path_copy = raw_path_;
+      path_version_copy = path_version_;
+    }
+    srm27_passage::PassageExecutor::StepInput passage_in;
+    passage_in.velocity = state.velocity;
+    passage_in.state_yaw = state.yaw;
+    passage_in.reaction_time = reaction_time;
+    passage_in.brake_deceleration = brake_deceleration;
+    passage_in.max_linear_speed = limits_.max_linear_speed;
+    passage_in.max_linear_accel = limits_.max_linear_accel;
+    passage_in.effective_speed_limit = planar.speed;
+    passage_in.effective_accel_limit = planar.accel;
+    passage_in.prediction_dt = prediction_dt_;
+    passage_in.planning_frame = planning_frame_;
+    passage_in.command_frame = command_frame_;
+    passage_in.recovering = recovery_decider_.isRecovering();
+    passage_in.has_previous_velocity = has_previous_input_ && has_last_control_stamp_;
+    if (has_previous_input_ && previous_applied_input_.size() >= 2) {
+      passage_in.previous_velocity = previous_applied_input_.head<2>();
+    }
+    passage_in.previous_control_stamp = last_control_stamp_;
+    passage_in.raw_path = &raw_path_copy;
+    passage_in.path_version = path_version_copy;
+    passage_in.to_command_frame = [this](const Eigen::Vector2d & v, double yaw) {
+      return velocityInCommandFrame(v, yaw, command_frame_mode_);
+    };
+    passage_in.make_stop_command = [this, &node](const char * stop_why, double ts) {
+      return stopCommand(node, stop_why, ts);
+    };
+    passage_in.invalidate_trajectory = [this](const char * inv_why, double ts) {
+      invalidateTrajectory(inv_why, ts);
+    };
+    if (path_request_pub_) {
+      passage_in.request_external_plan = [this, planar]() { publishExternalRequestIfDue(planar); };
+    }
+    if (auto passage = passage_executor_.step(passage_in, node)) {
+      if (passage->has_planning_velocity) {
+        previous_applied_input_ = Eigen::VectorXd::Zero(mpc_model_.inputDim());
+        previous_applied_input_.head<2>() = passage->planning_velocity;
+        has_previous_input_ = true;
+        last_control_stamp_ = now_stamp;
+        has_last_control_stamp_ = true;
+        diagnostics_.requested_vx = passage->command.twist.linear.x;
+        diagnostics_.requested_vy = passage->command.twist.linear.y;
+      }
+      diagnostics_.command_owner = passage->owner;
+      diagnostics_.stop_reason = passage->stop_reason;
+      diagnostics_.planning_result = passage->owner;
+      diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
+      publishDiagnostics(node, diagnostics_, now_stamp);
+      return passage->command;
+    }
   }
   // 3) 路径转换到规划坐标系。
   if (!updatePathInPlanningFrame(now_stamp, &reason)) {
@@ -2094,8 +2121,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     if (updateRecovery(state, now_stamp, node, &escape_command)) {
       diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
       publishDiagnostics(node, diagnostics_, now_stamp);
-      if (!passage_occupied_) {
-        releasePassage(node->now());
+      if (!passage_executor_.occupied()) {
+        passage_executor_.release(node->now());
       }
       return escape_command;
     }
@@ -2180,7 +2207,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   if (!trajectory) {
     if (at_goal_stop_) {
       // 受控停车：不算控制失败，不计入建轨宽限，也不会抛异常把成功判成失败。
-      releasePassage(node->now());
+      passage_executor_.release(node->now());
       return stopCommand(node, "at_goal", now_stamp);
     }
     return fail("no validated trajectory available yet");

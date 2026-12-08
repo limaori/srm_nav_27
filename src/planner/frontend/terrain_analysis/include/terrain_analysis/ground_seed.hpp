@@ -43,7 +43,7 @@
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "terrain_analysis/ground_layers.hpp"
-#include "terrain_analysis/passage_returns.hpp"
+#include "srm27_passage/passage_returns.hpp"
 
 namespace terrain_analysis
 {
@@ -57,8 +57,8 @@ public:
     buffer_(node->get_clock()), listener_(buffer_, node, true)
   {}
 
-  PassageReturns passageReturns(
-    const std::vector<PassageProfile> & profiles, const GroundContact & contact,
+  srm27_passage::PassageReturns passageReturns(
+    const std::vector<srm27_passage::PassageProfile> & profiles, const GroundContact & contact,
     const std::string & odom_frame, double stamp)
   {
     if (stamp < previous_contact_stamp_ || odom_frame != previous_odom_frame_) {
@@ -76,7 +76,7 @@ public:
       Eigen::Isometry2d map_from_odom = Eigen::Isometry2d::Identity();
       map_from_odom.linear() = Eigen::Rotation2Dd(yaw).toRotationMatrix();
       map_from_odom.translation() = Eigen::Vector2d(tf.translation.x, tf.translation.y);
-      return PassageReturns(
+      return srm27_passage::PassageReturns(
         profiles, map_from_odom, {contact.x, contact.y, contact.z}, passage_vertical_origins_,
         Eigen::Vector2d(contact.sx, contact.sy));
     } catch (const tf2::TransformException &) {
@@ -115,7 +115,7 @@ private:
   std::string frame_;
   std::string previous_odom_frame_;
   double previous_contact_stamp_{0.0};
-  std::vector<std::optional<PassageFloorAnchor>> passage_vertical_origins_;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> passage_vertical_origins_;
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
 };

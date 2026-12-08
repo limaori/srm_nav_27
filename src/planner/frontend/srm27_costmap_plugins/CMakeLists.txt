@@ -8,7 +8,6 @@ ament_auto_find_build_dependencies()
 
 ament_auto_add_library(srm27_costmap_layers SHARED
   src/layers/intensity_voxel_layer.cpp
-  src/layers/passage_layer.cpp
 )
 
 if(BUILD_TESTING)

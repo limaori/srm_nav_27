@@ -40,8 +40,6 @@
 #include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_minco_controller/command_frame.hpp"
 #include "srm27_minco_controller/diagnostics.hpp"
-#include "srm27_minco_controller/passage_preview.hpp"
-#include "srm27_minco_controller/passage_progress.hpp"
 #include "srm27_minco_controller/state_adapter.hpp"
 #include "srm27_minco_controller/terminal_stop.hpp"
 #include "srm27_minco_controller/yaw_policy.hpp"
@@ -54,10 +52,8 @@
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
-#include "srm27_minco_interfaces/msg/passage_heading.hpp"
-#include "srm27_minco_interfaces/msg/passage_heading_feedback.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
-#include "std_msgs/msg/u_int32.hpp"
+#include "srm27_passage/passage_executor.hpp"
 
 namespace srm27_minco_controller
 {
@@ -194,55 +190,10 @@ private:
   /// \brief 在读取输入之前清理控制调用长时间中断后留下的恢复状态。
   bool abortStaleRecovery(double _now_stamp, double _call_gap_sec);
 
-  void configurePassages(const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
-  using HeadingRequest = srm27_minco_interfaces::msg::PassageHeading;
-  using HeadingFeedback = srm27_minco_interfaces::msg::PassageHeadingFeedback;
-  void publishHeading(const rclcpp::Time & stamp, double yaw, bool enabled);
-  void releasePassage(const rclcpp::Time & stamp);
-  std::optional<geometry_msgs::msg::TwistStamped> computePassageCommand(
-    const State2D & state, double reaction_time, double brake_deceleration,
-    const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
-  void publishPassageOccupancy(const srm27_map_core::Passage & lane, const rclcpp::Time & stamp);
-  void publishPassageCommit(const rclcpp::Time & stamp, bool committed);
   PlanarCommandLimits planarLimits() const;
 
-  std::vector<srm27_map_core::Passage> passage_lanes_;
-  std::vector<double> passage_retry_at_;
-  uint64_t passage_heading_id_{0};
-  rclcpp_lifecycle::LifecyclePublisher<HeadingRequest>::SharedPtr heading_pub_;
-  rclcpp::Subscription<HeadingFeedback>::SharedPtr heading_sub_;
-  HeadingFeedback::ConstSharedPtr heading_feedback_;
-  Eigen::Vector2d passage_half_size_{0.30, 0.30};
-  double passage_costmap_period_{0.0};
-  double passage_static_half_width_{0.0};
-  double passage_corner_cut_{0.0};
-  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::TwistStamped>::SharedPtr
-    passage_rotation_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PolygonStamped>::SharedPtr
-    passage_occupancy_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::UInt32>::SharedPtr passage_exclusion_pub_;
-  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr passage_commit_pub_;
-  std::optional<PassagePreview> passage_preview_;
-  std::optional<PassageEgress> passage_egress_;
-  PassageProgress passage_progress_;
-  PassageMotionCheck passage_motion_check_;
-  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr chassis_speed_sub_;
-  geometry_msgs::msg::TwistStamped::ConstSharedPtr chassis_speed_;
-  struct PassageRegistration
-  {
-    double live_center;
-    double prior_center;
-    bool single_wall;
-    int observed_side;
-    double heading_offset;
-  };
-  std::optional<PassageRegistration> passage_registration_;
-  bool passage_locked_{false};
-  bool passage_occupied_{false};
-  double passage_heading_{0.0};
-  double passage_pose_stamp_{-1.0};
-  double passage_yaw_{0.0};
-  double passage_yaw_rate_{0.0};
+  // 独立过洞执行器（来自 srm27_passage 包，以组合方式持有）。
+  srm27_passage::PassageExecutor passage_executor_{};
 
   // 插件与生命周期
   rclcpp_lifecycle::LifecycleNode::WeakPtr parent_{};

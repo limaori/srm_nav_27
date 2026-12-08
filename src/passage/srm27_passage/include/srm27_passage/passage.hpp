@@ -9,7 +9,7 @@
 
 #include <Eigen/Core>
 
-namespace srm27_map_core
+namespace srm27_passage
 {
 
 struct Passage
@@ -48,6 +48,14 @@ struct Passage
     const auto sl = project(position);
     return sl.x() >= wall_begin - half_length && sl.x() <= wall_end + half_length &&
            std::abs(sl.y()) <= half_width;
+  }
+
+  // 严格判断车体包络是否与门洞横梁区间重合（用于机械安全硬锁：禁抬头、禁陀螺）。
+  bool overlapsPortal(const Eigen::Vector2d & position, double half_length) const
+  {
+    const auto sl = project(position);
+    return sl.x() >= portal_begin - half_length && sl.x() <= portal_end + half_length &&
+           std::abs(sl.y()) <= half_width + 0.08;
   }
 };
 
@@ -101,13 +109,13 @@ inline bool intersectsCell(
   }
   for (int sign : {-1, 1}) {
     const Eigen::Vector2d diagonal = axis + sign * normal;
-    const double extent = half_size.sum() - corner_cut +
+    const double diag_extent = half_size.sum() - corner_cut +
       half_cell * diagonal.cwiseAbs().sum() + std::abs(diagonal.dot(half_displacement));
-    if (std::abs(diagonal.dot(offset)) > extent) {
+    if (std::abs(diagonal.dot(offset)) > diag_extent) {
       return false;
     }
   }
   return true;
 }
 
-}  // namespace srm27_map_core
+}  // namespace srm27_passage

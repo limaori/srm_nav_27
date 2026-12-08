@@ -101,11 +101,27 @@
        入口：start_real_nav.sh / start_sim_nav.sh 的 test-behavior 参数
        （mux 不要求决策许可）；启动方式与观测见包 README。
        ================================================================== -->
+  <BehaviorTree ID="Sub_DevPassageCoordinate">
+    <Sequence name="PassageCoordinate">
+      <ScriptCondition code="@passage_active || @passage_under_beam"/>
+      <ControlPassage _successIf="@dry_run"
+                      action="ALLOW"
+                      inhibit_spin="true"
+                      lower_gimbal="true"
+                      topic_name="passage/decision_command"/>
+      <PublishRotationCmd _successIf="@dry_run"
+                          spin_speed="0.0"
+                          spin_mode="PASSAGE_ALIGN"
+                          topic_name="rotation_cmd"/>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="test_spin_speed">
     <KeepRunningUntilFailure>
       <ReactiveSequence>
         <Script code="@motion_allowed := true; @decision_mode := 'test'; @decision_reason := 'nav_action_spin'"/>
         <Fallback name="TestSpinProfile">
+          <SubTree ID="Sub_DevPassageCoordinate" _autoremap="true"/>
           <Sequence name="AtGoalOrNoGoalFastSpin">
             <ScriptCondition code="!@nav_action_active || @nav_action_arrived"/>
             <PublishRotationCmd _successIf="@dry_run"

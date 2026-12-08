@@ -1,7 +1,7 @@
 # Copyright 2026 SRM
 # SPDX-License-Identifier: Apache-2.0
 
-"""为实车和仿真装配同一通道几何和速度链。"""
+"""为实车和仿真装配同一通道几何、独立 srm27_passage 插件与自转门控链。"""
 
 import math
 
@@ -59,14 +59,25 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
     if follow["plugin"] != "srm27_minco_controller::MincoMpcController":
         raise ValueError("过洞需要 MINCO FollowPath 作为执行器")
-    follow["passage"] = {"model": model, "half_size": half_size, "corner_cut": corner_cut,
-                         "static_half_width": static_half_width}
+    follow["passage"] = {
+        "model": model,
+        "half_size": half_size,
+        "corner_cut": corner_cut,
+        "static_half_width": static_half_width,
+        "lower_gimbal": True,
+    }
     config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
         "passage_xy_tolerance", 0.14,
     )
     progress = config["controller_server"]["ros__parameters"].get("progress_checker", {})
     if progress.get("plugin") == "nav2_controller::SimpleProgressChecker":
-        progress["plugin"] = "srm27_nav_plugins::PassageProgressChecker"
+        progress["plugin"] = "srm27_passage::PassageProgressChecker"
+
+    bt_params = config.get("bt_navigator", {}).get("ros__parameters", {})
+    plugin_libs = bt_params.get("plugin_lib_names")
+    if isinstance(plugin_libs, list) and "srm27_passage_bt_nodes" not in plugin_libs:
+        plugin_libs.append("srm27_passage_bt_nodes")
+
     safety = follow["safety"]
     safety["robot_radius"] = max(safety["robot_radius"], collision["envelope_radius"])
     safety["use_center_space_costmap"] = True
@@ -79,20 +90,21 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     for name in ("local_costmap", "global_costmap"):
         costmap = config[name][name]["ros__parameters"]
         if name == "local_costmap" and "update_rate" in geometry.get("lidar", {}):
-            costmap["update_frequency"] = max(costmap["update_frequency"],
-                                              float(geometry["lidar"]["update_rate"]))
+            costmap["update_frequency"] = max(
+                costmap["update_frequency"], float(geometry["lidar"]["update_rate"]))
         costmap["robot_radius"] = max(circle, costmap["robot_radius"])
         if "intensity_voxel_layer" in costmap:
             voxel = costmap["intensity_voxel_layer"]
             voxel["footprint_clearing_enabled"] = False
-            voxel["retain_point_bounds"] = name == "local_costmap"
+            voxel["retain_point_bounds"] = True
             obstacle_intensity = max(obstacle_intensity, voxel.get("min_obstacle_intensity", 0.1))
         if "inflation_layer" in costmap:
             inflation = costmap["inflation_layer"]
             inflation["inflation_radius"] = max(circle, inflation["inflation_radius"])
-        costmap["plugins"].append("passage_layer")
+        if "passage_layer" not in costmap["plugins"]:
+            costmap["plugins"].append("passage_layer")
         costmap["passage_layer"] = {
-            "plugin": "srm27_nav_costmap::PassageLayer",
+            "plugin": "srm27_passage::PassageLayer",
             # ROS 2 的参数解析器不接受 YAML 别名，每个节点持有独立列表。
             "half_size": list(size),
             "corner_cut": corner_cut,
@@ -122,10 +134,10 @@ def configure_passage_goal_recovery(config):
     )
 
 
-def passage_rotation_node(namespace, use_sim_time, upstream, require_map, condition):
+def passage_spin_guard_node(namespace, use_sim_time, upstream, require_map, condition):
     return Node(
-        package="srm27_nav_tools",
-        executable="passage_rotation.py",
+        package="srm27_passage",
+        executable="passage_spin_guard.py",
         namespace=namespace,
         condition=condition,
         parameters=[{

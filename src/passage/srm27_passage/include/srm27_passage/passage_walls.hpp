@@ -9,7 +9,7 @@
 
 #include <Eigen/Core>
 
-namespace srm27_map_core
+namespace srm27_passage
 {
 
 struct SideWalls
@@ -133,4 +133,4 @@ inline std::optional<WallMatch> matchSideWalls(
   return WallMatch{shift, 0.0, true, left ? 1 : -1, 0.0};
 }
 
-}  // namespace srm27_map_core
+}  // namespace srm27_passage

@@ -46,7 +46,7 @@ void YAstarGlobalPlanner::configure(
   clock_ = node->get_clock();
   declare_parameter_if_not_declared(
     node, "passage_model", rclcpp::ParameterValue(std::vector<double>{}));
-  passages_ = srm27_map_core::parsePassages(node->get_parameter("passage_model").as_double_array());
+  passages_ = srm27_passage::parsePassages(node->get_parameter("passage_model").as_double_array());
   stable_goal_.reset();
 
   declare_parameter_if_not_declared(

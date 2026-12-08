@@ -272,68 +272,6 @@ public:
   }
 };
 
-// 控制器每周期续约。动作取消、失活或停止发布时，行为树自行恢复全局规划。
-class PassageCommitted : public BT::ConditionNode
-{
-public:
-  PassageCommitted(const std::string & name, const BT::NodeConfiguration & config)
-  : BT::ConditionNode(name, config),
-    node_(config.blackboard->get<rclcpp::Node::SharedPtr>("node"))
-  {
-    group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-    rclcpp::SubscriptionOptions options;
-    options.callback_group = group_;
-    sub_ = node_->create_subscription<std_msgs::msg::Header>(
-      "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
-        committed_ = !msg->frame_id.empty();
-        last_renewal_ = std::chrono::steady_clock::now();
-      }, options);
-    executor_.add_callback_group(group_, node_->get_node_base_interface());
-  }
-
-  static BT::PortsList providedPorts()
-  {
-    return {
-      BT::InputPort<geometry_msgs::msg::PoseStamped>("goal"),
-      BT::InputPort<std::vector<geometry_msgs::msg::PoseStamped>>("goals"),
-      BT::InputPort<nav_msgs::msg::Path>("path")};
-  }
-
-  BT::NodeStatus tick() override
-  {
-    executor_.spin_some();
-    const auto age = std::chrono::steady_clock::now() - last_renewal_;
-    const auto path = getInput<nav_msgs::msg::Path>("path");
-    std::vector<geometry_msgs::msg::PoseStamped> request;
-    if (const auto goal = getInput<geometry_msgs::msg::PoseStamped>("goal")) {
-      request.push_back(*goal);
-    } else if (const auto goals = getInput<std::vector<geometry_msgs::msg::PoseStamped>>("goals")) {
-      request = *goals;
-    }
-    if (path && request != request_) {
-      // 抢占后的旧授权允许车体守住通道，但不能阻塞新目标的第一条路径。
-      previous_path_stamp_ = path->header.stamp;
-    }
-    request_ = std::move(request);
-    if (config().input_ports.count("path") && (!path || path->poses.empty())) {
-      return BT::NodeStatus::FAILURE;
-    }
-    const bool waiting_for_new_path = path && path->header.stamp == previous_path_stamp_;
-    return committed_ && !waiting_for_new_path && age < std::chrono::milliseconds(350) ?
-           BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
-  }
-
-private:
-  rclcpp::Node::SharedPtr node_;
-  rclcpp::CallbackGroup::SharedPtr group_;
-  rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr sub_;
-  bool committed_{false};
-  builtin_interfaces::msg::Time previous_path_stamp_;
-  std::vector<geometry_msgs::msg::PoseStamped> request_;
-  std::chrono::steady_clock::time_point last_renewal_;
-  rclcpp::executors::SingleThreadedExecutor executor_;
-};
-
 }  // namespace srm27_nav_plugins
 
 BT_REGISTER_NODES(factory)
@@ -341,5 +279,4 @@ BT_REGISTER_NODES(factory)
   factory.registerNodeType<srm27_nav_plugins::RemovePassedGoalsByRoute>(
     "RemovePassedGoalsByRoute");
   factory.registerNodeType<srm27_nav_plugins::PreparePathValidation>("PreparePathValidation");
-  factory.registerNodeType<srm27_nav_plugins::PassageCommitted>("PassageCommitted");
 }

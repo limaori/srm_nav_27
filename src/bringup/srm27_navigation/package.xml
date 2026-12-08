@@ -42,6 +42,7 @@
   <exec_depend>srm27_nav_protocol</exec_depend>
   <exec_depend>srm27_nav_tools</exec_depend>
   <exec_depend>srm27_omni_pid_controller</exec_depend>
+  <exec_depend>srm27_passage</exec_depend>
   <exec_depend>srm27_qpoases_vendor</exec_depend>
   <exec_depend>srm27_robot_description</exec_depend>
   <exec_depend>srm27_teleop_twist_joy</exec_depend>

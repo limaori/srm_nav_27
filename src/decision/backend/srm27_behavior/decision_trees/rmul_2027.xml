@@ -120,8 +120,24 @@
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>
+  <BehaviorTree ID="Sub_RmulPassageCoordinate">
+    <Sequence name="PassageCoordinate">
+      <ScriptCondition code="@passage_active || @passage_under_beam"/>
+      <ControlPassage _successIf="@dry_run"
+        action="ALLOW"
+        inhibit_spin="true"
+        lower_gimbal="true"
+        topic_name="passage/decision_command"/>
+      <PublishRotationCmd _successIf="@dry_run"
+        spin_speed="0.0"
+        spin_mode="PASSAGE_ALIGN"
+        topic_name="rotation_cmd"/>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="Sub_RmulHealWeaknessSpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmulPassageCoordinate" _autoremap="true"/>
       <Sequence name="ArrivedSupplySpin">
         <ScriptCondition code="@rfid_supply || @nav_arrived"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -138,6 +154,7 @@
 
   <BehaviorTree ID="Sub_RmulHealWeaknessShelterSpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmulPassageCoordinate" _autoremap="true"/>
       <Sequence name="ArrivedSupplySpin">
         <ScriptCondition code="@rfid_supply || @nav_arrived"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -154,6 +171,7 @@
 
   <BehaviorTree ID="Sub_RmulCenterFallbackSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmulPassageCoordinate" _autoremap="true"/>
       <Sequence name="HpDropSpin">
         <IsHpDropping hp_drop_threshold="10" hold_duration_ms="{@spin_evasion_duration_ms}" key_port="{@referee_robotStatus}"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -178,6 +196,7 @@
 
   <BehaviorTree ID="Sub_RmulControlHoldSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmulPassageCoordinate" _autoremap="true"/>
       <Sequence name="HpDropSpin">
         <IsHpDropping hp_drop_threshold="10" hold_duration_ms="{@spin_evasion_duration_ms}" key_port="{@referee_robotStatus}"/>
         <PublishRotationCmd _successIf="@dry_run"

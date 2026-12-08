@@ -87,7 +87,9 @@ private:
   void initBlackboardDefaults();
   void initRefereeInputs();
   void initNavActionStatus();
+  void initPassageInputs();
   void refreshInputState();
+  void refreshPassageState();
   void stopOutputs();
   void initDynamicParameters();
   void publishSpinDebugState(bool force = false);
@@ -121,6 +123,8 @@ private:
   int previous_progress_ = -1;
   int previous_remain_ = 0;
   int previous_hp_ = -1;
+  std::chrono::steady_clock::time_point last_passage_state_rx_{};
+  bool has_passage_state_rx_ = false;
 };
 
 }  // namespace srm27_behavior

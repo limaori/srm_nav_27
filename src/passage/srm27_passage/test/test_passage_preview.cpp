@@ -6,18 +6,21 @@
 #include <initializer_list>
 #include <utility>
 
-#include "srm27_minco_controller/passage_preview.hpp"
-#include "srm27_minco_controller/passage_progress.hpp"
+#include "srm27_passage/passage_preview.hpp"
+#include "srm27_passage/passage_progress.hpp"
 
 namespace
 {
 
-using srm27_map_core::parsePassages;
-using srm27_minco_controller::PassageEgress;
-using srm27_minco_controller::PassagePhase;
-using srm27_minco_controller::PassagePreview;
-using srm27_minco_controller::PassageProgress;
-using srm27_minco_controller::previewPassage;
+using srm27_passage::PassageEgress;
+using srm27_passage::PassagePhase;
+using srm27_passage::PassagePreview;
+using srm27_passage::PassageProgress;
+using srm27_passage::increasingSeparation;
+using srm27_passage::intersectsCell;
+using srm27_passage::parsePassages;
+using srm27_passage::previewPassage;
+using srm27_passage::shouldLatchPassage;
 
 nav_msgs::msg::Path path(std::initializer_list<Eigen::Vector2d> coordinates)
 {
@@ -57,15 +60,39 @@ TEST(PassagePreview, SkipsPassingByAndTurningBeforeTheFarPortal)
   EXPECT_FALSE(previewPassage(path({{0, 1}, {4, 1}}), lanes, {3.4, 1}));
 }
 
+TEST(PassagePreview, LongRampTunnelAndSlantedEntryPreviewEarly)
+{
+  // 复现 RMUC 5.8 m 长坡洞（P2），在洞口外 3.8 m 处即可提前触发一档预告，给足下位机停旋与压云台时间。
+  const auto lanes = parsePassages({10.05, 13.959, 15.85, 13.959, 0.35, -0.068, 5.349, 2.849, 3.199});
+  const auto & lane = lanes.front();
+  const auto start = lane.point(-3.8, 0.30);
+  const auto mid = lane.point(0.2, 0.25);
+  const auto end = lane.point(6.5, 0.0);
+  const auto preview = previewPassage(path({start, mid, end}), lanes, start);
+  ASSERT_TRUE(preview);
+  EXPECT_EQ(preview->direction, 1);
+  EXPECT_LE(preview->distance, 3.9);
+}
+
+TEST(PassagePreview, GoalTerminatingInsidePortalTriggersPreview)
+{
+  const auto lanes = parsePassages({1, 1, 3, 1, 0.35, 0, 2, 0.7, 1.2});
+  // 目标落在梁下内部（x=1.95 -> along=0.95 >= portal_begin + 0.10），路径在通道内终止而非拐出。
+  const auto preview = previewPassage(path({{0, 1}, {1.95, 1}}), lanes, {0, 1});
+  ASSERT_TRUE(preview);
+  EXPECT_EQ(preview->direction, 1);
+  EXPECT_NEAR(preview->distance, 1.0, 0.05);
+}
+
 TEST(PassageFootprint, AxialBrakingDoesNotConsumeSideClearance)
 {
   const Eigen::Vector2d axle(1.0, 0.0);
   const Eigen::Vector2d body(0.30, 0.30);
   const Eigen::Vector2d braking(0.10, 0.0);
-  EXPECT_FALSE(srm27_map_core::intersectsCell({0.2, 0.329}, axle, body, 0.025, braking));
-  EXPECT_TRUE(srm27_map_core::intersectsCell({0.2, 0.324}, axle, body, 0.025, braking));
-  EXPECT_TRUE(srm27_map_core::intersectsCell({0.42, 0.0}, axle, body, 0.025, braking));
-  EXPECT_FALSE(srm27_map_core::intersectsCell({0.43, 0.0}, axle, body, 0.025, braking));
+  EXPECT_FALSE(intersectsCell({0.2, 0.329}, axle, body, 0.025, braking));
+  EXPECT_TRUE(intersectsCell({0.2, 0.324}, axle, body, 0.025, braking));
+  EXPECT_TRUE(intersectsCell({0.42, 0.0}, axle, body, 0.025, braking));
+  EXPECT_FALSE(intersectsCell({0.43, 0.0}, axle, body, 0.025, braking));
 }
 
 TEST(PassageFootprint, TransitionExtendsOnlyAlongTheOrientedAxis)
@@ -83,10 +110,21 @@ TEST(PassageFootprint, CalibratedChamferClearsTheLipUntilTheBodySweepsIntoIt)
   const Eigen::Vector2d axle(1.0, 0.0);
   const Eigen::Vector2d body(0.30, 0.30);
   const Eigen::Vector2d lip(0.32, 0.31);
-  const auto intersects = srm27_map_core::intersectsCell;
-  EXPECT_TRUE(intersects(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.0));
-  EXPECT_FALSE(intersects(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.05));
-  EXPECT_TRUE(intersects(lip, axle, body, 0.025, {0.04, 0.0}, 0.05));
+  EXPECT_TRUE(intersectsCell(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.0));
+  EXPECT_FALSE(intersectsCell(lip, axle, body, 0.025, Eigen::Vector2d::Zero(), 0.05));
+  EXPECT_TRUE(intersectsCell(lip, axle, body, 0.025, {0.04, 0.0}, 0.05));
+}
+
+TEST(PassagePreview, DiagonalGridStepAtPortalEdgeDoesNotDropPreview)
+{
+  const auto lanes = parsePassages({9.314, 3.85, 9.314, 1.70, 0.35, 0.906, 1.268, 0.915, 1.265});
+  // YAstar 在通道门洞边缘可能走出单个 5 cm 的 45° 对角步，预告不能因此闪断清零。
+  const auto preview = previewPassage(
+    path({{9.314, 4.30}, {9.314, 2.95}, {9.364, 2.90}, {9.314, 2.55}, {9.314, 1.15}}), lanes,
+    {9.314, 4.30});
+  ASSERT_TRUE(preview);
+  EXPECT_EQ(preview->lane, 0u);
+  EXPECT_EQ(preview->direction, 1);
 }
 
 TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLateralApproach)
@@ -95,18 +133,15 @@ TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLat
   const Eigen::Vector2d body(0.30, 0.30);
   constexpr double half_cell = 0.025;
   constexpr double corner_cut = 0.05;
-  // 复现 P2 卡死现场：障碍格在车尾南侧 (+0.14, -0.302)，沿 -x 前进严格脱离该格。
-  EXPECT_TRUE(srm27_minco_controller::increasingSeparation(
-    {0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
-  // 向障碍格同侧横向逼近时禁止通过。
-  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
-    {0.14, -0.302}, axle, body, {-0.25, -0.05}, half_cell, corner_cut));
-  // 车前侧边障碍 (-0.14, -0.302) 沿 -x 前进会加剧侵入，必须拦截。
-  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
-    {-0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
-  // 尚未重叠的新障碍格（在车前外部）始终拦截。
-  EXPECT_FALSE(srm27_minco_controller::increasingSeparation(
-    {-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  EXPECT_TRUE(increasingSeparation({0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  EXPECT_FALSE(increasingSeparation({0.14, -0.302}, axle, body, {-0.25, -0.05}, half_cell, corner_cut));
+  EXPECT_FALSE(increasingSeparation({-0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  EXPECT_FALSE(increasingSeparation({-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+  // 贴近侧壁带 +4° 微小偏航时，纯沿通道法线向中线侧移回中必须被允许，避免洞口死锁。
+  const double yaw = 4.0 * 3.14159265358979323846 / 180.0;
+  const Eigen::Vector2d tilted_axis(std::cos(yaw), std::sin(yaw));
+  EXPECT_TRUE(
+    increasingSeparation({0.05, 0.305}, tilted_axis, body, {0.0, -0.06}, half_cell, corner_cut));
 }
 
 TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWalls)
@@ -114,23 +149,14 @@ TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWall
   constexpr double wall_entry = 0.0;
   constexpr double half_width = 0.35;
   constexpr double approach = 1.10;
-  // 洞口前过渡漏斗内（0.35 < |y| <= 0.55）应立即接管，避免 MINCO 净空截断死锁。
-  EXPECT_TRUE(
-    srm27_minco_controller::shouldLatchPassage(-0.30, -0.45, wall_entry, half_width, approach));
-  EXPECT_TRUE(
-    srm27_minco_controller::shouldLatchPassage(0.0, 0.52, wall_entry, half_width, approach));
-  // 超过入口漏斗横向边界或仍在远处时保持常规规划。
-  EXPECT_FALSE(
-    srm27_minco_controller::shouldLatchPassage(-0.30, -0.60, wall_entry, half_width, approach));
-  EXPECT_FALSE(
-    srm27_minco_controller::shouldLatchPassage(-1.00, -0.45, wall_entry, half_width, approach));
-  EXPECT_FALSE(
-    srm27_minco_controller::shouldLatchPassage(-1.20, 0.0, wall_entry, half_width, approach));
-  // 已深入侧壁范围后，不允许隔着侧墙锁存。
-  EXPECT_FALSE(
-    srm27_minco_controller::shouldLatchPassage(0.20, -0.45, wall_entry, half_width, approach));
-  EXPECT_TRUE(
-    srm27_minco_controller::shouldLatchPassage(0.20, -0.30, wall_entry, half_width, approach));
+  EXPECT_TRUE(shouldLatchPassage(-0.30, -0.45, wall_entry, half_width, approach));
+  EXPECT_TRUE(shouldLatchPassage(0.0, 0.52, wall_entry, half_width, approach));
+  EXPECT_TRUE(shouldLatchPassage(-0.86, 0.57, wall_entry, half_width, approach));
+  EXPECT_TRUE(shouldLatchPassage(-1.00, -0.45, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(-0.30, -0.80, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(-1.20, 0.0, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(0.20, -0.45, wall_entry, half_width, approach));
+  EXPECT_TRUE(shouldLatchPassage(0.20, -0.30, wall_entry, half_width, approach));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
@@ -145,18 +171,6 @@ TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
   EXPECT_FALSE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {0, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 4.0));
-}
-
-TEST(PassageMotionCheck, RejectsReverseLidarJumpUntilFreshWheelConsistentFrames)
-{
-  srm27_minco_controller::PassageMotionCheck check;
-  EXPECT_TRUE(check.observe(0.0, 1.0, 0.4, 7.0));
-  EXPECT_TRUE(check.observe(0.02, 1.05, 0.4, 7.0));
-  EXPECT_FALSE(check.observe(-0.17, 1.10, 0.4, 7.0));
-  EXPECT_FALSE(check.observe(-0.17, 1.10, 0.4, 7.0));
-  EXPECT_FALSE(check.observe(0.06, 1.15, 0.4, 7.0));
-  EXPECT_FALSE(check.observe(0.08, 1.20, 0.4, 7.0));
-  EXPECT_TRUE(check.observe(0.105, 1.26, 0.4, 7.0));
 }
 
 TEST(PassageProgress, CommitAndHoldToClearanceOfRear)
@@ -181,6 +195,17 @@ TEST(PassageProgress, BlockedAfterCommitRequiresReverseBeyondEntry)
   EXPECT_EQ(progress.step(-0.13, -0.35, 0.0, 2.0, true, true, 2.8), PassagePhase::blocked);
 }
 
+TEST(PassageProgress, DecisionReverseClearsWithoutBlockingLane)
+{
+  PassageProgress progress;
+  progress.begin(0.0, 0.0);
+  ASSERT_EQ(progress.step(0.0, -0.35, 0.0, 2.0, true, true, 0.1), PassagePhase::traverse);
+  progress.requestReverse(0.4, 0.5);
+  EXPECT_TRUE(progress.isDecisionReverse());
+  EXPECT_EQ(progress.step(0.1, -0.35, 0.0, 2.0, true, true, 0.8), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(-0.15, -0.35, 0.0, 2.0, true, true, 1.2), PassagePhase::clear);
+}
+
 TEST(PassageProgress, IsolatedLiveObstacleGetsABoundedStoppedObservationWindow)
 {
   PassageProgress progress;
@@ -189,7 +214,6 @@ TEST(PassageProgress, IsolatedLiveObstacleGetsABoundedStoppedObservationWindow)
   ASSERT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 0.5, true), PassagePhase::traverse);
   EXPECT_EQ(progress.step(0.3, -0.35, 0.0, 2.0, true, false, 3.5, true), PassagePhase::traverse);
   EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, true, 4.1), PassagePhase::traverse);
-  // 中间已恢复通畅，新占用必须重新取得连续观测时间。
   EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 8.4, true), PassagePhase::traverse);
   EXPECT_EQ(progress.step(0.4, -0.35, 0.0, 2.0, true, false, 12.7, true), PassagePhase::reverse);
 }
@@ -207,7 +231,6 @@ TEST(PassageProgress, StalledReverseTimesOutToBlockedInsteadOfDeadlocking)
 {
   PassageProgress progress;
   progress.begin(0.5, 0.0);
-  // 入口对齐超时后因已过 entry 进入 reverse；若持续无法后退，5 s 后必须转为 blocked 释放锁存。
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 4.1), PassagePhase::reverse);
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 8.9), PassagePhase::reverse);
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 9.2), PassagePhase::blocked);

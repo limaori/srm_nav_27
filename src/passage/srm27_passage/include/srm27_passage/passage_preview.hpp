@@ -11,9 +11,9 @@
 #include <optional>
 #include <vector>
 
-#include "srm27_map_core/passage.hpp"
+#include "srm27_passage/passage.hpp"
 
-namespace srm27_minco_controller
+namespace srm27_passage
 {
 
 struct PassagePreview
@@ -31,7 +31,7 @@ struct PassageEgress
 
   // 出洞时全局路径可能仍从侧壁内计算。给规划器一次从出口外重算的机会。
   bool waitForPlan(
-    const std::optional<PassagePreview> & next, const srm27_map_core::Passage & lane,
+    const std::optional<PassagePreview> & next, const Passage & lane,
     const Eigen::Vector2d & goal, std::uint64_t current_path_version, double now) const
   {
     if (now >= replan_deadline) {
@@ -81,7 +81,8 @@ inline bool increasingSeparation(
   if (separating_travel > 1e-6) {
     return true;
   }
-  // 车尾侧边栅格已重叠时，沿远离该栅格的车体正交轴脱离且另一轴不逼近也属于合法分离。
+  // 车尾侧边栅格已重叠时，沿远离该栅格的车体正交轴脱离且另一轴不逼近也属于合法分离；
+  // 贴近侧壁横向回中时，容许微小偏航角（<= ~8.5°）在纵轴上投影出的微弱负分量，避免死锁。
   const double signed_along = body_axis.dot(obstacle);
   const double travel_along = body_axis.dot(travel);
   const double signed_lat = body_normal.dot(obstacle);
@@ -90,7 +91,11 @@ inline bool increasingSeparation(
     std::abs(signed_along) > 1e-3 ? -std::copysign(1.0, signed_along) * travel_along : 0.0;
   const double lat_sep =
     std::abs(signed_lat) > 1e-3 ? -std::copysign(1.0, signed_lat) * travel_lat : 0.0;
-  return (along_sep > 1e-6 && lat_sep >= -1e-6) || (lat_sep > 1e-6 && along_sep >= -1e-6);
+  const bool side_obstacle = std::abs(signed_lat) >= half_size.y() - half_cell;
+  const bool lat_recenter_ok =
+    lat_sep > 1e-6 &&
+    (along_sep >= -1e-6 || (side_obstacle && along_sep >= -0.15 * lat_sep));
+  return (along_sep > 1e-6 && lat_sep >= -1e-6) || lat_recenter_ok;
 }
 
 inline Eigen::Vector2d pathPoint(const geometry_msgs::msg::PoseStamped & pose)
@@ -98,8 +103,8 @@ inline Eigen::Vector2d pathPoint(const geometry_msgs::msg::PoseStamped & pose)
   return {pose.pose.position.x, pose.pose.position.y};
 }
 
-// 判断车体是否已进入过洞锁存区：侧壁之前留出过渡漏斗（+0.20 m）消除 MINCO 净空截断死区，
-// 进入侧壁范围后仍严格要求在通道半宽内，避免隔墙误锁存。
+// 判断车体是否已进入过洞锁存区：侧壁之前采用随距离张开的入口漏斗，消除斜前方靠近洞口时
+// MINCO 净空截断与通道未接管之间的交接死区；进入侧壁范围后严格收紧到通道半宽，避免隔墙误锁存。
 inline bool shouldLatchPassage(
   double along, double lateral_offset, double wall_entry, double lane_half_width,
   double approach_distance)
@@ -108,19 +113,25 @@ inline bool shouldLatchPassage(
   if (entry_gap > approach_distance) {
     return false;
   }
-  const double lateral_limit =
-    (entry_gap >= -0.05 && entry_gap <= 0.85) ? (lane_half_width + 0.20) : lane_half_width;
+  double lateral_limit = lane_half_width;
+  if (entry_gap >= -0.05) {
+    lateral_limit =
+      lane_half_width + std::min(0.75, 0.20 + 0.50 * std::max(0.0, entry_gap));
+  }
   return std::abs(lateral_offset) <= lateral_limit;
 }
 
-// 从当前路径投影开始，只有按顺序经过门洞两端的路径才申请对齐。
+// 两档分级预告（一档宽松可撤销）：
+// 沿当前路径按通道长度自适应前瞻，容忍常规斜入与靠墙偏差（横向放宽至通道半宽、偏角放宽至 ~56°），
+// 只要连续穿过梁区或以走廊内持续直行抵达梁区终点即触发预告；仍严格排除平行路过、垂直横穿与中途折返。
 inline std::optional<PassagePreview> previewPassage(
-  const nav_msgs::msg::Path & path, const std::vector<srm27_map_core::Passage> & lanes,
+  const nav_msgs::msg::Path & path, const std::vector<Passage> & lanes,
   const Eigen::Vector2d & position)
 {
-  constexpr double horizon = 2.0;
-  constexpr double look_ahead = 4.5;
+  constexpr double horizon = 4.5;
   constexpr double step = 0.035;
+  constexpr double max_path_offset = 1.0;
+  constexpr double min_alignment_cos = 0.55;
   std::size_t nearest = 0;
   double fraction = 0.0;
   double closest = std::numeric_limits<double>::infinity();
@@ -138,16 +149,32 @@ inline std::optional<PassagePreview> previewPassage(
       closest = distance;
     }
   }
-  if (nearest == 0 || closest > 0.65 * 0.65) {
+  if (nearest == 0 || closest > max_path_offset * max_path_offset) {
     return std::nullopt;
   }
 
   std::optional<PassagePreview> best;
   for (std::size_t index = 0; index < lanes.size(); ++index) {
     const auto & lane = lanes[index];
-    double offset = 0.0, arc_start = 0.0;
+    const double look_ahead = std::max(7.5, lane.length + 4.5);
+    const double lane_band = lane.half_width;
+    double offset = 0.0;
+    double wall_arc = -1.0;
+    double corridor_arc = 0.0;
+    double deepest_along = -std::numeric_limits<double>::infinity();
     bool crossed = false;
     int direction = 0;
+
+    auto recordCandidate = [&](int dir, double entry_arc) {
+      const double wall = dir > 0 ? lane.wall_begin : lane.wall_end;
+      const double wall_gap = dir * (wall - lane.project(position).x());
+      const double dist_along_path = entry_arc >= 0.0 ? entry_arc : std::max(0.0, wall_gap);
+      const double distance = std::max(0.0, dist_along_path);
+      if (distance <= horizon && (!best || distance < best->distance)) {
+        best = PassagePreview{distance, index, dir};
+      }
+    };
+
     for (std::size_t i = nearest; i < path.poses.size() && offset <= look_ahead && !crossed; ++i) {
       const auto a = lane.project(pathPoint(path.poses[i - 1]));
       const Eigen::Vector2d delta = lane.project(pathPoint(path.poses[i])) - a;
@@ -157,27 +184,48 @@ inline std::optional<PassagePreview> previewPassage(
       }
       const double start = i == nearest ? fraction * length : 0.0;
       const int sign = delta.x() > 0 ? 1 : -1;
+      const double wall_entry = sign > 0 ? lane.wall_begin : -lane.wall_end;
       const double entry = sign > 0 ? lane.portal_begin : -lane.portal_end;
       const double exit = sign > 0 ? lane.portal_end : -lane.portal_begin;
-      const double lane_band = std::min(0.22, lane.half_width);
+      double prev_s = start;
       for (double s = start; s <= length;) {
         const Eigen::Vector2d local = a + (s / length) * delta;
         const double along = sign * local.x();
         const double arc = offset + s - start;
-        if (std::abs(local.y()) > lane_band || std::abs(delta.x()) < 0.75 * length) {
+        const double ds = s - prev_s;
+        prev_s = s;
+        if (std::abs(local.y()) > lane_band || std::abs(delta.x()) < min_alignment_cos * length) {
           direction = 0;
-        } else if (direction != sign && along <= entry + step && along >= entry - 0.65) {
-          direction = sign;
-          arc_start = arc;
-        } else if (direction == sign && along >= exit) {
-          const double wall = sign > 0 ? lane.wall_begin : lane.wall_end;
-          const double wall_gap = sign * (wall - lane.project(position).x());
-          const double distance = std::max(0.0, std::min(arc_start, wall_gap));
-          if (distance <= horizon && (!best || distance < best->distance)) {
-            best = PassagePreview{distance, index, direction};
+          wall_arc = -1.0;
+          corridor_arc = 0.0;
+          deepest_along = -std::numeric_limits<double>::infinity();
+        } else {
+          if (direction != sign) {
+            if (along <= entry + step && along >= std::min(wall_entry, entry) - 0.65) {
+              direction = sign;
+              wall_arc = along >= wall_entry ? arc : -1.0;
+              corridor_arc = 0.0;
+              deepest_along = along;
+            } else {
+              direction = 0;
+              wall_arc = -1.0;
+              corridor_arc = 0.0;
+              deepest_along = -std::numeric_limits<double>::infinity();
+            }
+          } else {
+            if (wall_arc < 0.0 && along >= wall_entry) {
+              wall_arc = arc;
+            }
+            if (along >= wall_entry - 0.05) {
+              corridor_arc += ds;
+              deepest_along = std::max(deepest_along, along);
+            }
+            if (along >= exit) {
+              recordCandidate(direction, wall_arc);
+              crossed = true;
+              break;
+            }
           }
-          crossed = true;
-          break;
         }
         if (s == length) {
           break;
@@ -186,8 +234,16 @@ inline std::optional<PassagePreview> previewPassage(
       }
       offset += length - start;
     }
+
+    // 目标点本身落在梁下/通道内部时（路径在走廊内正常终止而非折返/拐出），同样需要提前对正与压云台。
+    if (!crossed && direction != 0) {
+      const double entry = direction > 0 ? lane.portal_begin : -lane.portal_end;
+      if (corridor_arc >= 0.40 && deepest_along >= entry + 0.10) {
+        recordCandidate(direction, wall_arc);
+      }
+    }
   }
   return best;
 }
 
-}  // namespace srm27_minco_controller
+}  // namespace srm27_passage

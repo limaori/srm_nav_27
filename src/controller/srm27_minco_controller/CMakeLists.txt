@@ -13,7 +13,6 @@ ament_auto_add_library(${PROJECT_NAME} SHARED
   src/command_frame.cpp
   src/diagnostics.cpp
   src/minco_mpc_controller.cpp
-  src/passage_control.cpp
   src/state_adapter.cpp
   src/terminal_stop.cpp
   src/yaw_policy.cpp
@@ -29,8 +28,6 @@ if(BUILD_TESTING)
 
   find_package(ament_cmake_gtest REQUIRED)
   # 只做不依赖 TF/costmap 的接口与行为测试；pluginlib 用例验证插件确实被导出。
-  ament_add_gtest(test_passage_preview test/test_passage_preview.cpp)
-  target_link_libraries(test_passage_preview ${PROJECT_NAME})
   ament_add_gtest(test_pluginlib_loading test/test_pluginlib_loading.cpp)
   target_link_libraries(test_pluginlib_loading ${PROJECT_NAME})
   ament_add_gtest(test_command_frame test/test_command_frame.cpp)

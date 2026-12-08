@@ -33,7 +33,7 @@
 
 #include "gtest/gtest.h"
 #include "terrain_analysis/ground_layers.hpp"
-#include "terrain_analysis/passage_returns.hpp"
+#include "srm27_passage/passage_returns.hpp"
 
 namespace
 {
@@ -501,14 +501,14 @@ TEST(GroundLayers, EmptyOrDisconnectedObservationsAreUnknown)
 
 TEST(PassageReturns, SeparatesOverheadFromLowObstaclesInObliquePassage)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {10, 20, 10, 24, 0.35, 0.1, 3.9, 1.5, 2.0}, {0.10, 0.25, 0}, 0.246);
   Eigen::Isometry2d map_from_odom = Eigen::Isometry2d::Identity();
   map_from_odom.rotate(Eigen::Rotation2Dd(std::acos(-1.0) / 2.0));
   map_from_odom.pretranslate(Eigen::Vector2d(10.0, 20.0));
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
-  terrain_analysis::PassageReturns returns(profiles, map_from_odom, {1.2, 0.0, -0.12}, origins);
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  srm27_passage::PassageReturns returns(profiles, map_from_odom, {1.2, 0.0, -0.12}, origins);
   float height = 0;
   EXPECT_EQ(returns.classify(1.6f, 0.10f, 0.14f, height), PassageReturn::overhead);
   EXPECT_EQ(returns.classify(1.6f, 0.10f, 0.119f, height), PassageReturn::obstacle);
@@ -519,37 +519,37 @@ TEST(PassageReturns, SeparatesOverheadFromLowObstaclesInObliquePassage)
   EXPECT_EQ(returns.classify(1.6f, 0.46f, 0.166f, height), PassageReturn::general);
   EXPECT_EQ(returns.classify(2.2f, 0.10f, 0.14f, height), PassageReturn::general);
   EXPECT_THROW(
-    terrain_analysis::parsePassageProfiles(
+    srm27_passage::parsePassageProfiles(
       {10, 20, 10, 24, 0.35, 0.1, 3.9, 1.5, 2.0}, {0.10, 0.228, 0}, 0.246),
     std::invalid_argument);
 }
 
 TEST(PassageReturns, UsesTheLowerFloorWhenTheRobotIsOnTheApproachRamp)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 0.1, 3.9, 2.5, 2.85},
     {0.0, 0.25, 2, 0.6, 0.20, 1.6, 0.0}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
-  terrain_analysis::PassageReturns high(
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  srm27_passage::PassageReturns high(
     profiles, Eigen::Isometry2d::Identity(), {0.4, 0, 0.80}, origins);
   float height = 0;
   EXPECT_EQ(high.classify(2.6f, 0.0f, 0.85f, height), PassageReturn::overhead);
   EXPECT_EQ(high.classify(2.6f, 0.0f, 0.78f, height), PassageReturn::obstacle);
   EXPECT_EQ(high.classify(2.6f, 0.0f, 0.62f, height), PassageReturn::floor);
   // 坡脚时车底基准抬高，前面锁定的垂直原点仍可识别相同梁底。
-  terrain_analysis::PassageReturns ramp(
+  srm27_passage::PassageReturns ramp(
     profiles, Eigen::Isometry2d::Identity(), {1.1, 0, 0.73}, origins);
   EXPECT_EQ(ramp.classify(2.6f, 0.0f, 0.85f, height), PassageReturn::overhead);
 }
 
 TEST(PassageReturns, ApproachRequiresMeasuredFloorAndRetainsLowObstacles)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 0.1, 3.9, 1.8, 2.15}, {0.0, 0.26, 0}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
-  terrain_analysis::PassageReturns returns(
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  srm27_passage::PassageReturns returns(
     profiles, Eigen::Isometry2d::Identity(), {0.5, 0.48, 0.035}, origins);
   float height = 0.0f;
   EXPECT_EQ(returns.classify(2.0f, 0.0f, 0.26f, height), PassageReturn::general);
@@ -567,30 +567,30 @@ TEST(PassageReturns, ApproachRequiresMeasuredFloorAndRetainsLowObstacles)
 
 TEST(PassageReturns, CarriesTheEntryFloorOrientationThroughTheBeam)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 1.6, 2.3, 1.8, 2.1}, {0, 0.26, 2, -1, 0, 5, 0}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
   const auto map = Eigen::Isometry2d::Identity();
-  terrain_analysis::PassageReturns entry(profiles, map, {0, 0, 0}, origins, Eigen::Vector2d(
+  srm27_passage::PassageReturns entry(profiles, map, {0, 0, 0}, origins, Eigen::Vector2d(
       -0.02,
       0));
   float height;
   EXPECT_EQ(entry.classify(2, 0, 0.22, height), PassageReturn::overhead);
-  terrain_analysis::PassageReturns inside(profiles, map, {2, 0, -0.04}, origins);
+  srm27_passage::PassageReturns inside(profiles, map, {2, 0, -0.04}, origins);
   EXPECT_EQ(inside.classify(2, 0, 0.14, height), PassageReturn::obstacle);
 }
 
 TEST(PassageReturns, ObliqueAndElevatedApproachVerifiesFloorAndFiltersBeam)
 {
-  using terrain_analysis::PassageReturn;
+  using srm27_passage::PassageReturn;
   // 复现 RMUC 2027 通道 P4 剖面：车体在横向 2.15 m、高出洞口基准 0.20 m 的斜坡下坡接近。
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {9.314, 3.85, 9.314, 1.70, 0.35, 0.906, 1.268, 0.915, 1.265},
     {0.0, 0.260, 4, -0.65, 0.030, 0.51, 0.0, 1.265, 0.180, 2.80, 0.140}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
   const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
-  terrain_analysis::PassageReturns returns(profiles, map, {7.17, 3.67, 0.20}, origins);
+  srm27_passage::PassageReturns returns(profiles, map, {7.17, 3.67, 0.20}, origins);
   float height = 0.0f;
   // 未测量洞口地面前不盲滤梁底，且标记为未验证门洞供远场跳过。
   EXPECT_EQ(returns.classify(9.314f, 2.76f, 0.38f, height), PassageReturn::general);
@@ -634,11 +634,11 @@ TEST(PassageReturns, ObliqueAndElevatedApproachVerifiesFloorAndFiltersBeam)
 
 TEST(PassageReturns, RejectsFloorFromAnotherStoryOutsideVerticalWindow)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {0, 0, 4, 0, 0.35, 0.1, 3.9, 1.8, 2.15}, {0.0, 0.26, 0}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
-  terrain_analysis::PassageReturns returns(
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  srm27_passage::PassageReturns returns(
     profiles, Eigen::Isometry2d::Identity(), {1.0, 2.0, 1.20}, origins);
   struct Point {double x, y, z;};
   std::vector<Point> points;
@@ -655,8 +655,8 @@ TEST(PassageReturns, RejectsFloorFromAnotherStoryOutsideVerticalWindow)
 
 TEST(PassageReturns, ConnectedGroundSupportVerifiesFloorInBlindZoneApron)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {9.314, 3.85, 9.314, 1.70, 0.35, 0.906, 1.268, 0.915, 1.265},
     {0.0, 0.260, 4, -0.65, 0.030, 0.51, 0.0, 1.265, 0.180, 2.80, 0.140}, 0.246);
   GroundLayers ground(0.15f, 8.0f, 25.0);
@@ -671,8 +671,8 @@ TEST(PassageReturns, ConnectedGroundSupportVerifiesFloorInBlindZoneApron)
   const float robot_z = static_cast<float>(profiles[0].floorAt(3.85 - 1.39));
   ground.connect(9.72f, 1.39f, robot_z + 0.21f, robot_z, 0.246f);
 
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
-  terrain_analysis::PassageReturns returns(
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  srm27_passage::PassageReturns returns(
     profiles, Eigen::Isometry2d::Identity(), {9.72, 1.39, robot_z}, origins);
   float height = 0.0f;
   EXPECT_TRUE(returns.inUnverifiedPortal(9.314f, 2.60f));
@@ -689,17 +689,17 @@ TEST(PassageReturns, ConnectedGroundSupportVerifiesFloorInBlindZoneApron)
 
 TEST(PassageReturns, InCorridorReanchorsDownhillDriftAndPitchAndIgnoresStaleFallback)
 {
-  using terrain_analysis::PassageReturn;
+  using srm27_passage::PassageReturn;
   // 复现 RMUC 2027 P2 下坡入洞：高台锁定的入口原点与洞内 ZLIO 存在 +8 cm 垂向偏移和 1.5° 倾角。
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {10.05, 13.959, 15.85, 13.959, 0.35, -0.06812, 5.34873, 2.848722, 3.198722},
     {-0.02619, 0.25009, 4, -0.55, 0.20007, 0.03, 0.0, 3.658, 0.0, 4.648, 0.20007}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
   const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
   // 在东侧高台锁定入口原点（odom z = floor + 0.0）。
-  terrain_analysis::PassageReturns entry(profiles, map, {15.55, 13.959, 0.20007}, origins);
+  srm27_passage::PassageReturns entry(profiles, map, {15.55, 13.959, 0.20007}, origins);
   // 下坡冲至洞口正下方（along ≈ 3.05），当前帧 ZLIO 有 -7.5 cm 垂向偏移与 +0.02 rad 纵倾。
-  terrain_analysis::PassageReturns inside(profiles, map, {13.10, 13.959, -0.075}, origins);
+  srm27_passage::PassageReturns inside(profiles, map, {13.10, 13.959, -0.075}, origins);
   struct Point {double x, y, z;};
   std::vector<Point> current_scan;
   constexpr double z_shift = -0.075;
@@ -744,35 +744,35 @@ TEST(PassageReturns, InCorridorReanchorsDownhillDriftAndPitchAndIgnoresStaleFall
 
 TEST(PassageReturns, NonApproachUnverifiedPortalProtectsAdjacentLaneAcrossWall)
 {
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {12.15, 14.934, 15.85, 14.934, 0.35, 0.46622, 3.13122, 1.698722, 2.048722},
     {-0.02619, 0.25009, 0}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
   const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
   // 车辆在隔墙南侧的相邻通道 P2（y = 13.959），距 P0 洞口仅 1.2 m，但横向偏离 0.975 m。
-  terrain_analysis::PassageReturns adjacent(profiles, map, {13.10, 13.959, 0.0}, origins);
+  srm27_passage::PassageReturns adjacent(profiles, map, {13.10, 13.959, 0.0}, origins);
   EXPECT_TRUE(adjacent.inUnverifiedPortal(14.02f, 14.934f, true));
 
   // 车辆接近 P0 洞口（未入内圈且未验证，但横向偏离在入口带内且距离 <= 2.0 m）时保留近距兜底。
   origins.clear();
-  terrain_analysis::PassageReturns direct_near(profiles, map, {12.50, 15.384, 0.0}, origins);
+  srm27_passage::PassageReturns direct_near(profiles, map, {12.50, 15.384, 0.0}, origins);
   EXPECT_TRUE(direct_near.inUnverifiedPortal(14.02f, 14.934f, false));
   EXPECT_FALSE(direct_near.inUnverifiedPortal(14.02f, 14.934f, true));
   // 正对但超过 2.0 m 的远距门洞仍受保护。
   origins.clear();
-  terrain_analysis::PassageReturns direct_far(profiles, map, {11.35, 14.934, 0.0}, origins);
+  srm27_passage::PassageReturns direct_far(profiles, map, {11.35, 14.934, 0.0}, origins);
   EXPECT_TRUE(direct_far.inUnverifiedPortal(14.02f, 14.934f, true));
 }
 
 TEST(PassageReturns, FloatingBeamLipDoesNotFallThroughAndGroundedObstacleIsRetained)
 {
-  using terrain_analysis::PassageReturn;
-  const auto profiles = terrain_analysis::parsePassageProfiles(
+  using srm27_passage::PassageReturn;
+  const auto profiles = srm27_passage::parsePassageProfiles(
     {10.05, 13.959, 15.85, 13.959, 0.35, -0.06812, 5.34873, 2.848722, 3.198722},
     {-0.02619, 0.25009, 4, -0.55, 0.20007, 0.03, 0.0, 3.658, 0.0, 4.648, 0.20007}, 0.246);
-  std::vector<std::optional<terrain_analysis::PassageFloorAnchor>> origins;
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
   const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
-  terrain_analysis::PassageReturns inside(profiles, map, {13.10, 13.959, 0.0}, origins);
+  srm27_passage::PassageReturns inside(profiles, map, {13.10, 13.959, 0.0}, origins);
   struct Point {double x, y, z;};
   // 门洞下方为空空气，仅有梁缘（位于 portal_end 外 1.6 cm 的配准带内）抖动至 0.22 m。
   std::vector<Point> empty_air_scan{

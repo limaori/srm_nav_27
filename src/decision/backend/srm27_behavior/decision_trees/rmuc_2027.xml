@@ -453,8 +453,24 @@
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>
+  <BehaviorTree ID="Sub_RmucPassageCoordinate">
+    <Sequence name="PassageCoordinate">
+      <ScriptCondition code="@passage_active || @passage_under_beam"/>
+      <ControlPassage _successIf="@dry_run"
+        action="ALLOW"
+        inhibit_spin="true"
+        lower_gimbal="true"
+        topic_name="passage/decision_command"/>
+      <PublishRotationCmd _successIf="@dry_run"
+        spin_speed="0.0"
+        spin_mode="PASSAGE_ALIGN"
+        topic_name="rotation_cmd"/>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="Sub_RmucSupplyAndResupplySpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -481,6 +497,7 @@
 
   <BehaviorTree ID="Sub_RmucSupplyAndResupplyShelterSpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -507,6 +524,7 @@
 
   <BehaviorTree ID="Sub_RmucBaseDefenseSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -533,6 +551,7 @@
 
   <BehaviorTree ID="Sub_RmucHpDropDefenseSpin">
     <Fallback name="EvasionSpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -553,6 +572,7 @@
 
   <BehaviorTree ID="Sub_RmucRestoreOutpostSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -579,6 +599,7 @@
 
   <BehaviorTree ID="Sub_RmucEndgameBasePressureSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -605,6 +626,7 @@
 
   <BehaviorTree ID="Sub_RmucCaptureOutpostSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -631,6 +653,7 @@
 
   <BehaviorTree ID="Sub_RmucHoldOutpostsSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -657,6 +680,7 @@
 
   <BehaviorTree ID="Sub_RmucOutpostPushSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -683,6 +707,7 @@
 
   <BehaviorTree ID="Sub_RmucEarlyPatrolSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -709,6 +734,7 @@
 
   <BehaviorTree ID="Sub_RmucLateFortressHoldSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"
@@ -735,6 +761,7 @@
 
   <BehaviorTree ID="Sub_RmucDynamicAttackEngagementSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
         <IsInSemanticZone map_file="{@uc_semantic_map_file}"
           zone_type="slope"

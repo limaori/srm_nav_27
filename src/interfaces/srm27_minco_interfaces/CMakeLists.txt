@@ -15,6 +15,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MincoTrajectory.msg"
   "msg/PassageHeading.msg"
   "msg/PassageHeadingFeedback.msg"
+  "msg/PassageState.msg"
+  "msg/PassageCommand.msg"
   "msg/MincoPathRequest.msg"
   DEPENDENCIES std_msgs builtin_interfaces nav_msgs
 )

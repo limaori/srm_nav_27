@@ -247,7 +247,7 @@ int main(int argc, char ** argv)
   nh->get_parameter("noDataBlockSkipNum", noDataBlockSkipNum);
   nh->get_parameter("minBlockPointNum", minBlockPointNum);
   nh->get_parameter("vehicleHeight", vehicleHeight);
-  const auto passage_profiles = terrain_analysis::parsePassageProfiles(
+  const auto passage_profiles = srm27_passage::parsePassageProfiles(
     nh->declare_parameter<std::vector<double>>("passage_model", std::vector<double>{}),
     nh->declare_parameter<std::vector<double>>(
       "passage_surfaces",
@@ -448,11 +448,11 @@ int main(int argc, char ** argv)
         std::numeric_limits<float>::quiet_NaN()};
       auto passages = lidarOdometry ? groundSeed.passageReturns(
         passage_profiles, support,
-        lidarOdometry->header.frame_id, laserCloudTime) : terrain_analysis::PassageReturns{};
+        lidarOdometry->header.frame_id, laserCloudTime) : srm27_passage::PassageReturns{};
       // 优先用当前帧地面锚定，仅对尚未验证的远距通道回退使用滚动点云。
       passages.registerFloor(laserCloudCrop->points);
       passages.registerFloor(terrainCloud->points, true);
-      using terrain_analysis::PassageReturn;
+      using srm27_passage::PassageReturn;
       ground.reset(vehicleX, vehicleY, laserCloudTime);
       int terrainCloudSize = terrainCloud->points.size();
       for (int i = 0; i < terrainCloudSize; i++) {

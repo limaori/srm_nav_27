@@ -12,7 +12,6 @@ ament_auto_add_library(srm27_backup_free_space_behavior SHARED
 )
 
 ament_auto_add_library(srm27_goal_checkers SHARED
-  src/goal_checkers/passage_progress_checker.cpp
   src/goal_checkers/omni_stopped_goal_checker.cpp
 )
 
