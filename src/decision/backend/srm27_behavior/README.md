@@ -45,11 +45,11 @@ ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_s
 | 坐标、巡逻路线 | `params/waypoints.yaml`；命名点 `named_waypoints`，连续路线 `waypoint_groups` |
 | 回补阈值、早期时段、UL 中心攻守 | `params/sentry_behavior.yaml` |
 | UL 架枪回退点、回位半径、受击变速约束 | `ul.fallback_waypoint`、`ul.hold_radius`、`spin.evasion_speed/max_accel/max_jerk/seed`；坐标在 `waypoints.yaml` |
-| 坡道/隧道限制 | `params/rmuc_semantic_map.yaml`、`params/rmul_semantic_map.yaml` |
+| UC 坡道限转 | `params/rmuc_semantic_map.yaml` |
 
-`waypoints_file`、`ul.fallback_waypoint`、`ul.semantic_map_file`、`uc.semantic_map_file` 都是服务端参数，在 `sentry_behavior.yaml` 中已按 `ul:` 与 `uc:` 分块维护（且兼容 `ul_*` / `uc_*` 扁平传参），支持在自有 `params_file:=...` 中覆盖。UL 固定占守 `rmul_center`，本队底盘无法上高地，不提供高地预案。修改策略参数、XML 或 YAML 后重启决策服务；**仅 `spin.*` 支持运行中热更新**。
+`waypoints_file`、`ul.fallback_waypoint`、`uc.semantic_map_file` 都是服务端参数，在 `sentry_behavior.yaml` 中已按 `ul:` 与 `uc:` 分块维护（且兼容 `ul_*` / `uc_*` 扁平传参），支持在自有 `params_file:=...` 中覆盖。UL 固定占守 `rmul_center`，本队底盘无法上高地，不提供高地预案。修改策略参数、XML 或 YAML 后重启决策服务；**仅 `spin.*` 支持运行中热更新**。
 
-点位表仅保留当前策略使用的点/路线；UL 只查询隧道 `tunnel`，UC 保留 `slope` / `tunnel` 地形限转。所有随包航点、区域多边形都是示例，需按当前场地 map 原点和己方颜色标定；UL 还须补充实测 `type: tunnel` 多边形，查询不到区域会继续普通自转。目标朝向单位 rad。无效路线整体拒绝，不跳过错误点继续执行。
+点位表仅保留当前策略使用的点/路线；UC 仅保留 `slope` 坡道限转，UL 不使用语义区，过洞停转与底盘对正统一由导航过洞模块接管。所有随包航点、区域多边形都是示例，需按当前场地 map 原点和己方颜色标定，查询不到区域会继续普通自转。目标朝向单位 rad。无效路线整体拒绝，不跳过错误点继续执行。
 
 两份 2027 XML 均采用单文件内 `SubTree`：主树只展示模块入口，所有 `BehaviorTree` 定义留在本文件，不依赖外部模块。Groot 中打开 `Project.btproj`，选择 `rmul_2027` / `rmuc_2027`，Ctrl+单击子树卡片，在独立页签中查看。UL 顶层为比赛门控、回补解虚弱、中心回退、持续占守；UC 顶层为比赛门控、回补、紧急防御、阵地攻守、巡逻兜底。所有子树调用使用 `_autoremap="true"`，全局 `{@key}` / `@key` 仍直达全局黑板；原有 Reactive 抢占顺序保持不变。服务端加载目录和 Groot 工程引用无需改动。
 

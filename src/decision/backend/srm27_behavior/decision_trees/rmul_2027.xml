@@ -9,15 +9,13 @@
        最外层 ForceSuccess + KeepRunningUntilFailure 使等待/战术失败后继续下一 tick，
        不会因赛前不满足门控而结束整棵树；取消树/异常的最终停机由服务端处理。
 
-       黑板：{@key} / 脚本 @key 是服务端提供的全局事实或共享状态；
-       {supply_matched_zone} 等无 @ 名称是本树内部输出，各战术独立命名以保留原子树隔离。
-       HP/弹量阈值、转速和超时见 params/sentry_behavior.yaml；点/路线见 params/waypoints.yaml。
-       UC/UL 语义地图由对应的 semantic_map_file 参数提供，区域和航点均须按场地实测标定。
+       黑板：{@key} / 脚本 @key 是服务端提供的全局事实或共享状态。
+       HP/弹量阈值、转速和超时见 params/sentry_behavior.yaml；点/路线见 params/waypoints.yaml，
+       航点均须按场地实测标定。
 
-       自转仲裁（见本文件各战术 Spin 子树）：优先隧道限转，命中时采用地图 zone_max_spin；
-       普通战术按 nav_arrived 切换到点快转/赶路慢转；回补按 rfid_supply 或 nav_arrived
-       切换补给驻留/赶路转速；掉血反制采用 evasion_speed。语义区始终优先于这些速度。
-       语义查询 FAILURE 会继续下一个自转候选，并非全局停车；语义区约束需保证地图正确。
+       自转仲裁（见本文件各战术 Spin 子树）：普通战术按 nav_arrived 切换到点快转/赶路慢转；
+       回补按 rfid_supply 或 nav_arrived 切换补给驻留/赶路转速；掉血反制采用 evasion_speed。
+       过洞停转与底盘对正由导航侧过洞模块统一接管，UL 决策树不再查询语义区。
 
        导航均经 NavigationTransitionGate：先取消旧目标，再发新目标；拒绝/中止后退避重试，
        单次运行受 navigation_timeout 限制。单点成功后保持 RUNNING 驻留，漂离后重新导航；
@@ -124,16 +122,6 @@
   </BehaviorTree>
   <BehaviorTree ID="Sub_RmulHealWeaknessSpin">
     <Fallback name="SupplySpin">
-      <Sequence name="SemanticSpinGuard">
-        <IsInSemanticZone map_file="{@ul_semantic_map_file}"
-          zone_type="tunnel"
-          matched_zone="{supply_matched_zone}"
-          zone_max_spin="{supply_zone_max_spin}"/>
-        <PublishRotationCmd _successIf="@dry_run"
-          spin_speed="{supply_zone_max_spin}"
-          spin_mode="SEMANTIC_ZONE"
-          topic_name="rotation_cmd"/>
-      </Sequence>
       <Sequence name="ArrivedSupplySpin">
         <ScriptCondition code="@rfid_supply || @nav_arrived"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -150,16 +138,6 @@
 
   <BehaviorTree ID="Sub_RmulHealWeaknessShelterSpin">
     <Fallback name="SupplySpin">
-      <Sequence name="SemanticSpinGuard">
-        <IsInSemanticZone map_file="{@ul_semantic_map_file}"
-          zone_type="tunnel"
-          matched_zone="{shelter_matched_zone}"
-          zone_max_spin="{shelter_zone_max_spin}"/>
-        <PublishRotationCmd _successIf="@dry_run"
-          spin_speed="{shelter_zone_max_spin}"
-          spin_mode="SEMANTIC_ZONE"
-          topic_name="rotation_cmd"/>
-      </Sequence>
       <Sequence name="ArrivedSupplySpin">
         <ScriptCondition code="@rfid_supply || @nav_arrived"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -176,16 +154,6 @@
 
   <BehaviorTree ID="Sub_RmulCenterFallbackSpin">
     <Fallback name="SpinArbitration">
-      <Sequence name="SemanticSpinGuard">
-        <IsInSemanticZone map_file="{@ul_semantic_map_file}"
-          zone_type="tunnel"
-          matched_zone="{fallback_matched_zone}"
-          zone_max_spin="{fallback_zone_max_spin}"/>
-        <PublishRotationCmd _successIf="@dry_run"
-          spin_speed="{fallback_zone_max_spin}"
-          spin_mode="SEMANTIC_ZONE"
-          topic_name="rotation_cmd"/>
-      </Sequence>
       <Sequence name="HpDropSpin">
         <IsHpDropping hp_drop_threshold="10" hold_duration_ms="{@spin_evasion_duration_ms}" key_port="{@referee_robotStatus}"/>
         <PublishRotationCmd _successIf="@dry_run"
@@ -210,16 +178,6 @@
 
   <BehaviorTree ID="Sub_RmulControlHoldSpin">
     <Fallback name="SpinArbitration">
-      <Sequence name="SemanticSpinGuard">
-        <IsInSemanticZone map_file="{@ul_semantic_map_file}"
-          zone_type="tunnel"
-          matched_zone="{control_matched_zone}"
-          zone_max_spin="{control_zone_max_spin}"/>
-        <PublishRotationCmd _successIf="@dry_run"
-          spin_speed="{control_zone_max_spin}"
-          spin_mode="SEMANTIC_ZONE"
-          topic_name="rotation_cmd"/>
-      </Sequence>
       <Sequence name="HpDropSpin">
         <IsHpDropping hp_drop_threshold="10" hold_duration_ms="{@spin_evasion_duration_ms}" key_port="{@referee_robotStatus}"/>
         <PublishRotationCmd _successIf="@dry_run"
