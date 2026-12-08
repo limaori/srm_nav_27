@@ -284,9 +284,11 @@ EsdfQueryResult Esdf2D::query(double _x, double _y) const
   const double f01 = cellDistance(mx, my + 1);
   const double f11 = cellDistance(mx + 1, my + 1);
 
+  const int cell_x = std::clamp(static_cast<int>(std::floor(fx)), 0, size_x_ - 1);
+  const int cell_y = std::clamp(static_cast<int>(std::floor(fy)), 0, size_y_ - 1);
   result.cell_state = cells_
-    [static_cast<std::size_t>(my) * static_cast<std::size_t>(size_x_) +
-     static_cast<std::size_t>(mx)];
+    [static_cast<std::size_t>(cell_y) * static_cast<std::size_t>(size_x_) +
+     static_cast<std::size_t>(cell_x)];
   result.valid = true;
 
   if (size_x_ < 2 || size_y_ < 2) {

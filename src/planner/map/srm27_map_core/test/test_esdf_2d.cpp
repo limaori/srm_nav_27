@@ -814,3 +814,18 @@ TEST(Esdf2DQuery, Metadata_MatchesSnapshot)
   EXPECT_EQ(result.map_version, snapshot.mapVersion());
   EXPECT_DOUBLE_EQ(snapshot.stamp(), 3.25);
 }
+
+TEST(Esdf2DQuery, CellStateMatchesContainingCellNotBilinearLowerLeft)
+{
+  GridBuilder builder(6, 6);
+  builder.set(2, 2, CellState::kOccupied);
+  const GridSnapshot snapshot = builder.make();
+  Esdf2D esdf;
+  ASSERT_TRUE(esdf.build(snapshot));
+  // 查询自由格 (3, 2) 的左半侧：fx = 3.15，双线性左下角落在障碍格 (2, 2)，但实际所在格是自由格 (3, 2)。
+  const double x = snapshot.originX() + 3.15 * snapshot.resolution();
+  const double y = snapshot.originY() + 2.50 * snapshot.resolution();
+  const EsdfQueryResult result = esdf.query(x, y);
+  ASSERT_TRUE(result.valid);
+  EXPECT_EQ(result.cell_state, CellState::kFree);
+}

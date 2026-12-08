@@ -1748,8 +1748,14 @@ void MincoMpcController::refreshExternalTrajectory(
   reference_builder_.reset();
   stopping_ = false;
   at_goal_stop_ = false;
-  build_start_stamp_ = -1.0;
-  recovery_decider_.onPlanningSuccess();
+  // 未抵达全局终点的原地伪有效轨迹（如洞口或障碍边缘被截出仅 0~2 mm 的短轨迹）不能视作有效进展，
+  // 避免反复清零建轨宽限与脱困失败计数导致原地空转死循环。
+  const double displacement =
+    (trajectory->endPosition() - trajectory->startPosition()).norm();
+  if (trajectory->terminal_is_global_goal || displacement >= 0.02) {
+    build_start_stamp_ = -1.0;
+    recovery_decider_.onPlanningSuccess();
+  }
   diagnostics_.planning_result = "external_trajectory";
   diagnostics_.trajectory_id = ++trajectory_id_;
   diagnostics_.switched_trajectory_count = ++switched_trajectory_count_;
