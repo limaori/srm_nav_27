@@ -310,31 +310,30 @@ private:
             const auto cell = surveyed->project(rotation_.inverse() * (cell_world - translation_));
             const auto body = surveyed->project(rotation_.inverse() * (center - translation_));
             if (lidar_layer) {
-              // 实时体素层：优先以实测点云亚栅格边界精确判断侧壁净空，避免 5 cm 栅格量化将真实
-              // 0.39 m 侧壁误标为封路障碍；对无本帧点云边界的侧壁外缘残影格亦不误封畅通通道。
+              // 全局代价图的实时体素层仅用于检测真正侵入通道中心走廊的动态障碍（如敌车/堵洞物）；
+              // 远距离（5~10 m）斜视单壁遮挡时 wallShift 可能为空，纯 LIO 累积的 5~14 cm 横向/偏航漂移
+              // 会让通道自身侧壁落入侧壁漂移带，不应在全局图上误封空通道引发半路大换边。
+              // 近场物理防碰仍由 PassageExecutor 的实时制动扫掠与 passage/blocked_lane 闭环保障。
               const double cell_side = cell.y() - observed_shift;
-              const double wall_end_pad = 1.5 * resolution;
-              const double inner_band =
-                std::max(0.25, surveyed->half_width - std::sqrt(2.0) * resolution);
+              const double wall_end_pad = std::max(0.15, 1.5 * resolution);
+              const double wall_core_half_width = std::max(0.18, surveyed->half_width - 0.14);
               const bool on_wall =
                 cell.x() >= surveyed->wall_begin - wall_end_pad &&
                 cell.x() <= surveyed->wall_end + wall_end_pad &&
-                std::abs(cell_side) >= inner_band;
+                std::abs(cell_side) >= wall_core_half_width;
               if (on_wall) {
                 const Eigen::Vector2d outward = std::copysign(1.0, cell_side) * normal;
                 const auto * bounds = lidar_layer->observedBounds(
                   static_cast<unsigned int>(col), static_cast<unsigned int>(row));
-                if (bounds) {
-                  const Eigen::Vector2d closest(
-                    (*bounds)[outward.x() >= 0.0 ? 0 : 2], (*bounds)[outward.y() >= 0.0 ? 1 : 3]);
-                  if (outward.dot(closest - center) > half_size_.y() + 0.01) {
-                    continue;
-                  }
-                } else if (
-                  static_half_width_ > 0.0 &&
-                  std::abs(cell_side) >= static_half_width_ - resolution &&
-                  std::abs(body.y() - observed_shift) + half_size_.y() < static_half_width_)
-                {
+                if (!bounds) {
+                  continue;
+                }
+                const Eigen::Vector2d closest(
+                  (*bounds)[outward.x() >= 0.0 ? 0 : 2], (*bounds)[outward.y() >= 0.0 ? 1 : 3]);
+                const Eigen::Vector2d closest_map = rotation_.inverse() * (closest - translation_);
+                const double closest_side =
+                  std::abs(surveyed->project(closest_map).y() - observed_shift);
+                if (closest_side >= wall_core_half_width) {
                   continue;
                 }
               }

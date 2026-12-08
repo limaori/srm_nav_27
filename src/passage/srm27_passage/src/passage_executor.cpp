@@ -554,6 +554,14 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const double along = direction * sl.x();
   const double end_pad = half_size_.x() + kAxialSafetyMargin;
   const double wall_entry = direction * (direction > 0 ? lane.wall_begin : lane.wall_end) - end_pad;
+  const double portal_entry =
+    direction * (direction > 0 ? lane.portal_begin : lane.portal_end) - end_pad;
+  // 非对称护墙通道（如一侧护墙远伸出、另一侧为开阔入口）允许全局路径在门洞前从开阔侧斜切入中线；
+  // 将对齐与锁存入口前移到路径实际切入走廊处（不超过门洞前安全边界），消除 MINCO 失效与未锁存的死区。
+  const double align_entry =
+    std::clamp(preview_->entry_along - end_pad, wall_entry, std::max(wall_entry, portal_entry));
+  const double latch_entry =
+    std::clamp(preview_->entry_along, wall_entry, std::max(wall_entry, portal_entry));
   const double wall_exit = direction * (direction > 0 ? lane.wall_end : lane.wall_begin) + end_pad;
   const double portal_clear =
     direction * (direction > 0 ? lane.portal_end : lane.portal_begin) + end_pad;
@@ -613,11 +621,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   if (
     !locked_ &&
     !shouldLatchPassage(
-      along, sl.y(), wall_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
+      along, sl.y(), latch_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
     publishHeading(stamp, heading_, true, lower_gimbal_req);
     publishState(
       stamp, PassageStateMsg::PHASE_PREVIEW, static_cast<int>(index), direction, heading_,
-      std::max(0.0, wall_entry - along), false, under_beam, lower_gimbal_req, feedback_ready);
+      std::max(0.0, align_entry - along), false, under_beam, lower_gimbal_req, feedback_ready);
     return std::nullopt;
   }
 
@@ -685,10 +693,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     reaction_time += std::max(0.0, now - sampled) + costmap_period_;
   }
   const double registration_range = 0.5 * lane.half_width;
-  // 简化洞内穿行策略：进洞前（align 期）完成侧壁配准并锁定中线；进入洞内（traverse/reverse）且已有
-  // 配准结果后不再反复重扫侧壁，直接沿锁定中线与下位机锁向稳步前推，仅负责前方遇障刹停/退回与出洞释放。
+  // 简化洞内穿行策略：进洞前（align 期）完成双侧配准并锁定中线；进入洞内（traverse/reverse）且已获得
+  // 双侧截面配准后不再反复重扫侧壁，直接沿锁定中线与下位机锁向稳步前推；若此前仅有临时单侧配准，则继续
+  // 扫描直到升级为双侧配准。
   const bool need_wall_scan =
-    (progress_.phase() == PassagePhase::align || !registration_) &&
+    (progress_.phase() == PassagePhase::align || !registration_ || registration_->single_wall) &&
     std::abs(sample_s - sl.x()) <= 2.2;
   if (independent_layers) {
     prior_lock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(*prior_grid->getMutex());
@@ -733,6 +742,13 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
             match->observed_shift - match->prior_shift);
         } else if (std::abs(observed_center - registration->live_center) <= grid->getResolution()) {
           registration->live_center += 0.15 * (observed_center - registration->live_center);
+        } else if (
+          registration->single_wall && match->single_wall &&
+          std::abs(match->observed_shift - match->prior_shift) <
+            std::abs(registration->live_center - normal.dot(wall_center) - registration->prior_center)) {
+          registration->live_center = observed_center;
+          registration->prior_center = match->prior_shift;
+          registration->observed_side = match->observed_side;
         }
         if (!match->single_wall) {
           const double heading_off = std::clamp(match->heading_offset, -0.06, 0.06);
@@ -761,17 +777,29 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool chassis_ready = feedback_ready;
   const bool yaw_ready = chassis_ready;
   const bool registered = !independent_layers || map_bias.has_value();
-  if (!registered && along >= wall_entry - 0.25) {
+  if (!registered && along >= align_entry - 0.25) {
     RCLCPP_INFO_THROTTLE(
       node->get_logger(), *node->get_clock(), 1500,
-      "入口缺少有效的边界配准，距离侧壁预留边界 %.3f m", wall_entry - along);
+      "入口缺少有效的边界配准，距离侧壁预留边界 %.3f m", align_entry - along);
   }
+  const auto speedForRoom = [&](double room) {
+    room = std::max(0.0, room);
+    return room > 0.0
+             ? 2.0 * room /
+                 (reaction_time +
+                  std::sqrt(reaction_time * reaction_time + 2.0 * room / input.brake_deceleration))
+             : 0.0;
+  };
   const double side_error =
-    registered ? lateral_error
-               : std::clamp(lateral_error, -grid->getResolution(), grid->getResolution());
+    (registered || (along < align_entry && std::abs(lateral_error) > 0.12))
+      ? lateral_error
+      : std::clamp(lateral_error, -grid->getResolution(), grid->getResolution());
   const double lateral_velocity = normal.dot(input.velocity);
-  const double lateral = std::clamp(
-    -3.5 * side_error - 0.22 * lateral_velocity, -input.max_linear_speed, input.max_linear_speed);
+  // 限制归中横向速度的制动距离不越过中线太多，避免斜入大横偏时全速侧移的制动扫掠体扫到对侧远墙。
+  const double lateral_cap =
+    std::min(input.max_linear_speed, std::max(0.25, speedForRoom(std::abs(side_error) + 0.08)));
+  const double lateral =
+    std::clamp(-3.5 * side_error - 0.22 * lateral_velocity, -lateral_cap, lateral_cap);
   const bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
   const double predicted_yaw_error = std::min(kPi / 2, std::abs(yaw_rate_) * reaction_time);
   const Eigen::Vector2d half_size =
@@ -860,6 +888,24 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const auto safe = [&](const Eigen::Vector2d & velocity, bool permit_separation = false) {
     return sweep(velocity, body_axis, half_size, permit_separation);
   };
+  const auto scaleSafe = [&](const Eigen::Vector2d & candidate) -> std::optional<Eigen::Vector2d> {
+    if (safe(candidate, true)) {
+      return candidate;
+    }
+    double low = 0.0, high = 1.0;
+    while ((high - low) * candidate.norm() > 0.015) {
+      const double mid = 0.5 * (low + high);
+      if (safe(mid * candidate, true)) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    if (low > 0.0) {
+      return low * candidate;
+    }
+    return std::nullopt;
+  };
   const auto chooseVelocity = [&](
                                 double longitudinal, double transverse,
                                 bool centering = false) -> std::optional<Eigen::Vector2d> {
@@ -868,34 +914,20 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (safe(tracking, true)) {
       return tracking;
     }
-    if (centering && std::abs(transverse) > 1e-6 && safe(transverse * normal, true)) {
-      return transverse * normal;
+    if (centering && std::abs(transverse) > 1e-6) {
+      // 对齐归中阶段绝不能为了保留微小轴向爬行而直接丢弃横向归中；优先缩比例保留归中分量。
+      if (const auto scaled_track = scaleSafe(tracking)) {
+        return scaled_track;
+      }
+      if (const auto scaled_lat = scaleSafe(transverse * normal)) {
+        return scaled_lat;
+      }
+      return std::nullopt;
     }
     if (std::abs(transverse) > 1e-6 && std::abs(longitudinal) > 1e-6 && safe(axial, true)) {
       return axial;
     }
-    double low = 0.0, high = 1.0;
-    while ((high - low) * tracking.norm() > 0.015) {
-      const double mid = 0.5 * (low + high);
-      if (safe(mid * tracking, true)) {
-        low = mid;
-      } else {
-        high = mid;
-      }
-    }
-    if (low > 0.0) {
-      return low * tracking;
-    }
-    return std::nullopt;
-  };
-
-  const auto speedForRoom = [&](double room) {
-    room = std::max(0.0, room);
-    return room > 0.0
-             ? 2.0 * room /
-                 (reaction_time +
-                  std::sqrt(reaction_time * reaction_time + 2.0 * room / input.brake_deceleration))
-             : 0.0;
+    return scaleSafe(tracking);
   };
   const double dt_control = now - input.previous_control_stamp;
   const bool fresh_input = input.has_previous_velocity && input.previous_control_stamp >= 0.0 &&
@@ -922,7 +954,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool forward_clear = forward.has_value();
 
   const auto current_phase = progress_.step(
-    along, wall_entry - 0.35, wall_entry, exit, ready, forward_clear, now, isolated_live_obstacle,
+    along, align_entry - 0.35, align_entry, exit, ready, forward_clear, now, isolated_live_obstacle,
     std::abs(lateral_error) +
       half_size.norm() * (std::abs(yaw_error) + reaction_time * std::abs(yaw_rate_)));
   if (
@@ -984,19 +1016,19 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
 
   publishState(
     stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, heading_,
-    std::max(0.0, wall_entry - along), true, under_beam, lower_gimbal_req, chassis_ready);
+    std::max(0.0, align_entry - along), true, under_beam, lower_gimbal_req, chassis_ready);
 
   double expected_longitudinal;
   if (current_phase == PassagePhase::reverse) {
     const double retreat = std::min(
       {input.effective_speed_limit, std::max(0.0, -axial_reference) + increment,
-       speedForRoom(along - wall_entry + 0.18)});
+       speedForRoom(along - align_entry + 0.18)});
     expected_longitudinal = yaw_ready ? -retreat : 0.0;
   } else if (current_phase == PassagePhase::traverse || ready) {
     expected_longitudinal = chassis_ready ? traverse_speed : 0.0;
   } else {
     const double alignment_room = yaw_ready ? 0.0 : half_size_.norm() - half_size_.x();
-    const double room = std::max(0.0, wall_entry - along - 0.06 - alignment_room);
+    const double room = std::max(0.0, align_entry - along - 0.06 - alignment_room);
     expected_longitudinal = std::min(traverse_speed, speedForRoom(room));
     if (std::abs(lateral_error) >= 0.045) {
       const double converging_rate =
@@ -1030,8 +1062,6 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     // 1) 入口外斜切时，若执行反应窗口内无碰，且新安全速度已验证完整无碰并正在减速/对中，直接平滑转向；
     // 2) 引流口偏心朝中线切入时，实测惯性直线扫掠可能跨过中心线扫到远侧对墙，只要反应窗口内无碰且新安全速度无碰，
     //    同样直接采用安全候选速度拉回中线，避免无意义的洞口急刹停死。
-    const double portal_entry =
-      direction * (direction > 0 ? lane.portal_begin : lane.portal_end) - end_pad;
     const bool reaction_window_clear =
       velocity_unsafe && selection &&
       sweep(input.velocity, body_axis, half_size, true, 0.0);
@@ -1044,7 +1074,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       along < portal_entry - 0.10 &&
       (std::abs(lateral_error) <= 0.045 || lateral_error * normal.dot(*selection) <= 1e-3) &&
       (safe(0.5 * (input.velocity + *selection), true) ||
-       (reaction_window_clear && (along < wall_entry - 0.05 || opposite_wall_overshoot)));
+       (reaction_window_clear && (along < align_entry - 0.05 || opposite_wall_overshoot)));
     if (side_wall_grazing || align_smooth_redirect) {
       desired = *selection;
     } else {

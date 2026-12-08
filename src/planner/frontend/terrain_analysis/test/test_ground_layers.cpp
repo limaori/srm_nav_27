@@ -800,4 +800,50 @@ TEST(PassageReturns, FloatingBeamLipDoesNotFallThroughAndGroundedObstacleIsRetai
   EXPECT_EQ(inside.classify(13.100f, 13.959f, 0.250f, height), PassageReturn::overhead);
 }
 
+TEST(PassageReturns, FarApproachIgnoresFloorTiltJitterWhileRetainingRealPortalBlocker)
+{
+  using srm27_passage::PassageReturn;
+  // 复现 RMUL 2027 通道 0 远距高速过弯场景：车在 (10.12, 6.11) 距门洞 6.35 m。
+  const auto profiles = srm27_passage::parsePassageProfiles(
+    {2.55, 7.76, 5.05, 7.76, 0.35, 0.38856, 2.11144, 1.075, 1.425},
+    {0.0, 0.2495, 0}, 0.246);
+  std::vector<std::optional<srm27_passage::PassageFloorAnchor>> origins;
+  const Eigen::Isometry2d map = Eigen::Isometry2d::Identity();
+  srm27_passage::PassageReturns approach(profiles, map, {10.12, 6.11, 0.0}, origins);
+  struct Point {double x, y, z;};
+  std::vector<Point> floor_bins;
+  for (double x : {4.2, 4.5, 4.8, 5.1}) {
+    for (double dy : {-0.15, 0.0, 0.15}) {
+      floor_bins.push_back({x, 7.76 + dy, 0.0});
+    }
+  }
+  approach.registerFloor(floor_bins);
+
+  // 远距过弯俯仰抖动使平地扫描线在门洞内上浮至 3.9~4.3 cm，且夹带单点孤立杂波，均不应封死通道。
+  std::vector<Point> jitter_scan{
+    {3.960, 7.676, 0.043},
+    {3.905, 7.620, 0.041},
+    {3.850, 7.564, 0.039},
+    {3.800, 7.760, 0.110},
+  };
+  approach.observePortalObstacles(jitter_scan);
+  float height = 0.0f;
+  EXPECT_EQ(approach.classify(3.960f, 7.676f, 0.043f, height), PassageReturn::floor);
+  EXPECT_EQ(approach.classify(3.905f, 7.620f, 0.041f, height), PassageReturn::floor);
+  EXPECT_EQ(approach.classify(3.800f, 7.760f, 0.110f, height), PassageReturn::floor);
+  EXPECT_EQ(approach.classify(3.800f, 7.760f, 0.220f, height), PassageReturn::overhead);
+
+  // 门洞内出现真实堵洞实体（如敌车/障碍箱，>= 8 cm 且有连续点数支撑）时，远距仍完整报障以便全局绕行。
+  std::vector<Point> blocker_scan{
+    {3.800, 7.700, 0.100},
+    {3.800, 7.760, 0.140},
+    {3.800, 7.820, 0.180},
+    {3.800, 7.760, 0.220},
+  };
+  approach.observePortalObstacles(blocker_scan);
+  EXPECT_EQ(approach.classify(3.800f, 7.760f, 0.140f, height), PassageReturn::obstacle);
+  EXPECT_EQ(approach.classify(3.800f, 7.760f, 0.220f, height), PassageReturn::obstacle);
+  EXPECT_EQ(approach.classify(3.800f, 7.760f, 0.250f, height), PassageReturn::overhead);
+}
+
 }  // namespace

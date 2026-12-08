@@ -8,6 +8,7 @@
 
 #include "srm27_passage/passage_preview.hpp"
 #include "srm27_passage/passage_progress.hpp"
+#include "srm27_passage/passage_walls.hpp"
 
 namespace
 {
@@ -157,6 +158,16 @@ TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWall
   EXPECT_FALSE(shouldLatchPassage(-1.20, 0.0, wall_entry, half_width, approach));
   EXPECT_FALSE(shouldLatchPassage(0.20, -0.45, wall_entry, half_width, approach));
   EXPECT_TRUE(shouldLatchPassage(0.20, -0.30, wall_entry, half_width, approach));
+
+  // 非对称护墙通道（RMUC Lane 2）：路径从西南开阔区在 s≈1.56 m 切入通道中线时，入口锁存须跟踪路径切入点。
+  const auto lanes = parsePassages(
+    {10.05, 13.959, 15.85, 13.959, 0.35, -0.06812, 5.34873, 2.848722, 3.198722});
+  const auto preview = previewPassage(
+    path({{3.827, 8.093}, {12.125, 13.975}, {15.125, 13.975}, {18.325, 14.225}}), lanes,
+    {10.69, 12.95});
+  ASSERT_TRUE(preview);
+  EXPECT_GT(preview->entry_along, 1.40);
+  EXPECT_TRUE(shouldLatchPassage(0.64, -1.01, preview->entry_along, 0.35, 1.50));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
@@ -234,6 +245,35 @@ TEST(PassageProgress, StalledReverseTimesOutToBlockedInsteadOfDeadlocking)
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 4.1), PassagePhase::reverse);
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 8.9), PassagePhase::reverse);
   EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 9.2), PassagePhase::blocked);
+}
+
+TEST(PassageWalls, SingleWallRejectsLargeUnverifiedShiftWhilePairAllowsIt)
+{
+  srm27_passage::WallSection prior;
+  prior.face[0] = 0.369;
+
+  // 复现 RMUC Lane 3 入口单侧坡坎误配（-0.125 m > 洞内单侧净余量）：必须拒收，避免把车引向门柱。
+  srm27_passage::WallSection live_outlier;
+  live_outlier.face[0] = 0.494;
+  EXPECT_FALSE(srm27_passage::matchSideWalls(prior, live_outlier, 0.10, 0.175));
+
+  // 合理的近场单侧微偏（-0.04 m）允许作为临时单侧配准。
+  srm27_passage::WallSection live_small;
+  live_small.face[0] = 0.409;
+  const auto small_match = srm27_passage::matchSideWalls(prior, live_small, 0.10, 0.175);
+  ASSERT_TRUE(small_match);
+  EXPECT_TRUE(small_match->single_wall);
+  EXPECT_NEAR(small_match->observed_shift, -0.04, 1e-6);
+
+  // 宽度自洽的双侧截面配准仍允许完整 registration_range 内的真定位偏置修正。
+  srm27_passage::WallSection prior_pair;
+  prior_pair.pair = srm27_passage::SideWalls{0.0, 0.70, 0.0};
+  srm27_passage::WallSection live_pair;
+  live_pair.pair = srm27_passage::SideWalls{-0.125, 0.70, 0.0};
+  const auto pair_match = srm27_passage::matchSideWalls(prior_pair, live_pair, 0.10, 0.175);
+  ASSERT_TRUE(pair_match);
+  EXPECT_FALSE(pair_match->single_wall);
+  EXPECT_NEAR(pair_match->observed_shift, -0.125, 1e-6);
 }
 
 }  // namespace

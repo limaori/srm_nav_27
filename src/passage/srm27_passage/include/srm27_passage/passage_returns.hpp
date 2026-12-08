@@ -341,6 +341,8 @@ public:
       const auto & profile = section.profile;
       const auto & lane = profile.lane;
       const double inner_half_width = std::max(0.05, lane.half_width - 0.05);
+      const double lower_band =
+        section.in_corridor ? kInCorridorGroundedMinHeight : kApproachObstacleMinHeight;
       const double upper_band = profile.clearance - kCeilingGuardBand;
       int grounded_count = 0;
       for (const auto & p : fresh_points) {
@@ -356,7 +358,7 @@ public:
         }
         const double h = p.z -
           section.anchor.at(along, cross) - profile.floorAt(along) - profile.cross_grade * cross;
-        if (h >= 0.05 && h < upper_band) {
+        if (h >= lower_band && h < upper_band) {
           if (++grounded_count >= 3) {
             section.has_grounded_obstacle = true;
             break;
@@ -394,10 +396,20 @@ public:
           return PassageReturn::overhead;
         }
         // 梁缘外侧 10 cm 配准带仅吸收横梁回波；低障仍限门洞截面，防误标坡面。
+        // 远距外圈（2~12 m）高速过弯时 ZLIO 俯仰/高程瞬态抖动常使平地回波上浮 3~6 cm，
+        // 提高外圈最低成障门槛并要求实体点数支撑，避免 4 cm 地面回波经强度提升后封死全局通道。
         if (along >= lane.portal_begin && along <= lane.portal_end &&
           std::abs(cross) <= lane.half_width)
         {
-          return height >= 0.03f ? PassageReturn::obstacle : PassageReturn::floor;
+          const float min_obstacle = static_cast<float>(
+            section.in_corridor ? kInCorridorObstacleMinHeight : kApproachObstacleMinHeight);
+          if (height < min_obstacle) {
+            return PassageReturn::floor;
+          }
+          if (!section.in_corridor && ceiling_guard_active_ && !section.has_grounded_obstacle) {
+            return PassageReturn::floor;
+          }
+          return PassageReturn::obstacle;
         }
         continue;
       }
@@ -446,6 +458,10 @@ private:
   // 梁缘归属预留平面位姿误差及栅格离散误差。低层障碍保留原通道截面。
   static constexpr double kRegistrationMargin = 0.10;
   static constexpr double kHeightTolerance = 0.020;
+  // 内圈保留 3 cm 低障灵敏度；远距外圈采用 8 cm 门槛匹配全局体素层，过滤远距地面倾斜抖动。
+  static constexpr double kInCorridorObstacleMinHeight = 0.03;
+  static constexpr double kInCorridorGroundedMinHeight = 0.05;
+  static constexpr double kApproachObstacleMinHeight = 0.08;
   // 无低中层落地实体时，吸收坡道与隔墙观测下 ±5 cm 的横梁垂向抖动。
   static constexpr double kCeilingGuardBand = 0.050;
   // 覆盖远场地形图探测半径，使斜向与远距接近通道时均可提前锚定洞口地面。

@@ -21,6 +21,7 @@ struct PassagePreview
   double distance;
   std::size_t lane;
   int direction;
+  double entry_along{0.0};
 };
 
 struct PassageEgress
@@ -116,7 +117,7 @@ inline bool shouldLatchPassage(
   double lateral_limit = lane_half_width;
   if (entry_gap >= -0.05) {
     lateral_limit =
-      lane_half_width + std::min(0.75, 0.20 + 0.50 * std::max(0.0, entry_gap));
+      lane_half_width + std::min(0.90, 0.20 + 0.75 * std::max(0.0, entry_gap));
   }
   return std::abs(lateral_offset) <= lateral_limit;
 }
@@ -161,17 +162,18 @@ inline std::optional<PassagePreview> previewPassage(
     double offset = 0.0;
     double wall_arc = -1.0;
     double corridor_arc = 0.0;
+    double corridor_entry = -std::numeric_limits<double>::infinity();
     double deepest_along = -std::numeric_limits<double>::infinity();
     bool crossed = false;
     int direction = 0;
 
-    auto recordCandidate = [&](int dir, double entry_arc) {
+    auto recordCandidate = [&](int dir, double entry_arc, double entry_s) {
       const double wall = dir > 0 ? lane.wall_begin : lane.wall_end;
       const double wall_gap = dir * (wall - lane.project(position).x());
       const double dist_along_path = entry_arc >= 0.0 ? entry_arc : std::max(0.0, wall_gap);
       const double distance = std::max(0.0, dist_along_path);
       if (distance <= horizon && (!best || distance < best->distance)) {
-        best = PassagePreview{distance, index, dir};
+        best = PassagePreview{distance, index, dir, entry_s};
       }
     };
 
@@ -198,6 +200,7 @@ inline std::optional<PassagePreview> previewPassage(
           direction = 0;
           wall_arc = -1.0;
           corridor_arc = 0.0;
+          corridor_entry = -std::numeric_limits<double>::infinity();
           deepest_along = -std::numeric_limits<double>::infinity();
         } else {
           if (direction != sign) {
@@ -205,11 +208,13 @@ inline std::optional<PassagePreview> previewPassage(
               direction = sign;
               wall_arc = along >= wall_entry ? arc : -1.0;
               corridor_arc = 0.0;
+              corridor_entry = along;
               deepest_along = along;
             } else {
               direction = 0;
               wall_arc = -1.0;
               corridor_arc = 0.0;
+              corridor_entry = -std::numeric_limits<double>::infinity();
               deepest_along = -std::numeric_limits<double>::infinity();
             }
           } else {
@@ -221,7 +226,7 @@ inline std::optional<PassagePreview> previewPassage(
               deepest_along = std::max(deepest_along, along);
             }
             if (along >= exit) {
-              recordCandidate(direction, wall_arc);
+              recordCandidate(direction, wall_arc, corridor_entry);
               crossed = true;
               break;
             }
@@ -239,7 +244,7 @@ inline std::optional<PassagePreview> previewPassage(
     if (!crossed && direction != 0) {
       const double entry = direction > 0 ? lane.portal_begin : -lane.portal_end;
       if (corridor_arc >= 0.40 && deepest_along >= entry + 0.10) {
-        recordCandidate(direction, wall_arc);
+        recordCandidate(direction, wall_arc, corridor_entry);
       }
     }
   }

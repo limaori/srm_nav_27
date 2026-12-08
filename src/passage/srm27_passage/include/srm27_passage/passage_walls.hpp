@@ -124,10 +124,13 @@ inline std::optional<WallMatch> matchSideWalls(
   if (left == right) {
     return std::nullopt;
   }
-  // 只有一侧被共同观测时，以这条边界估计横移，仍保留原位先验检查。
+  // 只有一侧被共同观测时，没有宽度一致性校验，容易误配到入口坡坎或相邻通道壁面；
+  // 限制单侧配准的最大偏移（不超过 0.06 m 且不超过 0.6 * width_tolerance），
+  // 大偏移必须等两侧壁面同时进入视野形成宽度自洽的双侧配准后才采信。
   const std::size_t index = left ? 1 : 0;
   const double shift = (left ? 1.0 : -1.0) * (*live.face[index] - *prior.face[index]);
-  if (std::abs(shift) > registration_range) {
+  const double single_limit = std::min({registration_range, 0.6 * width_tolerance, 0.06});
+  if (std::abs(shift) > single_limit) {
     return std::nullopt;
   }
   return WallMatch{shift, 0.0, true, left ? 1 : -1, 0.0};
