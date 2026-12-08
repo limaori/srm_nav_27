@@ -109,28 +109,28 @@ TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLat
     {-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
 }
 
-TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLateralApproach)
+TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWalls)
 {
-  const Eigen::Vector2d axle(1.0, 0.0);
-  const Eigen::Vector2d body(0.30, 0.30);
-  constexpr double half_cell = 0.025;
-  constexpr double corner_cut = 0.05;
-  // 复现 P2 卡死现场：障碍格在车尾南侧 (+0.14, -0.302)，沿 -x 前进严格脱离该格。
+  constexpr double wall_entry = 0.0;
+  constexpr double half_width = 0.35;
+  constexpr double approach = 1.10;
+  // 洞口前过渡漏斗内（0.35 < |y| <= 0.55）应立即接管，避免 MINCO 净空截断死锁。
   EXPECT_TRUE(
-    srm27_minco_controller::increasingSeparation(
-      {0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
-  // 向障碍格同侧横向逼近时禁止通过。
+    srm27_minco_controller::shouldLatchPassage(-0.30, -0.45, wall_entry, half_width, approach));
+  EXPECT_TRUE(
+    srm27_minco_controller::shouldLatchPassage(0.0, 0.52, wall_entry, half_width, approach));
+  // 超过入口漏斗横向边界或仍在远处时保持常规规划。
   EXPECT_FALSE(
-    srm27_minco_controller::increasingSeparation(
-      {0.14, -0.302}, axle, body, {-0.25, -0.05}, half_cell, corner_cut));
-  // 车前侧边障碍 (-0.14, -0.302) 沿 -x 前进会加剧侵入，必须拦截。
+    srm27_minco_controller::shouldLatchPassage(-0.30, -0.60, wall_entry, half_width, approach));
   EXPECT_FALSE(
-    srm27_minco_controller::increasingSeparation(
-      {-0.14, -0.302}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
-  // 尚未重叠的新障碍格（在车前外部）始终拦截。
+    srm27_minco_controller::shouldLatchPassage(-1.00, -0.45, wall_entry, half_width, approach));
   EXPECT_FALSE(
-    srm27_minco_controller::increasingSeparation(
-      {-0.40, 0.0}, axle, body, {-0.25, 0.0}, half_cell, corner_cut));
+    srm27_minco_controller::shouldLatchPassage(-1.20, 0.0, wall_entry, half_width, approach));
+  // 已深入侧壁范围后，不允许隔着侧墙锁存。
+  EXPECT_FALSE(
+    srm27_minco_controller::shouldLatchPassage(0.20, -0.45, wall_entry, half_width, approach));
+  EXPECT_TRUE(
+    srm27_minco_controller::shouldLatchPassage(0.20, -0.30, wall_entry, half_width, approach));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
@@ -201,6 +201,16 @@ TEST(PassageProgress, StalledEntryReleasesAndAllowsNewSession)
   EXPECT_EQ(progress.step(-0.6, -0.35, 0.0, 2.0, true, false, 4.2), PassagePhase::blocked);
   progress.begin(-0.5, 5.0);
   EXPECT_EQ(progress.step(0.01, -0.35, 0.0, 2.0, true, true, 5.5), PassagePhase::traverse);
+}
+
+TEST(PassageProgress, StalledReverseTimesOutToBlockedInsteadOfDeadlocking)
+{
+  PassageProgress progress;
+  progress.begin(0.5, 0.0);
+  // 入口对齐超时后因已过 entry 进入 reverse；若持续无法后退，5 s 后必须转为 blocked 释放锁存。
+  EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 4.1), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 8.9), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(0.5, -0.35, 0.0, 2.0, false, false, 9.2), PassagePhase::blocked);
 }
 
 }  // namespace

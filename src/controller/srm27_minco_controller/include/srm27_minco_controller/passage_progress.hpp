@@ -99,6 +99,9 @@ public:
           phase_ = PassagePhase::blocked;
         } else if (position < best_ - 0.025) {
           remember(position, now);
+        } else if (now - progress_time_ >= 5.0) {
+          // 倒退持续无进展时交出通道锁存，由上层绕行或脱困处理，避免无限锁死。
+          phase_ = PassagePhase::blocked;
         }
         // 后方没有净空时保持制动，直到净空恢复。旋转许可继续由占用范围约束。
         break;

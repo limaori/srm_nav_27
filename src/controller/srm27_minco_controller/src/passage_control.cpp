@@ -421,14 +421,29 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
     passage_pose_stamp_ = pose_stamp.seconds();
   }
 
-  // 路径尚在绕到入口时保留常规 MPC，进入轴线邻域后才进行地面系置中。
+  // 路径尚在绕到入口时保留常规 MPC，进入入口过渡漏斗或轴线邻域后立即接管置中。
   const double speed = state.velocity.norm();
   const double brake_distance = speed * reaction_time + speed * speed / (2.0 * brake_deceleration);
   if (
-    !passage_locked_ && (wall_entry - along > std::max(1.10, brake_distance + 0.40) ||
-                         std::abs(sl.y()) > lane.half_width)) {
-    // 轨迹已预告洞口时提前停旋，平移继续交给常规 MPC。
+    !passage_locked_ &&
+    !shouldLatchPassage(
+      along, sl.y(), wall_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
+    // 轨迹已预告洞口时在开阔区提前对齐底盘航向，避免抵达洞口或单侧墙内仍斜角停转。
     publishHeading(stamp, passage_heading_, true);
+    if (!passage_occupied_) {
+      if (heading_pub_) {
+        const auto feedback = std::atomic_load(&heading_feedback_);
+        const double feedback_age = feedback ? now - rclcpp::Time(feedback->stamp).seconds() : 1.0;
+        const bool confirmed = feedback && feedback->request_id == passage_heading_id_ &&
+                               feedback_age >= -0.05 && feedback_age <= 0.15 &&
+                               std::isfinite(feedback->yaw_rate_command);
+        rotation.twist.angular.z = confirmed ? feedback->yaw_rate_command : 0.0;
+      } else {
+        const double preview_yaw_error = std::remainder(yaw - passage_heading_, 2.0 * kPi);
+        rotation.twist.angular.z =
+          std::clamp(-3.0 * preview_yaw_error - 0.15 * passage_yaw_rate_, -1.5, 1.5);
+      }
+    }
     passage_rotation_pub_->publish(rotation);
     return std::nullopt;
   }
@@ -501,12 +516,12 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
       observation_lock =
         std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(*observed_grid->getMutex());
       std::optional<WallMatch> match;
-      for (int section = 0; section < 5; ++section) {
+      for (int section = 0; section < 12; ++section) {
         const double offset = section * passage_half_size_.x();
         const double s = std::clamp(
           sample_s + direction * offset, lane.wall_begin + wall_buffer,
           lane.wall_end - wall_buffer);
-        if (std::abs(s - sl.x()) > 2.0) {
+        if (std::abs(s - sl.x()) > 3.6) {
           break;
         }
         const auto prior = detectSideWalls(
@@ -583,12 +598,13 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
       node->get_logger(), *node->get_clock(), 1500,
       "入口缺少有效的边界配准，距离侧壁预留边界 %.3f m", wall_entry - along);
   }
-  // 已配准时按实际横偏对中；缺少侧壁观测时，每次只追一格的中心误差。
+  // 已配准时按实际横偏快速对中；缺少侧壁观测时，每次只追一格的中心误差。
   const double side_error =
     registered ? lateral_error
                : std::clamp(lateral_error, -grid->getResolution(), grid->getResolution());
+  const double lateral_velocity = normal.dot(state.velocity);
   const double lateral = std::clamp(
-    -2.0 * side_error - 0.20 * normal.dot(state.velocity), -limits_.max_linear_speed,
+    -3.5 * side_error - 0.22 * lateral_velocity, -limits_.max_linear_speed,
     limits_.max_linear_speed);
   const bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
   const double predicted_yaw_error = std::min(kPi / 2, std::abs(passage_yaw_rate_) * reaction_time);
@@ -791,9 +807,11 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
     const double room = std::max(0.0, wall_entry - along - 0.06 - alignment_room);
     expected_longitudinal = std::min(traverse_speed, speedForRoom(room));
     if (std::abs(lateral_error) >= 0.045) {
-      // 到入口时同时完成横向位移，避免先冲到侧唇再用极小斜向指令磨蹭。
-      expected_longitudinal =
-        std::min(expected_longitudinal, room * std::abs(lateral / lateral_error));
+      // 到入口时同时完成横向位移；使用实际朝中线收敛的速率而非被阻尼抵消后的指令，避免低速磨蹭。
+      const double converging_rate =
+        std::max(std::abs(lateral), -std::copysign(1.0, lateral_error) * lateral_velocity);
+      expected_longitudinal = std::min(
+        expected_longitudinal, room * std::max(converging_rate, 0.0) / std::abs(lateral_error));
     }
   }
   if (goal_room && expected_longitudinal > 0.0) {
@@ -818,8 +836,10 @@ std::optional<geometry_msgs::msg::TwistStamped> MincoMpcController::computePassa
     double recenter_speed = std::clamp(lateral, -0.06, 0.06);
     if (std::abs(blocked_side) >= 0.75 * half_size.y()) {
       const double away = -std::copysign(0.06, blocked_side);
-      if (std::abs(lateral_error + away * 0.5) <= 0.08) {
-        // 静止时可以离开压住足迹的侧唇；倒车与避唇平移在不同控制周期执行。
+      const double max_recenter_offset =
+        (!yaw_ready && !rotation_clear()) ? std::max(0.08, lane.half_width - 0.05) : 0.08;
+      if (std::abs(lateral_error + away * 0.5) <= max_recenter_offset) {
+        // 静止时可以离开压住足迹的侧唇；未对齐且旋转受阻时允许向开阔侧微移腾出旋转净空。
         recenter_speed = away;
       }
     }

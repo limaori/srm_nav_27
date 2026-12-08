@@ -98,6 +98,21 @@ inline Eigen::Vector2d pathPoint(const geometry_msgs::msg::PoseStamped & pose)
   return {pose.pose.position.x, pose.pose.position.y};
 }
 
+// 判断车体是否已进入过洞锁存区：侧壁之前留出过渡漏斗（+0.20 m）消除 MINCO 净空截断死区，
+// 进入侧壁范围后仍严格要求在通道半宽内，避免隔墙误锁存。
+inline bool shouldLatchPassage(
+  double along, double lateral_offset, double wall_entry, double lane_half_width,
+  double approach_distance)
+{
+  const double entry_gap = wall_entry - along;
+  if (entry_gap > approach_distance) {
+    return false;
+  }
+  const double lateral_limit =
+    (entry_gap >= -0.05 && entry_gap <= 0.85) ? (lane_half_width + 0.20) : lane_half_width;
+  return std::abs(lateral_offset) <= lateral_limit;
+}
+
 // 从当前路径投影开始，只有按顺序经过门洞两端的路径才申请对齐。
 inline std::optional<PassagePreview> previewPassage(
   const nav_msgs::msg::Path & path, const std::vector<srm27_map_core::Passage> & lanes,
