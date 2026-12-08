@@ -109,8 +109,9 @@
 #   -pcd, --pcd, --prior-pcd <名字|路径>   重定位先验点云, 默认与地图同名
 #                               -pcd 227_1113pro_mapframe 会去 maps/pcd/ 下解析
 #                               (-pcd 是 --prior-pcd 的短写, 两者等价)
-#       --passage-profile <路径>  当前地图已校验的通道配置
-#       --passage-geometry <路径> 已校准的实车几何配置
+#       --passage-profile <路径>  覆盖当前地图通道配置（默认自动查找 <地图目录>/passage_profile.yaml）
+#       --passage-geometry <路径> 覆盖实车几何配置（默认复用 srm27_robot_description 唯一车模）
+#       --no-passage              强制关闭过洞模式（即使地图目录存在 passage_profile.yaml）
 #   -p, --params <绝对路径>     Nav2 参数文件（实车默认 = 迁移链那份, 见 -c）
 #   -c, --controller <auto|minco>   控制器（实车另有 omni 可选, 见下）
 #       --minco                 等价于 --controller minco
@@ -480,6 +481,8 @@ PRIOR_PCD_FILE="${PRIOR_PCD_FILE:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
 PASSAGE_PROFILE=""
 PASSAGE_GEOMETRY=""
+NO_PASSAGE="0"
+PASSAGE_SOURCE=""
 # 参数文件是用户给的还是本脚本的默认值: -c 只在自己选默认文件时才去覆盖它。
 if [ -n "$PARAMS_FILE" ]; then PARAMS_FILE_GIVEN=1; else PARAMS_FILE_GIVEN=0; fi
 LIDAR_CONFIG_FILE="${LIDAR_CONFIG_FILE:-}"
@@ -742,6 +745,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --passage-profile) PASSAGE_PROFILE="${2:?--passage-profile 需要 YAML 路径}"; shift 2 ;;
     --passage-geometry) PASSAGE_GEOMETRY="${2:?--passage-geometry 需要 YAML 路径}"; shift 2 ;;
+    --no-passage) NO_PASSAGE="1"; shift ;;
     -p|--params)      PARAMS_FILE="${2:?--params 需要绝对路径}"; PARAMS_FILE_GIVEN=1; shift 2 ;;
     -c|--controller)  CONTROLLER="${2:?--controller 需要 auto|omni|minco}"
                       CONTROLLER_CLI_GIVEN=1; shift 2 ;;
@@ -1534,13 +1538,9 @@ fi
 # ---------- 参数 / 模型 / 地图 校验 ----------
 # 先查"是不是绝对路径": nav2 的参数文件会被 launch 多次重写落盘, 相对路径在不同 cwd 下
 # 会解析成不同文件, 报错也更难懂, 所以这里先给规则明确的那条错误。
-if [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
-  if [[ ! -f "$PASSAGE_PROFILE" || ! -f "$PASSAGE_GEOMETRY" || "$CONTROLLER" != minco ]]; then
-    echo "[错误] 过洞需要 MINCO、已校验的场地图和实车几何 YAML。" >&2
-    exit 2
-  fi
-  PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
-  PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+if [ "$NO_PASSAGE" = "1" ] && [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+  echo "[错误] --no-passage 不能与 --passage-profile / --passage-geometry 同时使用。" >&2
+  exit 2
 fi
 
 if [ "${PARAMS_FILE#/}" = "$PARAMS_FILE" ]; then
@@ -1802,6 +1802,48 @@ if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
   exit 2
 fi
 
+# 过洞通道配置：默认随当前地图目录自动发现 passage_profile.yaml；车体几何默认复用唯一车模。
+if [ "$NO_PASSAGE" = "1" ]; then
+  PASSAGE_SOURCE="disabled"
+else
+  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ]; then
+    _auto_passage_profile="$(dirname "$MAP_YAML")/passage_profile.yaml"
+    if [ -f "$_auto_passage_profile" ]; then
+      if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
+        PASSAGE_PROFILE="$_auto_passage_profile"
+        PASSAGE_SOURCE="auto"
+      else
+        echo "[提示] 地图目录存在 $_auto_passage_profile，但当前非 MINCO 迁移链，已跳过自动过洞。" >&2
+      fi
+    fi
+  elif [ -n "$PASSAGE_PROFILE" ]; then
+    PASSAGE_SOURCE="cli"
+  fi
+
+  if [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+    if [ -z "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 指定了 --passage-geometry，但当前地图目录无 passage_profile.yaml，也未传 --passage-profile。" >&2
+      exit 2
+    fi
+    if [ ! -f "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 通道配置文件不存在: $PASSAGE_PROFILE" >&2
+      exit 2
+    fi
+    if [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
+      echo "[错误] 过洞模式需要 MINCO 迁移链（当前控制器: $CONTROLLER）。" >&2
+      exit 2
+    fi
+    PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
+    if [ -n "$PASSAGE_GEOMETRY" ]; then
+      if [ ! -f "$PASSAGE_GEOMETRY" ]; then
+        echo "[错误] 实车几何配置文件不存在: $PASSAGE_GEOMETRY" >&2
+        exit 2
+      fi
+      PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+    fi
+  fi
+fi
+
 # 先验点云: 仅重定位需要
 if [ "$RELOC_ON" = "1" ]; then
   [ -n "$PRIOR_PCD_FILE" ] || PRIOR_PCD_FILE="$MAP_NAME"
@@ -1978,7 +2020,9 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD use_chassis_mux:=$Z_MUX_ARG"
   if [[ -n "$PASSAGE_PROFILE" ]]; then
     NAV_CMD="$NAV_CMD passage_profile:=$(q "$PASSAGE_PROFILE")"
-    NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
+    if [[ -n "$PASSAGE_GEOMETRY" ]]; then
+      NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
+    fi
   fi
   NAV_CMD="$NAV_CMD mux_nav_topic:=cmd_vel_nav_body"
   NAV_CMD="$NAV_CMD mux_output_topic:=cmd_vel_chassis"
@@ -2159,7 +2203,16 @@ if [ "$RELOC_ON" != "1" ] && [ "$SLAM_ON" != "1" ] && [ "$ZLOC_ON" != "1" ]; the
 fi
 echo "  速度链路    : $VEL_CHAIN"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  if [ -n "$PASSAGE_PROFILE" ]; then
+    echo "  过洞模式    : 开 ($PASSAGE_PROFILE [${PASSAGE_SOURCE}], 车模: ${PASSAGE_GEOMETRY:-默认 srm27_robot_description})"
+    echo "  wz 归属     : 决策 rotation_cmd → passage_rotation → srm_cmd_mux   航向策略: $YAW_DESC"
+  elif [ "$PASSAGE_SOURCE" = "disabled" ]; then
+    echo "  过洞模式    : 关 (--no-passage 强制禁用)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  else
+    echo "  过洞模式    : 关 (地图目录无 passage_profile.yaml)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"

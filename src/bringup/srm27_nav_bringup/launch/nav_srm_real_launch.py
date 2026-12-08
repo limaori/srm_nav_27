@@ -67,6 +67,7 @@
 import os
 import sys
 
+from pathlib import Path
 import yaml
 
 from ament_index_python.packages import (
@@ -89,7 +90,7 @@ from launch.utilities import normalize_to_list_of_substitutions, perform_substit
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
-from srm27_robot_description import load_geometry
+from srm27_robot_description import get_geometry_file, load_geometry
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -316,11 +317,20 @@ class RealPlannerParams(RewrittenYaml):
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
         if profile:
-            geometry_file = LaunchConfiguration("passage_geometry", default="").perform(context)
-            if not geometry_file:
-                raise ValueError("实车过洞需要 passage_geometry 指定已标定车模")
+            geometry_file = (
+                LaunchConfiguration("passage_geometry", default="").perform(context)
+                or get_geometry_file()
+            )
             with open(profile, encoding="utf-8") as stream:
-                profile_data = yaml.safe_load(stream)
+                profile_data = yaml.safe_load(stream) or {}
+            if profile_data.get("calibrated") is not True:
+                raise ValueError("实车通道配置必须显式标记 calibrated: true，禁止未标定启用过洞")
+            expected_map = profile_data.get("map_name")
+            map_yaml = LaunchConfiguration("map", default="").perform(context)
+            if expected_map and map_yaml and Path(map_yaml).stem != str(expected_map):
+                raise ValueError(
+                    f"实车通道配置绑定地图 {expected_map}，与当前加载地图 {Path(map_yaml).stem} 不一致"
+                )
             geometry = load_geometry(geometry_file)
             height = geometry["collision"].get(
                 "terrain_vehicle_height", geometry["collision"]["overall_height"])
@@ -329,6 +339,7 @@ class RealPlannerParams(RewrittenYaml):
             configure_passages(
                 config, profile_data["passage_model"], geometry,
                 profile_data.get("passage_surfaces", []),
+                float(profile_data.get("passage_static_half_width", 0.0)),
             )
 
         if use_yastar:
@@ -891,9 +902,11 @@ def generate_launch_description():
     )
 
     ld.add_action(DeclareLaunchArgument(
-        "passage_profile", default_value="", description="当前地图经过校验的通道几何 YAML"))
+        "passage_profile", default_value="",
+        description="当前地图经过校验的通道几何 YAML（需含 calibrated: true）"))
     ld.add_action(DeclareLaunchArgument(
-        "passage_geometry", default_value="", description="包含底盘长宽和物理净高的实车标定 YAML"))
+        "passage_geometry", default_value="",
+        description="可选：覆盖实车标定几何 YAML；留空默认使用 srm27_robot_description 唯一车模"))
     ld.add_action(OpaqueFunction(function=_resolve_passage_rotation))
     ld.add_action(bringup_cmd)
     ld.add_action(passage_rotation)
