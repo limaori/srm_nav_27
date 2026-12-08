@@ -343,8 +343,11 @@ std::optional<Time> Input::nextEnd(bool flush) {
         }
         const auto packet = packets_.front();
         if (packet.second - packet.first < minimum) {
-            if (points_.nextEnd() <= available)
-                return points_.nextEnd();
+            // 离散单时刻扫描包在 packet.first 之前不含新回波，直接推进到包尾避免产出 0 点空帧和额外滞后。
+            const Time target =
+                points_.nextEnd() < packet.first ? packet.second : points_.nextEnd();
+            if (target <= available)
+                return target;
             break;
         }
         if (packet.second > available)
