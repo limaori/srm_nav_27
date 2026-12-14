@@ -144,6 +144,16 @@ def _resolve_simulation_scene(context):
     truth = _as_bool(settings["truth_odom"])
     backend = _as_bool(settings["use_zlocalization_backend"])
     prior = _as_bool(settings["zlocalization_prior_enabled"])
+    guard = _as_bool(settings.get("localization_guard", "False"))
+    automatic = _as_bool(settings.get("localization_auto_recovery", "False"))
+    if guard and (not backend or has_passages or not _as_bool(settings["use_sim_time"])):
+        raise ValueError("localization_guard 仅用于启用后端且无通道的仿真场景")
+    if guard:
+        prefix = Path(get_package_prefix("srm27_minco_controller"))
+        if not (prefix / "share/srm27_minco_controller/localization_guard_v1").is_file():
+            raise ValueError("已安装的控制器不支持 localization_guard，请先完成同版本构建")
+    if automatic and (not guard or settings["zlocalization_backend_config"]):
+        raise ValueError("自动恢复试验要求 localization_guard 和自动生成的仿真配置")
     values.update(use_lio_odometry=str(lio), use_pcd_localization=str(gicp), slam=str(slam),
                   use_zlocalization_backend=str(backend))
     if sum((lio, gicp, slam, truth)) > 1:
@@ -199,6 +209,8 @@ def _resolve_simulation_scene(context):
                     "scan_context": {"lidar_height": float(lidar["xyz"][2])},
                 },
             }
+            if automatic:
+                profile["recovery"] = {"automatic_when_lost": True}
             # 场地标定的出生点只给首次几何配准提供搜索初值。
             if prior and selected.paired and selected.prior_bundle(Path(share) / "maps"):
                 robot = selected.scene.data["robot"]
@@ -451,6 +463,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                         inflation = costmap["inflation_layer"]
                         inflation["inflation_radius"] = max(radius, inflation.get("inflation_radius", 0.55))
 
+        if _as_bool(context.launch_configurations.get("localization_guard", "False")):
+            if follow.get("plugin") != "srm27_minco_controller::MincoMpcController":
+                raise ValueError("localization_guard 需要 MincoMpcController 作为 FollowPath")
+            follow.setdefault("localization_guard", {})["enabled"] = True
         if trajectory_source:
             follow["trajectory_source"] = trajectory_source
 
@@ -1044,6 +1060,8 @@ def generate_launch_description():
             ),
         )
     )
+    ld.add_action(DeclareLaunchArgument("localization_guard", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("localization_auto_recovery", default_value="False"))
     ld.add_action(
         DeclareLaunchArgument(
             "zlocalization_backend_config",

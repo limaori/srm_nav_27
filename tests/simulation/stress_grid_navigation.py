@@ -262,7 +262,7 @@ class Trace:
         actual_vel = (self.xy - position(old.pose.pose.position)) / dt if dt > 0 else np.zeros(2)
         self.samples.append(
             (self.now, self.xy, self.speed, p["z"], p["yaw"], lateral, clearance, actual_vel, roll, pitch))
-        self.event("truth", **p, speed=self.speed, actual_vel=actual_vel.tolist(),
+        self.event("truth", stamp=stamp(message), **p, speed=self.speed, actual_vel=actual_vel.tolist(),
                    lateral=lateral, clearance=clearance, roll=roll, pitch=pitch)
         try:
             tf = self.tf_buffer.lookup_transform("map", "gimbal_yaw", Time())
@@ -887,6 +887,9 @@ def main():
     parser.add_argument("--start-spin-rate", type=float, help="实测轮速达到指定起旋状态后发点")
     parser.add_argument("--settle", type=float, default=0.0)
     parser.add_argument("--check-zlio", action="store_true")
+    parser.add_argument("--require-backend", action="store_true", help="稳态组必须收到后端状态")
+    parser.add_argument("--snapshot", type=Path, action="append", default=[], help="地图、车模或实际参数文件")
+    parser.add_argument("--run-metadata", type=Path, help="场景种子、定位/初值、轨迹来源、渲染等 JSON")
     parser.add_argument("--goal", type=float, nargs=2, action="append")
     parser.add_argument("--route-timeout", type=float, default=34)
     parser.add_argument("--park-seconds", type=float, default=0.8)
@@ -896,6 +899,8 @@ def main():
                         metavar=("BEAM_X_MIN", "BEAM_X_MAX", "LANE_Y", "CENTER_TOLERANCE"),
                         help="route 模式同时要求 Gazebo 真值连续穿过指定梁下截面")
     args = parser.parse_args()
+    if args.require_backend and not args.check_zlio:
+        parser.error("--require-backend requires --check-zlio")
     if args.start_spin_rate is not None and not isfinite(args.start_spin_rate):
         parser.error("--start-spin-rate 必须为有限数值")
     if not isfinite(args.park_seconds) or args.park_seconds < 0.4:
@@ -921,6 +926,9 @@ def main():
     routes = json.loads(Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
     spawn_data = json.loads((args.scene / "goals.json").read_text())["spawn"]
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.run_metadata or args.snapshot or args.require_backend:
+        from navigation_report import manifest
+        (args.output / "manifest.json").write_text(json.dumps(manifest(args), default=str, indent=2))
     rclpy.init()
     ns = "/red_standard_robot1/"
     tf_remaps = ["--ros-args", "-r", "/tf:=" + ns + "tf", "-r", "/tf_static:=" + ns + "tf_static"]
@@ -1003,9 +1011,10 @@ def main():
             if "error" not in result:
                 result["checks"]["physically_crossed_passage"] = result["passage"]["crossed"]
         if args.check_zlio and result["checks"]:
-            if trace.localization_states:
+            if args.require_backend or trace.localization_states:
                 result["checks"]["backend_stayed_localized"] = (
-                    trace.localization_latest == "NORMAL" and trace.localization_states["LOST"] == 0)
+                    bool(trace.localization_states) and trace.localization_latest == "NORMAL"
+                    and trace.localization_states["LOST"] == 0)
             zlio = result["zlio"]
             result["checks"]["zlio_stayed_live"] = (
                 len(zlio["epochs"]) == 1 and not zlio["faults"] and zlio["lidar_updates"] > 0

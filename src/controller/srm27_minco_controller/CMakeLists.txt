@@ -56,4 +56,9 @@ endif()
 
 install(DIRECTORY include/ DESTINATION include)
 
+# Old plugins silently ignore undeclared parameter overrides. Require a matching install
+# before the simulation launch may opt in to the localization gate.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/localization_guard_v1" "1\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/localization_guard_v1" DESTINATION share/${PROJECT_NAME})
+
 ament_auto_package(USE_SCOPED_HEADER_INSTALL_DIR)

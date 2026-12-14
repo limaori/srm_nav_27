@@ -91,7 +91,7 @@ controller_server@minco:
   ros__parameters:
     FollowPath:
       limits:
-        max_linear_speed: 2.60          # 平移合速度上限（米/秒）= 底盘平动能力
+        max_linear_speed: 3.50          # 平移合速度上限（米/秒）= 底盘平动能力
         max_linear_accel: 7.0           # 平移合加速度上限（米/秒²）= 底盘平动加速度能力
         max_angular_speed: 12.00        # 角速度上限（弧度/秒）；2026-11-27: 8.50 → 12.00；xy_only 阶段权限为 0
         max_angular_accel: 25.0         # 角加速度上限（弧度/秒²）= 底盘转动加速度能力
@@ -110,8 +110,8 @@ velocity_smoother@minco:
   ros__parameters:
     # 按分量钳位（scale_velocities: False），所以斜向合速度可以到 √2 × 这里的 x 值；
     # 合速度最终由 srm_cmd_mux.v_max 兜底。
-    max_velocity: [2.6, 2.6, 12.0]      # 最大速度[x,y,yaw]（2026-11-27: yaw 8.5 → 12.0）
-    min_velocity: [-2.6, -2.6, -12.0]   # 最小速度[x,y,yaw]
+    max_velocity: [3.5, 3.5, 12.0]      # 最大速度[x,y,yaw]（2026-11-27: yaw 8.5 → 12.0）
+    min_velocity: [-3.5, -3.5, -12.0]   # 最小速度[x,y,yaw]
     max_accel: [7.0, 7.0, 25.0]         # 最大加速度[x,y,yaw]（= 底盘能力）
     max_decel: [-7.0, -7.0, -25.0]      # 最大减速度[x,y,yaw]
 
@@ -125,8 +125,8 @@ velocity_smoother@fakeyaw:
     # 底盘 wz 改由**决策层**发 rotation_cmd，在 srm_cmd_mux 里合进输出，不经过平滑器。
     # 这一层是"导航漏出 wz"的最后一道上游闸：平滑器任何 yaw 都会被削成 0，
     # mux 还会再忽略一次并计数告警。
-    max_velocity: [2.6, 2.6, 0.0]
-    min_velocity: [-2.6, -2.6, 0.0]
+    max_velocity: [3.5, 3.5, 0.0]
+    min_velocity: [-3.5, -3.5, 0.0]
     # Nav2 会分别限制每个坐标轴；7 / sqrt(2) 让斜向急停或变向保持在相同的 7 m/s² 平面加速度预算内。
     max_accel: [4.949, 4.949, 0.0]
     max_decel: [-4.949, -4.949, 0.0]
@@ -143,9 +143,9 @@ velocity_smoother@fakeyaw:
 # 想让自转更慢，改下面的 wz_max（mux 是最后一道钳位）。
 srm_cmd_mux:
   ros__parameters:
-    vx_max: 2.6                         # 前向速度上限（米/秒，按分量）
-    vy_max: 2.6                         # 左向速度上限（米/秒，按分量）
-    v_max: 2.6                          # 平移合速度上限（米/秒，按向量模长）
+    vx_max: 3.5                         # 前向速度上限（米/秒，按分量）
+    vy_max: 3.5                         # 左向速度上限（米/秒，按分量）
+    v_max: 3.5                          # 平移合速度上限（米/秒，按向量模长）
     # 2026-11-05 曾临时压到 0.2 排查"LIO 自转时平移发散"，根因已定位为
     # point_lio.point_filter_num 过大（32 -> 8 后位移误差 6.5x -> 0.99x），故恢复。
     wz_max: 12.0                        # 自转角速度上限（弧度/秒；2026-11-27: 8.5 → 12.0，仿真实车同值）

@@ -91,6 +91,10 @@ diagnostic_msgs::msg::DiagnosticArray toDiagnosticArray(
 
   addCount(values, "trajectory_id", _diagnostics.trajectory_id);
   addCount(values, "goal_epoch", _diagnostics.goal_epoch);
+  if (_diagnostics.execution_epoch != 0) {
+    addCount(values, "execution_epoch", _diagnostics.execution_epoch);
+    addString(values, "localization_gate", _diagnostics.localization_gate);
+  }
   addCount(values, "map_version", _diagnostics.map_version);
   addCount(values, "path_version", _diagnostics.path_version);
   addCount(values, "limits_version", _diagnostics.limits_version);

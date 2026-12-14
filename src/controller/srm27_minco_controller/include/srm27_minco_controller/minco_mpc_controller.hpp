@@ -16,6 +16,7 @@
 #define SRM27_MINCO_CONTROLLER__MINCO_MPC_CONTROLLER_HPP_
 
 #include <Eigen/Core>
+#include <action_msgs/msg/goal_status_array.hpp>
 #include <atomic>
 #include <cstdint>
 #include <geometry_msgs/msg/polygon_stamped.hpp>
@@ -32,6 +33,7 @@
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/header.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <string>
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -52,6 +54,7 @@
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_pipeline/localization_gate.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
 #include "srm27_passage/passage_executor.hpp"
 
@@ -329,6 +332,21 @@ private:
   srm27_minco_core::TrackingReferenceConfig reference_config_{};
 
   // 运行状态
+  // Only instantiated for the explicit ordinary-navigation simulation experiment.
+  using Gate = srm27_minco_pipeline::LocalizationGate;
+  struct GuardSession
+  {
+    std::mutex mutex;
+    Gate gate;
+    bool follow_active{false};
+  };
+  bool guard_enabled_{false};
+  std::shared_ptr<GuardSession> guard_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr guard_subscription_;
+  rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr guard_action_subscription_;
+  std::uint64_t execution_epoch_{0};
+  bool awaiting_validation_{false};
+  std::string last_gate_reason_;
   std::mutex path_mutex_{};
   nav_msgs::msg::Path raw_path_{};
   bool has_raw_path_{false};

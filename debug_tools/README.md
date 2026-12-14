@@ -7,6 +7,7 @@
 | 工具 | 用途 | 状态 |
 | --- | --- | --- |
 | `plot_vxvywz.py` | 底盘 vx/vy/wz 波形 + 云台偏角/关节角行（共 8 条曲线） | 可用（对接 `/chassis_speed`、`/chassis_to_gimbal_yaw_deg`、`/gimbal_joint_angle`） |
+| `plot_sim_nav.py` | **仿真导航命令链示波**：控制器、fakeyaw、body、mux、Gazebo 实际速度与误差（5 个面板） | 可用（默认对接 `red_standard_robot1` 的 `cmd_vel_*` 与 `odometry`） |
 | `plot_lio_gt_yaw.py` | **LIO 算的车头朝向 vs Gazebo 真值**：yaw 曲线 + 误差 + x-y 轨迹 + 速度符号（共 5 个面板）；加 `--zlio` 再多 3 个面板看里程计前端换成 ZLIO 之后的效果 | 可用 |
 | `plot_backend_correction.py` | **backend 的 map→odom 纠正监视**：先验配准 / 回环各自改了多少、改到哪；4 个面板 + CSV | 可用（对接 `/tf`、`/localization/odometry`、`~/localization_state`、`/rosout`） |
 | `backend_contribution_report.py` | **先验 / UWB / 回环 / 恢复 / 未归属 / 总计的贡献分解**：累计绝对修正 vs 净效果；读前一个工具的 CSV | 可用 |
@@ -21,6 +22,36 @@
 （`--analyze`/`--demo` 不 import rclpy）。
 
 ---
+
+## 1.5 `plot_sim_nav.py` —— 仿真导航命令链示波
+
+仿真专用示波器与实车 `plot_vxvywz.py` 保持同样的“命令 vs 实际”思路，但把实车串口链替换成仿真导航链：
+
+```text
+MINCO 控制器
+  -> cmd_vel_controller
+  -> cmd_vel_nav_fake
+  -> cmd_vel_nav_body
+  -> cmd_vel_sim (mux 最终指令)
+  -> odometry (Gazebo 实际反馈)
+```
+
+默认启动方式：
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+./debug_tools/plot_sim_nav.py --namespace red_standard_robot1
+```
+
+图中从上到下显示：`vx`、`vy`、合速度、`wz`、`cmd_vel_sim - odometry` 误差。支持实时窗口、CSV 记录和无头 PNG：
+
+```bash
+./debug_tools/plot_sim_nav.py --duration 60 --csv /tmp/sim_scope.csv
+./debug_tools/plot_sim_nav.py --headless --duration 60 --save /tmp/sim_scope.png
+```
+
+该工具只订阅话题，不发布速度，不改变仿真控制链。
 
 ## 1. `plot_vxvywz.py` —— vx/vy/wz 波形
 

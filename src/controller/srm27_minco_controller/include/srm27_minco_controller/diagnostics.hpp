@@ -48,6 +48,8 @@ struct ControllerDiagnostics
   // 版本与时效
   std::uint64_t trajectory_id{0};
   std::uint64_t goal_epoch{0};
+  std::uint64_t execution_epoch{0};
+  std::string localization_gate{};
   std::uint64_t map_version{0};
   std::uint64_t path_version{0};
   std::uint64_t limits_version{0};

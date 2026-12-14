@@ -118,6 +118,12 @@ void MincoMpcController::configure(
 
   passage_executor_.configure(node, plugin_name_, tf_, costmap_ros_);
 
+  if (guard_enabled_ &&
+    (!node->get_parameter("use_sim_time").as_bool() || passage_executor_.enabled()))
+  {
+    throw MincoMpcControllerError("localization_guard requires an ordinary simulation scene");
+  }
+
   StateAdapter::Config state_config;
   state_config.odometry_topic = odom_topic_;
   state_config.base_frame = base_frame_;
@@ -274,6 +280,7 @@ bool MincoMpcController::loadParameters(std::string * _reason)
       node, name + "." + _suffix, rclcpp::ParameterValue(_default_value));
   };
 
+  declare("localization_guard.enabled", false);
   declare("trajectory_source", std::string("internal"));
   declare("trajectory_topic", std::string("planning/minco_trajectory"));
   declare("path_request_topic", std::string("planning/follow_path"));
@@ -408,6 +415,7 @@ bool MincoMpcController::loadParameters(std::string * _reason)
   declare("recovery.repeat_guard_angle_deg", 120.0);
   declare("recovery.publish_visualization", true);
 
+  node->get_parameter(name + ".localization_guard.enabled", guard_enabled_);
   node->get_parameter(name + ".trajectory_source", trajectory_source_);
   node->get_parameter(name + ".trajectory_topic", trajectory_topic_);
   node->get_parameter(name + ".path_request_topic", path_request_topic_);
@@ -728,6 +736,46 @@ void MincoMpcController::activate()
   passage_executor_.activate();
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
   goal_epoch_ = 0;
+  if (guard_enabled_) {
+    auto node = parent_.lock();
+    if (!node) {throw MincoMpcControllerError("controller node expired");}
+    execution_epoch_ = 0;
+    last_gate_reason_.clear();
+    awaiting_validation_ = true;
+    guard_ = std::make_shared<GuardSession>();
+    // Humble has no Controller::cancel(). Observe the FollowPath server, never publish
+    // action status. Require a live action, not the most recent entry of a retained list.
+    guard_->gate.cancel();
+    guard_action_subscription_ = node->create_subscription<action_msgs::msg::GoalStatusArray>(
+      "follow_path/_action/status", rclcpp::QoS(10).reliable().durability_volatile(),
+      [session = guard_](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
+        const bool active = std::any_of(
+          msg->status_list.begin(), msg->status_list.end(), [](const auto & item) {
+            return item.status == action_msgs::msg::GoalStatus::STATUS_EXECUTING;
+          });
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (active != session->follow_active) {
+          session->follow_active = active;
+          if (active) {
+            session->gate.beginGoal();
+          } else {
+            session->gate.cancel();
+          }
+        }
+      });
+    // Volatile reader: a latched projection from before activation cannot grant motion.
+    guard_subscription_ = node->create_subscription<std_msgs::msg::String>(
+      "backend_node/localization_state", rclcpp::QoS(32).reliable().durability_volatile(),
+      [session = guard_, clock = node->get_clock()](
+        std_msgs::msg::String::ConstSharedPtr msg, const rclcpp::MessageInfo & info) {
+        const auto & gid = info.get_rmw_message_info().publisher_gid;
+        const std::string writer(reinterpret_cast<const char *>(gid.data), sizeof(gid.data));
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->gate.observe(msg->data, clock->now().seconds(), steadyNow(), writer);
+      });
+    std::lock_guard<std::mutex> lock(path_mutex_);
+    has_raw_path_ = false;
+  }
   build_start_stamp_ = -1.0;
   stopping_ = false;
   stop_reason_ = "none";
@@ -773,6 +821,10 @@ void MincoMpcController::activate()
 void MincoMpcController::deactivate()
 {
   active_ = false;
+  guard_action_subscription_.reset();
+  guard_subscription_.reset();
+  guard_.reset();
+  awaiting_validation_ = false;
   if (auto node = parent_.lock()) {
     passage_executor_.deactivate(node->now());
   }
@@ -836,6 +888,12 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
     throw MincoMpcControllerError("MincoMpcController::setPlan called before configure()");
   }
   if (_path.poses.empty()) {
+    if (guard_) {
+      std::lock_guard<std::mutex> lock(guard_->mutex);
+      guard_->gate.cancel();
+      std::lock_guard<std::mutex> path_lock(path_mutex_);
+      has_raw_path_ = false;
+    }
     RCLCPP_WARN((parent_.lock())->get_logger(), "MincoMpcController: 收到空路径，忽略本次 setPlan");
     return;
   }
@@ -865,6 +923,10 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
                                          a.pose.position.x - b.pose.position.x,
                                          a.pose.position.y - b.pose.position.y) < 1e-5;
                               });
+    if (guard_ && same_route) {
+      // Preserve the new global plan timestamp even for an identical route after a reset.
+      path_request_.path = _path;
+    }
     if (!same_route) {
       path_request_.path = _path;
       ++path_request_.path_version;
@@ -916,6 +978,10 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
     }
     // 新会话：作废轨迹、热启动、重规划状态、终点急停与参考进度。
     ++goal_epoch_;
+    if (guard_) {
+      std::lock_guard<std::mutex> lock(guard_->mutex);
+      if (guard_->follow_active) {guard_->gate.beginGoal();}
+    }
     replan_manager_.reset();
     terminal_stop_.reset();
     // 脱困状态属于"上一个目标"：换目标时必须整体复位，对应参考实现里
@@ -993,6 +1059,12 @@ bool MincoMpcController::updatePathInPlanningFrame(double _now_stamp, std::strin
       // 每次都用最新 TF：重定位导致 map->odom 跳变时需要重新转换（方案 §5.1）。
       const geometry_msgs::msg::TransformStamped transform =
         tf_->lookupTransform(planning_frame_, source_frame, tf2::TimePointZero);
+      if (guard_) {
+        const double stamp = rclcpp::Time(transform.header.stamp).seconds();
+        if (stamp <= 0.0 || stamp > _now_stamp + 0.01 || _now_stamp - stamp > 0.25) {
+          return fail("stale map transform");
+        }
+      }
       tf2::Transform conversion;
       tf2::fromMsg(transform.transform, conversion);
       for (const geometry_msgs::msg::PoseStamped & pose : path.poses) {
@@ -1142,6 +1214,7 @@ void MincoMpcController::updateWarmStart(const Trajectory2D & _trajectory)
 
 bool MincoMpcController::handlePlanningFailure(const State2D & _state, double _now_stamp)
 {
+  if (awaiting_validation_) {return false;}
   if (!_state.valid || !esdf_) {
     return false;
   }
@@ -1945,19 +2018,57 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   abortStaleRecovery(now_stamp, call_gap);
   passage_executor_.onControlGap(call_gap, node->now());
 
-  const auto fail = [this, &node, &now_stamp](const std::string & _reason) {
+  const auto gateState = [this, &node]() {
+    std::lock_guard<std::mutex> lock(guard_->mutex);
+    return guard_->gate.current(node->now().seconds(), steadyNow());
+  };
+  const auto hold = [this, &node, now_stamp, control_begin](const Gate::Decision & d) {
+    // Both transports already reject mismatched opaque path versions. Fence the local
+    // worker and topic request together without changing goal_epoch or the ROS ABI.
+    if (execution_epoch_ != d.execution_epoch) {
+      execution_epoch_ = d.execution_epoch;
+      ++path_version_;
+      invalidateTrajectory("localization revoked", now_stamp);
+      mpc_solver_.reset();
+      recovery_direction_.setZero();
+      recovery_escape_velocity_.setZero();
+      recovery_entry_clearance_ = -1.0;
+      recovery_command_count_ = 0;
+      replan_manager_.reset();
+      terminal_stop_.reset();
+      recovery_decider_.reset();
+      last_local_path_.clear();
+      has_planning_path_ = false;
+      last_full_revalidation_stamp_ = -1.0;
+      awaiting_validation_ = true;
+    }
+    diagnostics_.execution_epoch = execution_epoch_;
+    diagnostics_.localization_gate = d.reason;
+    diagnostics_.planning_result = "localization_hold";
+    auto command = stopCommand(node, d.reason, now_stamp);
+    diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
+    publishDiagnostics(node, diagnostics_, now_stamp);
+    return command;
+  };
+  const auto fail = [this, &node, &now_stamp, &gateState, &hold, control_begin](
+    const std::string & _reason) {
+    if (guard_) {
+      const auto d = gateState();
+      if (!d.canPlan() || d.execution_epoch != execution_epoch_) {return hold(d);}
+    }
     if (recovery_decider_.isRecovering()) {
       recovery_decider_.finishRecovery(false, now_stamp);
       leaveRecovery("input_unavailable", now_stamp);
       invalidateTrajectory("recovery interrupted: " + _reason, now_stamp);
     }
-    diagnostics_.total_control_time_ms = 0.0;
     diagnostics_.planning_result = _reason;
     diagnostics_.stop_reason = _reason;
     const geometry_msgs::msg::TwistStamped command = stopCommand(node, _reason, now_stamp);
+    diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
     // 失败路径同样要发布诊断：否则现场只能去翻 controller_server 日志才能知道原因，
     // 而 `ros2 topic echo .../diagnostics` 是最顺手的观测入口。
     publishDiagnostics(node, diagnostics_, now_stamp);
+    if (awaiting_validation_) {return command;}
     if (build_start_stamp_ < 0.0) {
       build_start_stamp_ = now_stamp;
     }
@@ -1981,7 +2092,33 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // 1) 一致状态。
   State2D state;
   std::string reason;
-  if (!state_adapter_.stateAt(now_stamp, steadyNow(), state, &reason)) {
+  const bool state_ok = state_adapter_.stateAt(now_stamp, steadyNow(), state, &reason);
+  if (guard_) {
+    double path_stamp = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(path_mutex_);
+      if (has_raw_path_ && raw_path_.header.frame_id == "map") {
+        path_stamp = rclcpp::Time(raw_path_.header.stamp).seconds();
+      }
+    }
+    const auto resets = state_adapter_.resetCount();
+    const bool reset = resets != last_odom_reset_count_ || call_gap > 0.25;
+    if (resets != last_odom_reset_count_ && state_ok) {
+      last_odom_reset_count_ = resets;
+      yaw_policy_.reset(state.yaw);
+    }
+    Gate::Decision d;
+    {
+      std::lock_guard<std::mutex> lock(guard_->mutex);
+      d = guard_->gate.tick(node->now().seconds(), steadyNow(),
+        state_ok ? state.sample_stamp : 0.0, state_ok ? state.velocity.norm() : 0.0,
+        path_stamp, reset || !state_ok);
+    }
+    if (!d.canPlan() || d.execution_epoch != execution_epoch_) {return hold(d);}
+    diagnostics_.execution_epoch = execution_epoch_;
+    diagnostics_.localization_gate = d.reason;
+  }
+  if (!state_ok) {
     return fail("state unavailable: " + reason);
   }
   diagnostics_.state_age = std::max(0.0, now_stamp - state.sample_stamp);
@@ -2096,6 +2233,10 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   }
   // 3) 路径转换到规划坐标系。
   if (!updatePathInPlanningFrame(now_stamp, &reason)) {
+    if (guard_) {
+      std::lock_guard<std::mutex> lock(guard_->mutex);
+      guard_->gate.invalidateTransform();
+    }
     return fail("path unavailable: " + reason);
   }
 
@@ -2110,6 +2251,10 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   }
   const double planning_speed = planar.speed;
 
+  if (guard_) {
+    const auto d = gateState();
+    if (!d.canPlan() || d.execution_epoch != execution_epoch_) {return hold(d);}
+  }
   // 5) 取回后台结果（失败会触发脱困判定，所以需要当前状态）。
   if (path_request_pub_) {
     refreshExternalTrajectory(state, now_stamp, planar);
@@ -2124,7 +2269,13 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // （复验会把已经在脱困的轨迹判死、重规划会和工作线程抢算力）。
   {
     geometry_msgs::msg::TwistStamped escape_command;
-    if (updateRecovery(state, now_stamp, node, &escape_command)) {
+    if (!awaiting_validation_ && updateRecovery(state, now_stamp, node, &escape_command)) {
+      if (guard_) {
+        const auto d = gateState();
+        if (d.phase != Gate::Phase::Running || d.execution_epoch != execution_epoch_) {
+          return hold(d);
+        }
+      }
       diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
       publishDiagnostics(node, diagnostics_, now_stamp);
       if (!passage_executor_.occupied()) {
@@ -2147,7 +2298,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     // 地图在这期间变化过也照样按该节流执行 —— 新轨迹由工作线程在最新地图上验证，
     // 已在执行的轨迹每 0.2 s 复验一次（1.5 m/s 下约 0.3 m 行程）是安全与耗时的折中。
     const double revalidation_period = std::max(0.2, 1.0 / replan_frequency_);
-    const bool need_revalidation =
+    const bool need_revalidation = awaiting_validation_ ||
       (last_full_revalidation_stamp_ < 0.0) ||
       ((now_stamp - last_full_revalidation_stamp_) > revalidation_period);
     if (need_revalidation) {
@@ -2160,6 +2311,10 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     }
   }
 
+  if (guard_) {
+    const auto d = gateState();
+    if (!d.canPlan() || d.execution_epoch != execution_epoch_) {return hold(d);}
+  }
   // 7) 重规划请求。
   if (!path_request_pub_) {
     requestReplan(
@@ -2422,6 +2577,16 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   if (publish_visualization_) {
     publishVisualization(node, *trajectory, solution, now_stamp);
   }
+  if (guard_) {
+    bool permitted;
+    {
+      std::lock_guard<std::mutex> lock(guard_->mutex);
+      permitted = guard_->gate.permit(execution_epoch_, node->now().seconds(), steadyNow(), true);
+    }
+    if (!permitted) {return hold(gateState());}
+    diagnostics_.localization_gate = "running";
+    awaiting_validation_ = false;
+  }
   publishDiagnostics(node, diagnostics_, now_stamp);
   return command_msg;
 }
@@ -2564,9 +2729,12 @@ void MincoMpcController::publishDiagnostics(
   if (!diagnostics_pub_ || !diagnostics_pub_->is_activated()) {
     return;
   }
-  if ((_now_stamp - last_diagnostics_stamp_) < diagnostics_period_) {
+  // A throttled sample can hide a complete stop/replan transition. Emit those edges immediately.
+  const bool transition = guard_ && last_gate_reason_ != _diag.localization_gate;
+  if (!transition && (_now_stamp - last_diagnostics_stamp_) < diagnostics_period_) {
     return;
   }
+  last_gate_reason_ = _diag.localization_gate;
   last_diagnostics_stamp_ = _now_stamp;
   const bool healthy = _diag.planning_result == "success" || _diag.planning_result == "idle" ||
                        _diag.planning_result == "external_trajectory";

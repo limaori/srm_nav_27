@@ -510,11 +510,43 @@ def test_backend_profiles_share_protection_limits():
     _assert(sim["common"]["sensor_frame"] == "front_mid360", "仿真传感系错误")
     for key in ("tracking", "recovery", "correction_anchor", "output"):
         _assert(sim[key] == real[key], f"仿真和实车的 {key} 必须共用配置")
+    for profile in (real, sim):
+        recovery = profile["recovery"]
+        _assert(recovery["suspect_search_radius"] == 5.0, "SUSPECT 搜索范围错误")
+        _assert(recovery["lost_search_radius"] == 12.0, "LOST 搜索范围错误")
+        _assert(recovery["automatic_when_lost"] is False, "LOST 必须等待人工恢复")
+        _assert(recovery["source"]["max_rotation_deg"] == 20.0, "恢复源旋转窗口错误")
+        _assert(recovery["max_translation_correction"] == 2.5, "单次平移预算错误")
+        _assert(recovery["max_rotation_correction_deg"] == 20.0, "单次旋转预算错误")
     _assert(sim["tracking"]["max_body_angular_rate_deg"] > 0, "高速自转屏蔽必须启用")
     _assert(sim["recovery"]["max_translation_correction"] > 0, "恢复平移预算必须启用")
     _assert(sim["recovery"]["max_rotation_correction_deg"] > 0, "恢复旋转预算必须启用")
     _assert(sim["correction_anchor"]["enabled"], "累计锚点闸必须启用")
     _assert(sim["output"]["planar_map_to_odom"], "二维地图必须共面")
+
+
+def test_backend_profile_duplicate_and_inheritance():
+    from runpy import run_path
+    from tempfile import TemporaryDirectory
+    from unittest import TestCase
+
+    load = run_path(str(BACKEND_CONFIG.parent / "launch/backend.launch.py"))["load_params"]
+    with TemporaryDirectory() as folder:
+        parent = Path(folder) / "parent.yaml"
+        child = Path(folder) / "child.yaml"
+        child.write_text("extends: parent.yaml\nrecovery: {automatic_when_lost: true}\n")
+        parent.write_text("recovery: {automatic_when_lost: false, lost_search_radius: 12.0}\n")
+        _assert(load(child)["recovery"] == {"automatic_when_lost": True, "lost_search_radius": 12},
+                "显式子配置覆盖不应被判为同文件重复")
+        parent.write_text("recovery: {}\nrecovery: {}\n")
+        with TestCase().assertRaisesRegex(ValueError, r"parent.yaml:2: duplicate key recovery .*line 1"):
+            load(child)
+        parent.write_text("recovery:\n  source: {}\n  source: {}\n")
+        with TestCase().assertRaisesRegex(ValueError, r"parent.yaml:3: duplicate key recovery.source .*line 2"):
+            load(child)
+        parent.write_text("extends: child.yaml\n")
+        with TestCase().assertRaisesRegex(ValueError, "inheritance cycle"):
+            load(child)
 
 
 def main():
@@ -534,6 +566,7 @@ def main():
         test_identity_transform_message_is_unit,
         test_backend_config_disables_unused_outputs_and_uwb,
         test_backend_profiles_share_protection_limits,
+        test_backend_profile_duplicate_and_inheritance,
     ]
     for test in tests:
         test()

@@ -195,3 +195,25 @@ TEST(PlanningWorkerTest, ClearDiscardsTheResultOfAnAlreadyRunningTask)
   EXPECT_GE(worker.discardedStaleCount(), 1u);
   worker.stop();
 }
+
+TEST(PlanningWorkerTest, ExecutionFenceSurvivesEveryResultBranch)
+{
+  auto input = request(5.0);
+  input.versions.goal_epoch = 8;
+  input.versions.path_version = 41;
+  const auto success = runPlan(input);
+  ASSERT_TRUE(success.success);
+  input.state.x = 5.0;
+  const auto arrived = runPlan(input);
+  EXPECT_EQ(arrived.status, "already_at_goal");
+  input.path.clear();
+  const auto failure = runPlan(input);
+  EXPECT_EQ(failure.status, "no_path");
+  // Same goal after loss of localization: even non-motion results must carry the old token.
+  ++input.versions.path_version;
+  for (const auto * result : {&success, &arrived, &failure}) {
+    EXPECT_EQ(result->versions.goal_epoch, input.versions.goal_epoch);
+    EXPECT_EQ(result->versions.path_version, 41u);
+    EXPECT_NE(result->versions.path_version, input.versions.path_version);
+  }
+}

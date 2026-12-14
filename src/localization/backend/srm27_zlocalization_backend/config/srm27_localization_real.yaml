@@ -1,7 +1,6 @@
 # 本工作区实车先验地图定位 profile。
 #
-# 只覆盖“跑起来需要的接线”，算法参数一律沿用 backend.yaml（上游基线），
-# 便于把算法调参与工程接线分开评审。
+# 接线、恢复保护与场地标定覆盖 backend.yaml；未列出的项沿用父配置。
 extends: backend.yaml
 
 common:
@@ -41,6 +40,9 @@ recovery:
   suspect_search_radius: 5.0
   lost_search_radius: 12.0
   automatic_when_lost: false
+  source:
+    # 与 tracking 一样，限制恢复源点云的累积旋转角度。
+    max_rotation_deg: 20.0
   # 与 backend.yaml 默认值相同，写在这里是为了让"实车只看这一份"也能看到闸门在哪。
   max_translation_correction: 2.5
   max_rotation_correction_deg: 20.0
@@ -96,9 +98,4 @@ tracking:
     #   原值 0 = 不限制：`max_time: 0.5` × 150°/s = 75°，一次配准要把 5 帧、横跨 75° 的
     #   旋转堆进同一个源点云，运动补偿全靠 odom，转速一高误差被放大 → 配准解偏 → NIS 爆。
     #   限到 20° 后，150°/s 时只累积 1~2 帧（≤16°），源点云不再糊。
-    max_rotation_deg: 20.0
-
-recovery:
-  source:
-    # 同上：恢复路径的累积窗口也要收，否则 SUSPECT 里构造的源点云同样是糊的。
     max_rotation_deg: 20.0
