@@ -159,6 +159,7 @@ best-effort 也能收到 reliable 发布者的数据，所以 reliable 是两边
 
 import math
 import os
+import signal
 import struct
 import sys
 from collections import deque
@@ -170,6 +171,7 @@ from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -177,12 +179,13 @@ from rclpy.qos import (
     ReliabilityPolicy,
     qos_profile_sensor_data,
 )
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import Imu, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import UInt32, UInt64
 from tf2_ros import Buffer, TransformException, TransformListener
-from tf2_sensor_msgs import do_transform_cloud
+from tf2_sensor_msgs import do_transform_cloud, transform_points
 
 from localization_interfaces.msg import FrontendFrame, FrontendSession
 
@@ -328,6 +331,32 @@ def _clip_below(cloud, min_z):
     clipped.is_dense = cloud.is_dense
     clipped.data = rows[keep].tobytes()
     return clipped, removed, usable
+
+
+def _registered_scan(cloud, transform, min_z):
+    """ZLIO 的 XYZ 帧在 NumPy 内完成变换和裁剪，只序列化一次 XYZI。"""
+    fields = tuple((field.name, field.datatype, field.count) for field in cloud.fields)
+    xyz_fields = tuple((name, PointField.FLOAT32, 1) for name in ("x", "y", "z"))
+    if fields != xyz_fields or cloud.height != 1 or cloud.is_bigendian:
+        output = _with_intensity(do_transform_cloud(cloud, transform))
+        output.header = transform.header
+        return _clip_below(output, min_z)
+
+    local = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"))
+    world = transform_points(local, transform.transform).astype(np.float32)
+    removed = total = 0
+    if min_z is not None and math.isfinite(min_z):
+        total = len(world)
+        z = world[:, 2]
+        keep = np.isfinite(z) & (z >= min_z)
+        removed = total - int(keep.sum())
+        if removed:
+            world = world[keep]
+    xyzi = np.zeros((len(world), 4), dtype=np.float32)
+    xyzi[:, :3] = world
+    output_fields = [PointField(name=name, offset=index * 4, datatype=PointField.FLOAT32, count=1)
+                     for index, name in enumerate(("x", "y", "z", "intensity"))]
+    return point_cloud2.create_cloud(transform.header, output_fields, xyzi), removed, total
 
 
 class _Rigid:
@@ -532,6 +561,7 @@ class ZlioBridge(Node):
         self.declare_parameter("min_matches_warn", 30)
         self.declare_parameter("max_frame_jump_pos", 1.0)      # m/帧：20 Hz 下 = 20 m/s
         self.declare_parameter("max_frame_jump_yaw", 0.5)      # rad/帧：20 Hz 下 = 10 rad/s
+        self.declare_parameter("frame_jump_reference_period", 0.0)  # 0: 固定每帧阈值
         self.declare_parameter("reject_implausible_jump", False)
         # 事件流：把 bridge 认为"不对劲"的时刻也发成话题，示波工具会画成竖线。
         # 为什么需要它：这次实跑里 22 s 姿态崩掉，但日志里的 WARN/ERROR 是节流的，
@@ -615,6 +645,9 @@ class ZlioBridge(Node):
         self.min_matches_warn = int(self.get_parameter("min_matches_warn").value)
         self.max_frame_jump_pos = float(self.get_parameter("max_frame_jump_pos").value)
         self.max_frame_jump_yaw = float(self.get_parameter("max_frame_jump_yaw").value)
+        self.frame_jump_reference_period = float(self.get_parameter("frame_jump_reference_period").value)
+        if not math.isfinite(self.frame_jump_reference_period) or self.frame_jump_reference_period < 0.0:
+            raise ValueError("frame_jump_reference_period must be finite and non-negative")
         self.reject_implausible_jump = bool(
             self.get_parameter("reject_implausible_jump").value
         )
@@ -677,6 +710,7 @@ class ZlioBridge(Node):
         self.first_raw = None        # 首帧 ZLIO 原始位姿 R_0（诊断用）
         self.epoch = None            # 以 frame.epoch 为准（每帧都带）
         self.last_raw = None         # R_last_old，用于换代锚定
+        self.last_raw_stamp = None
         self.last_stamp = None       # 上一帧已发布的时间戳（换代断流补偿用）
         self.imu_samples = deque()   # (stamp_ns, wz)：换代断流补偿的 IMU 积分源
         self.imu_gap_frames = 0      # IMU 不覆盖/缺口过大，退回关节角的换代次数
@@ -939,17 +973,18 @@ class ZlioBridge(Node):
         # 单帧跳变检查：换代的"重置"由锚定负责，这里只看同一代内的突跳。
         epoch_changed = self.epoch is not None and msg.epoch != self.epoch
         if not epoch_changed and self.last_raw is not None:
+            dt = (stamp - self.last_raw_stamp).nanoseconds * 1e-9
             jump_pos = math.sqrt(sum((a - b) ** 2 for a, b in zip(raw.t, self.last_raw.t)))
             jump_yaw = _rotation_angle(self.last_raw.q, raw.q)
-            if jump_pos > self.max_frame_jump_pos or jump_yaw > self.max_frame_jump_yaw:
+            pos_limit, yaw_limit = self._frame_jump_limits(dt)
+            if jump_pos > pos_limit or jump_yaw > yaw_limit:
                 self.jump_events += 1
                 self._error_throttle(
                     "raw_jump",
-                    "ZLIO 原始位姿单帧跳变 %.3f m / %.3f rad (阈值 %.2f m / %.2f rad, "
+                    "ZLIO 原始位姿单帧跳变 %.3f m / %.3f rad (间隔 %.3f s，阈值 %.2f m / %.2f rad, "
                     "epoch=%d): 这是里程计发散的典型特征（撞击/几何退化/去畸变失效）。"
                     "下游会被原样继承 —— 检查 terrain_map 是否已错位"
-                    % (jump_pos, jump_yaw, self.max_frame_jump_pos,
-                       self.max_frame_jump_yaw, msg.epoch),
+                    % (jump_pos, jump_yaw, dt, pos_limit, yaw_limit, msg.epoch),
                 )
                 self._emit(DiagnosticStatus.ERROR, "zlio_bridge:frame_jump",
                            "%.3f m / %.3f rad" % (jump_pos, jump_yaw))
@@ -1004,6 +1039,7 @@ class ZlioBridge(Node):
             self._anchor(msg.epoch, raw, stamp)
 
         self.last_raw = raw
+        self.last_raw_stamp = stamp
 
         pose = self.t_off * raw
         if self.planarize_pose and self.mount is not None:
@@ -1021,6 +1057,12 @@ class ZlioBridge(Node):
         # backend 拿**原始** pose（不含 offset），与适配层发的原始局部点云保持一致；
         # offset 只作用于 pose_pub 这条输出链。
         self._publish(msg, pose_pub, stamp, cloud_pose=cloud_pose, backend_pose=pose)
+
+    def _frame_jump_limits(self, dt):
+        # 偶发单帧空点云会让相邻可用位姿时间间隔翻倍；将放宽上限卡在两倍周期，防止长间隔掩盖异常跳变。
+        period = self.frame_jump_reference_period
+        scale = min(2.0, max(1.0, dt / period)) if period > 0.0 else 1.0
+        return self.max_frame_jump_pos * scale, self.max_frame_jump_yaw * scale
 
     # -- 关键数学 --------------------------------------------------------------
     def _capture_offset(self, stamp):
@@ -1268,26 +1310,13 @@ class ZlioBridge(Node):
         stamped.transform.rotation.z = cloud_pose.q[3]
 
         try:
-            cloud = do_transform_cloud(msg.cloud, stamped)
+            cloud, clipped, total = _registered_scan(msg.cloud, stamped, self.floor_clip_min_z)
         except Exception as ex:  # noqa: BLE001 - 库异常类型不稳定, 一律按"整帧丢弃"处理
             self._warn_throttle("cloud_transform", f"点云变换失败, 丢弃该帧: {ex}")
             self.dropped += 1
             return False
 
-        # 方案 §4.5：这两项必须显式设置，不依赖库对 header 的处理
-        # （实测 do_transform_cloud 会把 stamp 清成 0，而 sensor_scan_generation 的
-        #  message_filters 是按 stamp 配对 lidar_odometry 与 registered_scan 的）。
-        cloud.header.frame_id = self.odom_frame
-        cloud.header.stamp = odometry.header.stamp
-
-        # ZLIO 的点云只有 x/y/z；补一个 intensity 字段，否则 terrain_analysis 会用 PCL 的
-        # "Failed to find match for field 'intensity'" 把终端刷满（见该函数注释）。
-        cloud = _with_intensity(cloud)
-
-        # 地面以下裁剪（2026-11-27）：光面地板把墙面镜像到 z<0，见模块 docstring。
-        # 放在 intensity 补全之后、累积/发布之前 —— 落盘 PCD 与 RViz 同时干净。
         if self.floor_clip_min_z is not None:
-            cloud, clipped, total = _clip_below(cloud, self.floor_clip_min_z)
             if clipped:
                 self.clipped_points += clipped
                 self.clip_total_points += total
@@ -1416,7 +1445,10 @@ def _cloud_xyz(cloud):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # 先等正在执行的桥接回调退出，再关 ROS 上下文，避免回调仍在发布时销毁发布器。
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         node = ZlioBridge()
     except Exception as ex:  # noqa: BLE001 - 参数错误要让启动直接失败, 不要静默跑空
@@ -1425,6 +1457,7 @@ def main(args=None):
         return 1
     # backend 模式：reset 代理的服务回调要等前端服务回复，回复回调必须在另一个线程
     # 执行，单线程执行器会自锁死。非 backend 模式保持原来的单线程语义不变。
+    executor = None
     if node.backend is not None:
         from rclpy.executors import MultiThreadedExecutor
 
@@ -1435,9 +1468,11 @@ def main(args=None):
         spin = lambda: rclpy.spin(node)  # noqa: E731 - 两种模式只差执行器
     try:
         spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         # Ctrl-C / SIGINT 走后正常落盘（与 Point-LIO 的 pcd_save 同一语义：
         # kill -9 不会执行到这里，这一趟的累积点云就丢了）。
         node.save_pcd_if_enabled()
@@ -1447,8 +1482,7 @@ def main(args=None):
                 f"backend 输入适配统计: 帧={frames} 预测={predictions} reset={resets}"
             )
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
     return 0
 
 

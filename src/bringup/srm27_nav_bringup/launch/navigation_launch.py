@@ -41,7 +41,7 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import LoadComposableNodes, Node
-from launch_ros.descriptions import ComposableNode, ParameterFile
+from launch_ros.descriptions import ComposableNode, ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 
@@ -100,6 +100,11 @@ def launch_setup(context):
     has_odometry_source = PythonExpression([
         slam, " or ", use_pcd_localization, " or ", use_lio_odometry,
     ])
+    external_odom_frame = ParameterValue(
+        "odom" if _as_bool(use_sim_time.perform(context))
+        and not _as_bool(has_odometry_source.perform(context)) else "",
+        value_type=str,
+    )
 
     # loam_interface 是否由本 launch 负责：有里程计来源 **且** 前端是 point_lio。
     # 外层必须加括号 —— PythonExpression 拼的是一整串 Python 表达式，
@@ -194,7 +199,8 @@ def launch_setup(context):
                 parameters=[configured_params, {
                     "publish_tf": PythonExpression([
                         "'true' if (", has_odometry_source, ") else 'false'",
-                    ])
+                    ]),
+                    "external_odom_frame": external_odom_frame,
                 }],
                 # Use the Point-LIO odometry topic when SLAM/PCD localization is active;
                 # otherwise keep the derived scan odometry separate from ground truth.
@@ -324,7 +330,8 @@ def launch_setup(context):
             parameters=[configured_params, {
                 "publish_tf": PythonExpression([
                     "'true' if (", has_odometry_source, ") else 'false'",
-                ])
+                ]),
+                "external_odom_frame": external_odom_frame,
             }],
             # Keep the composed path consistent with the non-composed path:
             # Point-LIO owns odometry for SLAM/PCD localization.

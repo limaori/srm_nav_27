@@ -241,11 +241,7 @@ terrain_analysis:
     decayTime: 1.0
     noDecayDis: 0.0
     clearingDis: 0.0
-    useSorting: True
-    quantileZ: 0.2
     considerDrop: False
-    limitGroundLift: False
-    maxGroundLift: 0.3
     clearDyObs: True
     minDyObsDis: 0.3
     minDyObsAngle: 0.0
@@ -271,18 +267,12 @@ terrain_analysis_ext:
     decayTime: 0.5
     noDecayDis: 0.0
     clearingDis: 20.0
-    useSorting: true
-    quantileZ: 0.2
     vehicleHeight: 0.5
     voxelPointUpdateThre: 100
     voxelTimeUpdateThre: 2.0
     lowerBoundZ: -1.5
     upperBoundZ: 0.5
     disRatioZ: 0.2
-    checkTerrainConn: False
-    terrainUnderVehicle: -0.75
-    terrainConnThre: 0.5
-    ceilingFilteringThre: 2.0
     localTerrainMapRadius: 4.0
 
 # 结构沿用 srm27，frame 换成 SRM。
@@ -529,6 +519,7 @@ bt_navigator:
       - nav2_drive_on_heading_bt_node
       - nav2_clear_costmap_service_bt_node
       - srm27_remove_passed_goals_bt_node                      # 自研: 按"半径 + 到过又走开"删已过的途径点(route_aware BT 用)
+      - srm27_passage_bt_nodes                                 # 独立过洞包: 过洞提交期间暂停全局重规划
       - nav2_is_stuck_condition_bt_node
       - nav2_goal_reached_condition_bt_node
       - nav2_goal_updated_condition_bt_node
@@ -861,17 +852,15 @@ controller_server:
         # 已废弃：旧实现按逐点方向变化线性插值降速，代码不再读取（保留键名只为兼容旧配置）。
         # 本项目输入是**平滑后的密集路径**，重采样 0.1 m 时逐点夹角只有 1° 量级，
         # `angle / corner_angle_threshold` 恒 < 1，所以这个比例改了一直"没效果"。
-        corner_speed_ratio: 0.45                        # （已废弃，不生效）
         # 转角降速（2026-11-26 对齐 navi_minco_bit 的 turn_angle_*，衰减式逐字一致）：
         #   v_local = min_vel + (v_max - min_vel) * exp(-ratio * decay_power)
         #   ratio   = (min(angle, saturation) - deadzone) / saturation
         # 转角在"弦长窗口"上量（本项目扩展，用前后各半窗的弦夹角代替稀疏顶点角）。
-        # 地板用比例写法（0.23 ≈ 参考工程 0.7/3.0），因为本车速度档会在 0.5~3.5 m/s 之间切换。
-        turn_angle_deadzone: 0.10                       # 转角死区（弧度），小于它不降速
-        turn_angle_saturation: 0.80                     # 转角饱和值（弧度）
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°），小于它不降速
+        turn_angle_saturation: 1.30                     # 转角饱和值（弧度，约 75°）
         min_turn_vel: 0.12                              # 地板绝对速度（比例 > 0 时不生效）
-        min_turn_vel_ratio: 0.23                        # 地板 = 比例 × v_max
-        decay_power: 1.6                                # 衰减指数
+        min_turn_vel_ratio: 0.35                        # 地板 = 比例 × v_max
+        decay_power: 1.2                                # 衰减指数
         corner_chord_window: 0.40                       # 量转角用的弦长窗口（米）
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
@@ -1101,6 +1090,7 @@ local_costmap:
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），恢复动态障碍标记。
         #   11-22 关它是为了压住「低层墙点逐帧抖动 → planner 贴墙」的问题；回退后该
         #   风险重新存在，若复现请加过滤（高度窗/强度窗）而不是整层关闭。
@@ -1134,11 +1124,7 @@ local_costmap:
         #   0.0 会把它们全部当成障碍，局部/全局代价地图在机器人周围铺出一大片
         #   青/蓝 inscribed/inflated。抬高到 0.10 只保留真正高于地面的障碍点。
         #   （2026-11-23 的 0.0/2.0 回退副作用：南入口 z≈0.01-0.08 地面点成片标记。）
-        # 2026-11-27：0.10 → 0.15（绝对 odom z）；0.1 → 0.20（离地高度）。
-        # 旧值把贴地/低矮杂波也当障碍；抬高后只保留真正高于地面 20 cm 的点。
-        min_obstacle_height: 0.15
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.20
+        min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map
         terrain_map:
@@ -1148,8 +1134,6 @@ local_costmap:
           # terrain_analysis 实际发布在 odom 系（源码硬编码 frame_id=odom）；
           # 这里仍按上游语义填雷达系，本车对应 livox_imu。
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
-          max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           # 2026-10-09: 5.0 → 8.0。上面视野放到 4.0 m 之后，若这里仍只收 5 m 内的点，
           # 那 4 m 前瞻的末端几乎贴着“没有障碍数据”的边界，控制器 unknown_is_obstacle=True
           # 会把边界当墙、把局部路径截短。取 8.0 = 视野 4.0 + 一倍余量。
@@ -1193,6 +1177,7 @@ global_costmap:
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
       intensity_voxel_layer:
         plugin: srm27_nav_costmap::IntensityVoxelLayer
+        ground_relative_height: true  # 以地形点相对支撑面的高度标记障碍
         # ★ 2026-11-23 回退：enabled false → true（6108770 档），与 local 同步。
         enabled: true
         track_unknown_space: true
@@ -1216,19 +1201,13 @@ global_costmap:
         # ★ 2026-11-27：0 → 2.0（同 local；全局层 5 Hz，0.5~1 s 的遮挡就会让障碍消失）。
         hold_time: 2.0
         # ★ 2026-11-24：0.0 → 0.10（同 local；排除 terrain 的 free-space 网格点）。
-        # 2026-11-27：0.10 → 0.15（绝对 odom z）；0.1 → 0.20（离地高度）。
-        # 旧值把贴地/低矮杂波也当障碍；抬高后只保留真正高于地面 20 cm 的点。
-        min_obstacle_height: 0.15
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.20
+        min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0
         observation_sources: terrain_map_ext
         terrain_map_ext:
           data_type: PointCloud2
           topic: <robot_namespace>/terrain_map_ext
           sensor_frame: livox_imu
-          min_obstacle_height: 0.10    # 2026-11-24：与层门槛一致；排除 free-space 网格点
-          max_obstacle_height: 2.0     # 2026-11-23 回退：与层门槛一致（6108770 档）
           obstacle_max_range: 10.0
           obstacle_min_range: 0.30
       static_layer:
@@ -1384,7 +1363,7 @@ waypoint_follower:
 velocity_smoother:
   ros__parameters:
     use_sim_time: False
-    smoothing_frequency: 20.0
+    smoothing_frequency: 50.0  # 与控制器同频，保留速度与加减速约束。
     scale_velocities: False
     feedback: "OPEN_LOOP"
     # 禁止导航控制底盘自转 (ω 恒为 0)，底盘朝向由云台控制。
@@ -1402,7 +1381,7 @@ velocity_smoother:
     # 停止接收控制器命令多久之后不再转发（秒）。
     #
     # 这条直接决定"FollowPath 成功之后底盘还会被喂多久旧速度"。控制器一停发，
-    # smoother 仍会按 20 Hz 重发它手上最后那条速度，直到本超时；随后串口看门狗
+    # smoother 会在每个周期重发手上最后那条速度，直到本超时；随后串口看门狗
     # (srm27_nav_protocol.cmd_timeout_sec = 0.5 s) 才把底盘归零。所以
     #   底盘继续执行最后速度的总时长 = velocity_timeout + 0.5 s
     # 用 2026-10-09 实车日志实测校准过：两次 "Reached the goal!" 与随后串口看门狗触发
@@ -1481,11 +1460,7 @@ zlio_bridge:
     # ---- Z-Localization backend 实验模式（默认关闭，2026-11-16 迁入）----
     # 只在 launch 的 use_zlocalization_backend:=True 时由 launch 注入
     #   backend_enabled / backend_sensor_frame(= 上面的 lidar_frame)
-    # 2026-11-27：实车 nav_srm_real_launch.py 另外注入 backend_stabilized_body:=True。
-    #   云台正常导航时持续自转（2/5 rad/s）、自瞄时小幅左右摆；backend 改吃
-    #   gimbal_yaw_fake（导航稳定体）的位姿 + “世界点云相对车体”的相对点云，
-    #   body-rate 闸门看到的是车体运动而不是云台自转，先验观测不再被整段跳过。
-    #   输出链（lidar_odometry / registered_scan / TF）不变，仿真入口不打开。
+    # 后端使用同一批同步的传感系位姿、点云以及转速观测。
     # 打开后本节点额外发布 frontend/frame|odometry|session 给 backend，并代理 reset 事务
     # （把前端的坐标边界改写成"适配后 odom 连续"的恒等边界）。其余 backend 参数
     # （话题/服务/队列深度）用节点内默认值，见

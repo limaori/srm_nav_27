@@ -15,14 +15,14 @@
 当前使用的启动方式是：
 
 ```bash
-./scripts/bringup/start_sim_nav.sh                       # 默认 rmuc_2025 + 隧道地图
+./scripts/bringup/start_sim_nav.sh                       # 默认 2027 UC 世界和配套通行图
 
 # 等价的拆开启动
 ros2 launch srm27_gazebo_simulator srm_sim.launch.py
 ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py \
   namespace:=red_standard_robot1 \
-  world:=rmuc_2025 \
-  map:=$HOME/srm_nav_27/src/bringup/srm27_nav_bringup/map/simulation/rmuc_2025_tunnel.yaml \
+  world:=rmuc_2027 \
+  map:=$HOME/srm_nav_27/maps/rmuc_2027/simulation/navigation.yaml \
   params_file:=$HOME/srm_nav_27/src/bringup/srm27_nav_bringup/config/simulation/nav2_params_srm.yaml \
   slam:=False \
   use_pcd_localization:=False

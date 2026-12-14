@@ -1,0 +1,5 @@
+<library path="srm27_passage_costmap_plugin">
+  <class type="srm27_passage::PassageLayer" base_class_type="nav2_costmap_2d::Layer">
+    <description>按标定通道几何与侧壁配准在代价图中精确开放窄洞走廊并处理受阻封路。</description>
+  </class>
+</library>

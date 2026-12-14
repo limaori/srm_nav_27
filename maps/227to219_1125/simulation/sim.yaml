@@ -2,6 +2,7 @@ world: srm_empty
 world_sdf: /home/srm/nav_ws/maps/227to219_1125/simulation/world.sdf
 gui_config: ''
 gui: false
+map_to_odom: {x: 0.1750000000000007, y: 1.0350000000000001, yaw: 0.0}
 robot:
   name: red_standard_robot1
   x: 0.1750000000000007

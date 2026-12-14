@@ -81,11 +81,11 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
   const Eigen::Vector2d & _velocity, const Eigen::Vector2d & _gradient, double _distance,
   double _required_clearance, double _braking_deceleration, double _reaction_latency)
 {
-  if (!_velocity.allFinite() || !_gradient.allFinite() || !std::isfinite(_distance) ||
+  if (
+    !_velocity.allFinite() || !_gradient.allFinite() || !std::isfinite(_distance) ||
     !std::isfinite(_required_clearance) || _required_clearance < 0.0 ||
     !std::isfinite(_braking_deceleration) || _braking_deceleration <= 0.0 ||
-    !std::isfinite(_reaction_latency) || _reaction_latency < 0.0)
-  {
+    !std::isfinite(_reaction_latency) || _reaction_latency < 0.0) {
     return Eigen::Vector2d::Zero();
   }
   const double norm = _gradient.norm();
@@ -98,7 +98,8 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
   const Eigen::Vector2d normal = _gradient / norm;
   const double inward = -_velocity.dot(normal);
   const double room = std::max(0.0, _distance - _required_clearance);
-  const double denominator = _reaction_latency +
+  const double denominator =
+    _reaction_latency +
     std::sqrt(_reaction_latency * _reaction_latency + 2.0 * room / _braking_deceleration);
   const double allowed = denominator > 0.0 ? 2.0 * room / denominator : 0.0;
   if (inward > allowed) {
@@ -110,14 +111,14 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
 /// Limit a command against obstacles along its reaction and braking path.
 Eigen::Vector2d brakingPathLimitedVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _velocity, double _required_clearance,
-  double _braking_deceleration, double _reaction_latency);
+  const Eigen::Vector2d & _velocity, double _required_clearance, double _braking_deceleration,
+  double _reaction_latency);
 
 /// Account for existing motion when limiting an approach to an obstacle.
 Eigen::Vector2d limitExecutionVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured,
-  double _required_clearance, double _braking_deceleration, double _reaction_latency);
+  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured, double _required_clearance,
+  double _braking_deceleration, double _reaction_latency);
 
 /// \brief 命令系语义的名字（诊断用；具体的 frame 名以 `command_frame` 参数为准）。
 inline const char * toString(const CommandFrameMode _mode)

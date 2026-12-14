@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <geometry_msgs/msg/polygon_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <localization_interfaces/msg/frontend_frame.hpp>
 #include <localization_interfaces/msg/frontend_odometry.hpp>
@@ -23,6 +24,7 @@
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/header.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <utility>
@@ -156,6 +158,8 @@ private:
     FrontendConnection frontend_;
     Publisher publisher_;
     std::unique_ptr<Localization> controller_;
+    rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr passage_lease_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PolygonStamped>::SharedPtr passage_region_sub_;
     rclcpp::Subscription<localization_interfaces::msg::FrontendFrame>::SharedPtr zlio_frames_;
     rclcpp::Subscription<localization_interfaces::msg::FrontendOdometry>::SharedPtr
         zlio_predictions_;

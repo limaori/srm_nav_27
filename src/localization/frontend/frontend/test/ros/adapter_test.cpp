@@ -51,7 +51,7 @@ TEST(InputQueue, DrainAcceptsAdmittedWorkAndRejectsNewCallbacks) {
     }
     const auto event = queue.take();
     ASSERT_TRUE(event);
-    EXPECT_EQ(std::get<Imu>(*event).time, 123);
+    EXPECT_EQ(std::get<Imu>(event->value).time, 123);
     EXPECT_FALSE(queue.take());
     queue.finish();
 }

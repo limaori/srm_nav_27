@@ -1,0 +1,150 @@
+# Copyright 2026 SRM
+# SPDX-License-Identifier: Apache-2.0
+
+"""为实车和仿真装配同一通道几何、独立 srm27_passage 插件与自转门控链。"""
+
+import math
+
+from launch_ros.actions import Node
+from launch_ros.descriptions import ParameterValue
+
+
+def configure_passages(config, passages, geometry, surfaces, static_half_width=0.0):
+    if not passages:
+        return
+    model = []
+    for row in passages:
+        if len(row) != 9 or not all(
+            isinstance(value, (float, int)) and math.isfinite(value) for value in row
+        ):
+            raise ValueError("过洞配置每行需要九个有限数值")
+        ax, ay, bx, by, width, wall_begin, wall_end, portal_begin, portal_end = row
+        length = math.hypot(bx - ax, by - ay)
+        if not (
+            length >= 0.1 and width > 0.0
+            and wall_begin <= portal_begin < portal_end <= wall_end
+            and 0.0 <= portal_begin < portal_end <= length
+        ):
+            raise ValueError("过洞中心线、侧壁范围或门洞截面无效")
+        model.extend(map(float, row))
+
+    collision = geometry["collision"]
+    height = collision.get("terrain_vehicle_height", collision["overall_height"])
+    if not 0.0 < collision["overall_height"] <= height < 2.0:
+        raise ValueError("过洞净高必须覆盖车体物理高度")
+    if len(surfaces) != len(passages):
+        raise ValueError("通道与地面标定数量不一致")
+    surface_model = []
+    for row in surfaces:
+        if (len(row) < 2 or len(row) % 2 or not all(
+                isinstance(value, (float, int)) and math.isfinite(value) for value in row)
+                or abs(row[0]) > 0.5 or not height < row[1] <= 2.0):
+            raise ValueError("每条通道需要标定横坡、梁下净高和可选纵向地面点")
+        knots = row[2::2]
+        if any(left >= right for left, right in zip(knots, knots[1:])):
+            raise ValueError("通道纵向地面点必须沿通道轴严格递增")
+        surface_model.extend(map(float, [*row[:2], len(knots), *row[2:]]))
+    length, width = geometry["chassis"]["size_xy"]
+    half_size = [float(length) / 2, float(width) / 2]
+    if not all(math.isfinite(value) and 0.0 < value < 1.0 for value in half_size):
+        raise ValueError("过洞需要有效的车体长宽")
+    corner_cut = float(geometry["chassis"].get("corner_cut_m", 0.0))
+    if not math.isfinite(corner_cut) or not 0.0 <= corner_cut < min(half_size):
+        raise ValueError("过洞需要有效的车体切角尺寸")
+    # 规划预留 ±0.05 rad 的对齐误差，控制再按实时航向验证制动扫掠体。
+    size = [
+        half_size[0] * math.cos(0.05) + half_size[1] * math.sin(0.05) + 0.005,
+        half_size[1] * math.cos(0.05) + half_size[0] * math.sin(0.05) + 0.005,
+    ]
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    if follow["plugin"] != "srm27_minco_controller::MincoMpcController":
+        raise ValueError("过洞需要 MINCO FollowPath 作为执行器")
+    follow["passage"] = {
+        "model": model,
+        "half_size": half_size,
+        "corner_cut": corner_cut,
+        "static_half_width": static_half_width,
+        "lower_gimbal": True,
+    }
+    config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
+        "passage_xy_tolerance", 0.14,
+    )
+    progress = config["controller_server"]["ros__parameters"].get("progress_checker", {})
+    if progress.get("plugin") == "nav2_controller::SimpleProgressChecker":
+        progress["plugin"] = "srm27_passage::PassageProgressChecker"
+
+    bt_params = config.get("bt_navigator", {}).get("ros__parameters", {})
+    plugin_libs = bt_params.get("plugin_lib_names")
+    if isinstance(plugin_libs, list) and "srm27_passage_bt_nodes" not in plugin_libs:
+        plugin_libs.append("srm27_passage_bt_nodes")
+
+    safety = follow["safety"]
+    safety["robot_radius"] = max(safety["robot_radius"], collision["envelope_radius"])
+    safety["use_center_space_costmap"] = True
+    circle = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
+    config["planner_server"]["ros__parameters"]["passage_model"] = list(model)
+    planner = config["planner_server"]["ros__parameters"]["GridBased"]
+    if planner.get("plugin") == "srm27_minco_planner::MincoPlanner":
+        planner.setdefault("safety", {})["use_center_space_costmap"] = True
+    obstacle_intensity = 0.03
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        if name == "local_costmap" and "update_rate" in geometry.get("lidar", {}):
+            costmap["update_frequency"] = max(
+                costmap["update_frequency"], float(geometry["lidar"]["update_rate"]))
+        costmap["robot_radius"] = max(circle, costmap["robot_radius"])
+        if "intensity_voxel_layer" in costmap:
+            voxel = costmap["intensity_voxel_layer"]
+            voxel["footprint_clearing_enabled"] = False
+            voxel["retain_point_bounds"] = True
+            obstacle_intensity = max(obstacle_intensity, voxel.get("min_obstacle_intensity", 0.1))
+        if "inflation_layer" in costmap:
+            inflation = costmap["inflation_layer"]
+            inflation["inflation_radius"] = max(circle, inflation["inflation_radius"])
+        if "passage_layer" not in costmap["plugins"]:
+            costmap["plugins"].append("passage_layer")
+        costmap["passage_layer"] = {
+            "plugin": "srm27_passage::PassageLayer",
+            # ROS 2 的参数解析器不接受 YAML 别名，每个节点持有独立列表。
+            "half_size": list(size),
+            "corner_cut": corner_cut,
+            "model": list(model),
+            "static_half_width": static_half_width,
+            "route_exclusion": name == "global_costmap",
+        }
+    for name in ("terrain_analysis", "terrain_analysis_ext"):
+        terrain = config[name]["ros__parameters"]
+        terrain["vehicleHeight"] = height
+        terrain["passage_model"] = list(model)
+        terrain["passage_surfaces"] = list(surface_model)
+        terrain["passage_obstacle_intensity"] = obstacle_intensity
+
+
+def configure_passage_goal_recovery(config):
+    planner = config["planner_server"]["ros__parameters"]["GridBased"]
+    if planner.get("plugin") != "srm27_nav_planner::YAstarGlobalPlanner":
+        return
+    controller = config["controller_server"]["ros__parameters"]
+    checker = controller.get("general_goal_checker", {})
+    tolerance = float(checker.get("xy_goal_tolerance", 0.0))
+    # 重规划终点保持在原请求容差内，且给停车误差保留至少一半余量。
+    planner.setdefault(
+        "goal_recovery_radius",
+        min(0.15, 0.5 * tolerance, float(planner.get("goal_snap_max_radius", 0.4))),
+    )
+
+
+def passage_spin_guard_node(namespace, use_sim_time, upstream, require_map, condition):
+    return Node(
+        package="srm27_passage",
+        executable="passage_spin_guard.py",
+        namespace=namespace,
+        condition=condition,
+        parameters=[{
+            "use_sim_time": use_sim_time,
+            "upstream_topic": upstream,
+            "require_map_to_odom": ParameterValue(require_map, value_type=bool),
+        }],
+        remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
+        output="screen",
+    )

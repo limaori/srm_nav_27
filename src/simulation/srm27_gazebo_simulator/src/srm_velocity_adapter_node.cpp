@@ -25,17 +25,24 @@
 ///   * 守护线程用单调时钟检测输入中断，超时后清零并持续发布零速，
 ///     保证 mux 退出或崩溃后仿真底盘不会沿旧速度继续运动。
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <vector>
 #include <thread>
 
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <ignition/msgs/twist.pb.h>
@@ -108,6 +115,63 @@ public:
           this->onCommand(*_msg);
         });
 
+    const auto yawAxis = this->declare_parameter<std::vector<double>>(
+        "gimbal_yaw_axis_imu", {0.0, 0.0, 1.0});
+    if (yawAxis.size() != 3 || !std::isfinite(yawAxis[0]) ||
+        !std::isfinite(yawAxis[1]) || !std::isfinite(yawAxis[2]))
+    {
+      throw std::invalid_argument("gimbal_yaw_axis_imu 需要三个有限分量");
+    }
+    this->gimbalYawRatePub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(
+        "gimbal_yaw_rate", rclcpp::QoS(1));
+    this->gimbalImuSub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+        "livox/imu", rclcpp::SensorDataQoS(),
+        [this, yawAxis](const sensor_msgs::msg::Imu &imu) {
+          // 用云台上的陀螺仪测量，保留传感器时间戳，契约与串口反馈一致。
+          const auto &gyro = imu.angular_velocity;
+          const double rate = yawAxis[0] * gyro.x + yawAxis[1] * gyro.y + yawAxis[2] * gyro.z;
+          if (std::isfinite(rate))
+          {
+            geometry_msgs::msg::TwistStamped message;
+            message.header.stamp = imu.header.stamp;
+            message.header.frame_id = "gimbal_yaw";
+            message.twist.angular.z = rate;
+            this->gimbalYawRatePub_->publish(message);
+          }
+        });
+
+    wheelNames_ = declare_parameter<std::vector<std::string>>("wheel_names", std::vector<std::string>{});
+    wheelInverse_ = declare_parameter<std::vector<double>>("wheel_inverse", std::vector<double>{});
+    if (wheelInverse_.size() != 3 * wheelNames_.size()) {
+      throw std::invalid_argument("轮速解算矩阵必须为三行，每轮对应一列");
+    }
+    if (!wheelNames_.empty()) {
+      chassisSpeedPub_ = create_publisher<geometry_msgs::msg::TwistStamped>("chassis_speed", 1);
+      wheelSub_ = create_subscription<sensor_msgs::msg::JointState>(
+        "joint_states", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::JointState & msg) {
+          const auto stamp = rclcpp::Time(msg.header.stamp).nanoseconds();
+          if (stamp >= lastWheelStamp_ && stamp - lastWheelStamp_ < 20000000) {return;}
+          if (msg.velocity.size() != msg.name.size()) {return;}
+          std::array<double, 3> twist{};
+          for (size_t i = 0; i < wheelNames_.size(); ++i) {
+            const auto it = std::find(msg.name.begin(), msg.name.end(), wheelNames_[i]);
+            if (it == msg.name.end()) {return;}
+            const auto speed = msg.velocity[it - msg.name.begin()];
+            if (!std::isfinite(speed)) {return;}
+            for (size_t j = 0; j < twist.size(); ++j) {
+              twist[j] += wheelInverse_[j * wheelNames_.size() + i] * speed;
+            }
+          }
+          lastWheelStamp_ = stamp;
+          geometry_msgs::msg::TwistStamped feedback;
+          feedback.header = msg.header;
+          feedback.header.frame_id = "base_link";
+          feedback.twist.linear.x = twist[0];
+          feedback.twist.linear.y = twist[1];
+          feedback.twist.angular.z = twist[2];
+          chassisSpeedPub_->publish(feedback);
+        });
+    }
     this->diagnosticsPub_ =
         this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
             "diagnostics", rclcpp::QoS(10));
@@ -262,9 +326,16 @@ private:
   ignition::transport::Node gzNode_;
   ignition::transport::Node::Publisher gzPub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr subscription_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr gimbalYawRatePub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr gimbalImuSub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
       diagnosticsPub_;
 
+  std::vector<std::string> wheelNames_;
+  std::vector<double> wheelInverse_;
+  int64_t lastWheelStamp_{0};
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr chassisSpeedPub_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr wheelSub_;
   std::string robotName_;
   std::string gzTopic_;
   double commandTimeout_{0.1};

@@ -105,7 +105,7 @@ for kind in ('collision', 'visual'):
     element = ET.SubElement(link, kind, name='map_' + kind)
     geometry = ET.SubElement(element, 'geometry')
     mesh_el = ET.SubElement(geometry, 'mesh')
-    ET.SubElement(mesh_el, 'uri').text = 'file://' + str(mesh)
+    ET.SubElement(mesh_el, 'uri').text = mesh.name
     ET.SubElement(mesh_el, 'scale').text = '1 1 1'
     if kind == 'visual':
         material = ET.SubElement(element, 'material')
@@ -165,8 +165,10 @@ goals.append({'name': 'return_spawn', 'xy': [round(v, 4) for v in spawn],
 # ---------------------------------------------------------------- sim.yaml
 default_sim = yaml.safe_load(
     (ROOT / 'src/simulation/srm27_gazebo_simulator/config/srm_sim.yaml').read_text(encoding='utf-8'))
-default_sim.update(world='srm_empty', world_sdf=str(OUT / 'world.sdf'), gui=False)
-default_sim['robot'].update(x=float(spawn[0]), y=float(spawn[1]), yaw=0.0)
+pose = dict(x=float(spawn[0]), y=float(spawn[1]), yaw=0.0)
+default_sim.update(world='srm_empty', world_sdf='world.sdf', navigation_map='../227to219_1125.yaml',
+                   gui=False, map_to_odom=pose)
+default_sim['robot'].update(**pose)
 (OUT / 'sim.yaml').write_text(yaml.safe_dump(default_sim, sort_keys=False), encoding='utf-8')
 
 # ---------------------------------------------------------------- 导航参数（含 YAstar）

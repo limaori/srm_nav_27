@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -68,6 +69,11 @@ public:
     std::optional<double> latestUwbMotionTimestamp() const;
     /// 用时间对齐的前端姿态消除天线杆臂并返回机体原点；仅供诊断，不进入图。
     std::optional<Eigen::Vector3d> latestUwbBodyPositionMap() const;
+
+    /// 通道控制续约时暂挂先验点云校正，里程计和独立观测照常工作。
+    void updatePassageLease(bool active);
+    /// 控制动作结束时仍可能停在窄段。保留该区间，直到里程计确认车辆已经离开。
+    void updatePassageRegion(const std::array<Eigen::Vector2d, 4>& corners);
 
     /// 执行一次有界维护周期；事件数据由帧回调捕获，本函数按状态运行跟踪、恢复或
     /// 一次回环验证。
@@ -343,6 +349,9 @@ private:
     std::uint64_t body_rate_gate_epoch_ = 0;
     int last_lidar_observation_runtime_index_ = -1;
     Timestamp last_global_observation_cycle_time_;
+    Timestamp passage_lease_renewal_;
+    std::optional<std::array<Eigen::Vector2d, 4>> passage_region_;
+    bool passageProtectionActiveLocked();
     Timestamp last_recovery_cycle_time_;
     int last_tracking_reference_index_ = -1;
     /// prior_map.initialization_only：首次先验匹配已验收，此后不再产生先验观测。

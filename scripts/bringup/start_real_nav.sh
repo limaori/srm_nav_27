@@ -109,6 +109,9 @@
 #   -pcd, --pcd, --prior-pcd <名字|路径>   重定位先验点云, 默认与地图同名
 #                               -pcd 227_1113pro_mapframe 会去 maps/pcd/ 下解析
 #                               (-pcd 是 --prior-pcd 的短写, 两者等价)
+#       --passage-profile <路径>  覆盖当前地图通道配置（默认自动查找 <地图目录>/passage_profile.yaml）
+#       --passage-geometry <路径> 覆盖实车几何配置（默认复用 srm27_robot_description 唯一车模）
+#       --no-passage              强制关闭过洞模式（即使地图目录存在 passage_profile.yaml）
 #   -p, --params <绝对路径>     Nav2 参数文件（实车默认 = 迁移链那份, 见 -c）
 #   -c, --controller <auto|minco>   控制器（实车另有 omni 可选, 见下）
 #       --minco                 等价于 --controller minco
@@ -125,6 +128,7 @@
 #       --behavior <树名>        同时起决策行为树（如 rmul_2027）；mux 要求决策许可
 #       --test-behavior [树名]   测试行为树模式：默认 test_spin_speed；mux 不要求
 #                                决策许可，无裁判输入也能动（空场/架起车辆使用）
+#       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
 #       --no-behavior            不起决策行为树
 #       --chassis-spin [rad/s] / --no-chassis-spin   底盘小陀螺（默认 2.0 rad/s）
 #       --chassis-spin-sine [max] [--spin-min <min>] [--spin-period <s>]
@@ -372,6 +376,7 @@ WORLD_ARG="${WORLD:-}"
 # 自定义 RViz 配置（与 start_sim_nav.sh 同名）。
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
 BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
+BEHAVIOR_PARAMS_FILE=""
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
@@ -474,6 +479,10 @@ MODE_GIVEN=0
 MAP_NAME="${MAP_NAME:-${MAP:-}}"
 PRIOR_PCD_FILE="${PRIOR_PCD_FILE:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
+PASSAGE_PROFILE=""
+PASSAGE_GEOMETRY=""
+NO_PASSAGE="0"
+PASSAGE_SOURCE=""
 # 参数文件是用户给的还是本脚本的默认值: -c 只在自己选默认文件时才去覆盖它。
 if [ -n "$PARAMS_FILE" ]; then PARAMS_FILE_GIVEN=1; else PARAMS_FILE_GIVEN=0; fi
 LIDAR_CONFIG_FILE="${LIDAR_CONFIG_FILE:-}"
@@ -734,6 +743,9 @@ while [ $# -gt 0 ]; do
         *.pcd) PRIOR_PCD_FILE="${PRIOR_PCD_FILE%.pcd}" ;;
       esac
       shift 2 ;;
+    --passage-profile) PASSAGE_PROFILE="${2:?--passage-profile 需要 YAML 路径}"; shift 2 ;;
+    --passage-geometry) PASSAGE_GEOMETRY="${2:?--passage-geometry 需要 YAML 路径}"; shift 2 ;;
+    --no-passage) NO_PASSAGE="1"; shift ;;
     -p|--params)      PARAMS_FILE="${2:?--params 需要绝对路径}"; PARAMS_FILE_GIVEN=1; shift 2 ;;
     -c|--controller)  CONTROLLER="${2:?--controller 需要 auto|omni|minco}"
                       CONTROLLER_CLI_GIVEN=1; shift 2 ;;
@@ -848,6 +860,7 @@ while [ $# -gt 0 ]; do
                       else
                         BEHAVIOR_TREE="$TEST_BEHAVIOR_TREE"; shift
                       fi ;;
+    --behavior-params) BEHAVIOR_PARAMS_FILE="${2:?--behavior-params 需要绝对路径}"; shift 2 ;;
     --no-behavior)    BEHAVIOR_TREE=""; BEHAVIOR_TEST=0; shift ;;
     --gimbal-joint-topic) GIMBAL_JOINT_TOPIC="${2:?--gimbal-joint-topic 需要话题}"
                       GIMBAL_JOINT_TOPIC_GIVEN=1; shift 2 ;;
@@ -855,6 +868,9 @@ while [ $# -gt 0 ]; do
     --lio-frontend)   LIO_FRONTEND="${2:?--lio-frontend 需要 point_lio|zlio}"
                       LIO_FRONTEND_CLI_GIVEN=1; shift 2 ;;
     # --- 与 start_sim_nav.sh 对齐的参数面（同一条命令两边通用）---
+    --sim-config)    : "${2:?--sim-config 需要场景配置路径}"
+                     echo "[提示] 实车忽略 --sim-config，地图由 -m/--map 选择。" >&2
+                     shift 2 ;;
     -w|--world)       WORLD_ARG="${2:?--world 需要一个世界名}"; shift 2 ;;   # 实车忽略
     --gicp)           START_RELOC=1; NO_RELOC=0; MODE_GIVEN=1; shift ;;     # = --reloc
     --no-gicp)        START_RELOC=0; NO_RELOC=1; MODE_GIVEN=1; shift ;;     # = --no-reloc(LIO)
@@ -877,6 +893,13 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
+  if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
+    echo "[错误] --behavior-params 需要使用 --behavior/--test-behavior 并传入存在的绝对路径。" >&2
+    exit 2
+  fi
+fi
 
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ]; then
@@ -1515,6 +1538,11 @@ fi
 # ---------- 参数 / 模型 / 地图 校验 ----------
 # 先查"是不是绝对路径": nav2 的参数文件会被 launch 多次重写落盘, 相对路径在不同 cwd 下
 # 会解析成不同文件, 报错也更难懂, 所以这里先给规则明确的那条错误。
+if [ "$NO_PASSAGE" = "1" ] && [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+  echo "[错误] --no-passage 不能与 --passage-profile / --passage-geometry 同时使用。" >&2
+  exit 2
+fi
+
 if [ "${PARAMS_FILE#/}" = "$PARAMS_FILE" ]; then
   echo "[错误] --params 必须是绝对路径: $PARAMS_FILE" >&2
   exit 1
@@ -1626,6 +1654,9 @@ if [ "$DRY_RUN" != "1" ]; then
     fi
   else
     WS_CHECK_PKGS+=(point_lio loam_interface sensor_scan_generation)
+  fi
+  if [ -n "$BEHAVIOR_TREE" ]; then
+    WS_CHECK_PKGS+=(srm27_behavior srm27_behavior_plugins)
   fi
   for _pkg in "${WS_CHECK_PKGS[@]}"; do
     require_pkg_from_ws "$_pkg" || exit 1
@@ -1762,6 +1793,54 @@ else
     echo "[错误] 未找到地图: $MAP_NAME" >&2
     list_maps >&2
     exit 1
+  fi
+fi
+
+if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
+   [[ "$BEHAVIOR_TREE" == rm?*_2027 && "$(basename "$MAP_YAML")" == 219_1121.yaml ]]; then
+  echo "[错误] 219_1121 的赛制决策需要 --behavior-params 指向为该地图配置的航点和语义区。" >&2
+  exit 2
+fi
+
+# 过洞通道配置：默认随当前地图目录自动发现 passage_profile.yaml；车体几何默认复用唯一车模。
+if [ "$NO_PASSAGE" = "1" ]; then
+  PASSAGE_SOURCE="disabled"
+else
+  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ]; then
+    _auto_passage_profile="$(dirname "$MAP_YAML")/passage_profile.yaml"
+    if [ -f "$_auto_passage_profile" ]; then
+      if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
+        PASSAGE_PROFILE="$_auto_passage_profile"
+        PASSAGE_SOURCE="auto"
+      else
+        echo "[提示] 地图目录存在 $_auto_passage_profile，但当前非 MINCO 迁移链，已跳过自动过洞。" >&2
+      fi
+    fi
+  elif [ -n "$PASSAGE_PROFILE" ]; then
+    PASSAGE_SOURCE="cli"
+  fi
+
+  if [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+    if [ -z "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 指定了 --passage-geometry，但当前地图目录无 passage_profile.yaml，也未传 --passage-profile。" >&2
+      exit 2
+    fi
+    if [ ! -f "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 通道配置文件不存在: $PASSAGE_PROFILE" >&2
+      exit 2
+    fi
+    if [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
+      echo "[错误] 过洞模式需要 MINCO 迁移链（当前控制器: $CONTROLLER）。" >&2
+      exit 2
+    fi
+    PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
+    if [ -n "$PASSAGE_GEOMETRY" ]; then
+      if [ ! -f "$PASSAGE_GEOMETRY" ]; then
+        echo "[错误] 实车几何配置文件不存在: $PASSAGE_GEOMETRY" >&2
+        exit 2
+      fi
+      PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+    fi
   fi
 fi
 
@@ -1939,6 +2018,12 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   # FollowPath.command_frame 一致，否则 launch 会直接报错。
   NAV_CMD="$NAV_CMD command_frame:=gimbal_yaw_fake"
   NAV_CMD="$NAV_CMD use_chassis_mux:=$Z_MUX_ARG"
+  if [[ -n "$PASSAGE_PROFILE" ]]; then
+    NAV_CMD="$NAV_CMD passage_profile:=$(q "$PASSAGE_PROFILE")"
+    if [[ -n "$PASSAGE_GEOMETRY" ]]; then
+      NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
+    fi
+  fi
   NAV_CMD="$NAV_CMD mux_nav_topic:=cmd_vel_nav_body"
   NAV_CMD="$NAV_CMD mux_output_topic:=cmd_vel_chassis"
   # 自动决策要求许可；--test-behavior 的测试树跳过许可门控（空场/台架没有裁判输入）。
@@ -2012,6 +2097,9 @@ if [ -n "$BEHAVIOR_TREE" ]; then
   BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py"
   [ -n "$NS_ARG" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD $NS_ARG"
   BEHAVIOR_CMD="$BEHAVIOR_CMD use_sim_time:=False target_tree:=${BEHAVIOR_TREE} log_level:=$LOG_LEVEL"
+  if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
+    BEHAVIOR_CMD="$BEHAVIOR_CMD params_file:=$(q "$BEHAVIOR_PARAMS_FILE")"
+  fi
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。
   [ "$BEHAVIOR_TEST" = "1" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD enforce_mux_guard:=false"
 fi
@@ -2115,7 +2203,16 @@ if [ "$RELOC_ON" != "1" ] && [ "$SLAM_ON" != "1" ] && [ "$ZLOC_ON" != "1" ]; the
 fi
 echo "  速度链路    : $VEL_CHAIN"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  if [ -n "$PASSAGE_PROFILE" ]; then
+    echo "  过洞模式    : 开 ($PASSAGE_PROFILE [${PASSAGE_SOURCE}], 车模: ${PASSAGE_GEOMETRY:-默认 srm27_robot_description})"
+    echo "  wz 归属     : 决策 rotation_cmd → passage_rotation → srm_cmd_mux   航向策略: $YAW_DESC"
+  elif [ "$PASSAGE_SOURCE" = "disabled" ]; then
+    echo "  过洞模式    : 关 (--no-passage 强制禁用)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  else
+    echo "  过洞模式    : 关 (地图目录无 passage_profile.yaml)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"

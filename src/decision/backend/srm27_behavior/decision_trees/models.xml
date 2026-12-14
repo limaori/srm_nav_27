@@ -75,6 +75,7 @@
             <input_port name="ignore_unreachable" default="false" type="bool">Treat a missing mux as a failure</input_port>
         </Action>
         <Action ID="NavigateThroughPoses">
+            <input_port name="cyclic" default="false" type="bool">Continue a patrol after an already occupied waypoint</input_port>
             <input_port name="action_name" default="navigate_through_poses" type="std::string">Nav2 NavigateThroughPoses action name</input_port>
             <input_port name="waypoint_group" default="" type="std::string">Named group in params/waypoints.yaml</input_port>
             <input_port name="waypoints_config" default="{@waypoints_file}" type="std::string">Named waypoint YAML path</input_port>

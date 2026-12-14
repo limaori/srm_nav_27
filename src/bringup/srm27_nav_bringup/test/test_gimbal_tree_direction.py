@@ -31,6 +31,7 @@
 不启动任何节点：只展开 xacro、读 YAML、读脚本。
 """
 
+import struct
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -109,6 +110,55 @@ def test_inverted_tree_puts_gimbal_yaw_at_the_root():
     scan = joints["livox_scan_joint"]
     _assert(scan[1] == "gimbal_yaw",
             f"反转树里 livox_scan 必须挂在 gimbal_yaw（雷达就在云台上）: {scan}")
+
+
+def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
+    from srm27_robot_description import get_geometry_file, load_geometry
+    from srm27_robot_description.model_builder import build_sdf, build_urdf
+
+    geometry = load_geometry()
+    assert Path(get_geometry_file()).name == "srm27_sentry_cos_geometry.yaml"
+    urdf = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1.0))
+    sdf = ET.fromstring(build_sdf()).find("model")
+    for name, position in geometry["wheel"]["positions"].items():
+        query = f"joint[@name='wheel_{name}_joint']"
+        sdf_pose = sdf.find(f"{query}/pose").text.split()
+        urdf_pose = urdf.find(f"{query}/origin").get("xyz").split()
+        assert list(map(float, sdf_pose[:3])) == list(map(float, urdf_pose)) == position
+    yaw_height = float(sdf.find("joint[@name='gimbal_yaw_joint']/pose").text.split()[2])
+    assert yaw_height == 0.07335
+    assert float(urdf.find("joint[@name='gimbal_yaw_joint']/origin").get("xyz").split()[2]) == -yaw_height
+    sensor = sdf.find("link[@name='front_mid360']/sensor[@type='gpu_lidar']")
+    scan = urdf.find("joint[@name='front_mid360_to_scan']/origin")
+    assert sensor.findtext("ignition_frame_id") == "front_mid360_scan"
+    assert float(sensor.findtext("pose").split()[2]) == float(scan.get("xyz").split()[2]) == 0.03
+    # 两套 IMU 都按车模生成三轴噪声与上电零偏。
+    for name, values in (("front_mid360_imu", geometry["lidar"]["imu"]),
+                         ("chassis_imu", geometry["imu"])):
+        imu = sdf.find(f".//sensor[@name='{name}']")
+        assert float(imu.findtext("update_rate")) == values["update_rate"]
+        for kind in ("angular_velocity", "linear_acceleration"):
+            for axis in ("x", "y", "z"):
+                noise = imu.find(f"imu/{kind}/{axis}/noise")
+                assert noise.get("type") == "gaussian"
+                for key in ("stddev", "bias_stddev"):
+                    assert float(noise.findtext(key)) == values[kind][key] > 0.0
+    velocity = sdf.find("plugin[@filename='libsrm_velocity_system.so']")
+    assert float(velocity.findtext("actuation_delay")) == geometry["control"]["sim_actuation_delay"]
+    assert float(velocity.findtext("braking_deceleration")) == geometry["control"]["sim_braking_deceleration"]
+    for model in (urdf, sdf):
+        assert model.find("link[@name='gimbal_yaw']/collision") is None
+        assert model.find("link[@name='gimbal_yaw']/visual") is not None
+    collider = sdf.find("link[@name='base_link']/collision[@name='chassis_collision']")
+    filename = collider.findtext("geometry/mesh/uri")
+    assert urdf.find("link[@name='base_link']/collision/geometry/mesh").get("filename").endswith(
+        geometry["chassis"]["collision_mesh"])
+    stl = Path(filename.removeprefix("file://")).read_bytes()
+    upper_z = max(max(face[5], face[8], face[11])
+                  for face in struct.iter_unpack("<12fH", stl[84:]))
+    upper_z += float(collider.findtext("pose").split()[2])
+    assert abs(upper_z - geometry["collision"]["overall_height"]) < 1e-6
+    assert upper_z < geometry["collision"]["terrain_vehicle_height"] < 0.2495
 
 
 def test_launch_string_flags_are_parsed_as_booleans():

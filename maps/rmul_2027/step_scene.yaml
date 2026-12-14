@@ -1,0 +1,36 @@
+sha256: 7d47c1b6a6a0253a732e46cb122bb84410b11d5134bcb5658104299db4a48ca4
+rotation: [[-1, 0, 0], [0, 0, -1], [0, -1, 0]]
+translation_m: [6.3, 4.3, 0.0]
+deflection_mm: 0.5
+grid:
+  size_cells: [272, 192]
+  resolution: 0.05
+  origin: [-0.5, -0.5, 0.0]
+  mode: trinary
+  negate: 0
+  occupied_thresh: 0.65
+  free_thresh: 0.196
+spawn: [1.275, 4.425]
+goal: [6.825, 2.825]
+zloc_bundle: rmul_2027
+# 每行依次为地图系起点 x/y、终点 x/y、处理半宽及侧壁和梁下截面的轴向区间。
+# 碰撞网格侧壁截面实测最小半宽大于 0.393 m，此处保留测量余量。
+passage_static_half_width: 0.385
+passage_model:
+  - [2.55, 7.76, 5.05, 7.76, 0.35, 0.38856, 2.11144, 1.075, 1.425]
+  - [7.55, 0.84, 10.05, 0.84, 0.35, 0.38856, 2.11144, 1.075, 1.425]
+# 与通道同序，沿左法向的地面坡度和梁底相对地面的净高（米）。
+passage_surfaces:
+  - [0.0, 0.2495]
+  - [0.0, 0.2495]
+mesh:
+  # 独立外围封盖的源法向朝反。
+  flip_definitions: [3]
+  # 保留地面装饰的视觉，碰撞交给其下方的连续底板。
+  floor_overlay_band_m: [0.0065, 0.012]
+audit:
+  roof:
+    center_xy_m: [3.8, 7.75]
+    probe_x_range_m: [3.4, 4.2]
+    probe_z_m: [0.16, 0.26, -0.03]
+    beam_bounds_m: [[3.615, 7.36, 0.245], [3.985, 8.16, 0.276]]

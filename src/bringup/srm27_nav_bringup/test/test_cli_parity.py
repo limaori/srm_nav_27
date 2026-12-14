@@ -45,6 +45,7 @@ REAL_SCRIPT = SCRIPT_DIR / "start_real_nav.sh"
 
 #: 允许"接受但不执行"的参数（实车侧只提示/拒绝，不能报未知参数）。
 REAL_ACCEPTS_ONLY = {
+    "--sim-config": "Gazebo 场景配置，实车忽略",
     "--gui": "Gazebo GUI 开关，实车忽略",
     "--no-gui": "Gazebo GUI 开关，实车忽略",
     "--run": "Gazebo 立即运行开关，实车忽略",
@@ -109,7 +110,8 @@ def test_every_sim_flag_is_accepted_by_the_real_script():
     sim_flags = _case_labels(SIM_SCRIPT)
     real_flags = _case_labels(REAL_SCRIPT)
     _assert(sim_flags, "没能从 start_sim_nav.sh 里解析出任何 case 分支")
-    missing = sorted(sim_flags - real_flags)
+    # 真值定位只有 Gazebo 提供，实车入口无需接受。
+    missing = sorted(sim_flags - real_flags - {"--ground-truth", "--truth-odom"})
     _assert(
         not missing,
         "实车脚本缺少这些仿真脚本的参数（现场会出现「未知参数」）:\n  "

@@ -110,7 +110,9 @@ def _prepare(module, overrides):
         if isinstance(entity, (DeclareLaunchArgument, SetLaunchConfiguration)):
             entity.execute(context)
         elif isinstance(entity, OpaqueFunction):
-            entity.execute(context)
+            for action in entity.execute(context) or ():
+                if isinstance(action, SetLaunchConfiguration):
+                    action.execute(context)
     return description, context
 
 
@@ -392,7 +394,7 @@ def test_nav2_stack_forwards_backend_arguments():
 
 
 def test_entry_launches_forward_backend_arguments():
-    """两个正式入口都要透传 4 个 backend 参数，且默认关闭。"""
+    """仿真默认用官方地图包，实车默认保留纯 LIO。"""
     for module_name, filename, extra in (
         ("srm_zloc_entry_sim", "nav_srm_simulation_launch.py", {"slam": "False"}),
         ("srm_zloc_entry_real", "nav_srm_real_launch.py", {"slam": "False"}),
@@ -402,7 +404,7 @@ def test_entry_launches_forward_backend_arguments():
             **extra,
             "slam": "False",
             "use_sim_time": "False",
-            "map": str(SIM_MAP),
+            "map": "rmuc_2027" if "_sim" in filename else str(SIM_MAP),
             "prior_pcd_file": PRIOR_PCD,
         })
         include = _include_for(description, "nav2_stack_launch.py")
@@ -412,11 +414,16 @@ def test_entry_launches_forward_backend_arguments():
                     "zlocalization_prior_map", "zlocalization_trajectory_directory",
                     "zlocalization_prior_initialization_only"):
             _assert(key in arguments, f"{filename} 未透传 {key}")
-        _assert(
-            arguments["use_zlocalization_backend"] == "False",
-            f"{filename} 的 backend 默认值必须是 False（默认行为不变）",
-        )
-        for feature in ("prior", "loop", "uwb"):
+        default_prior = "_sim" in filename
+        _assert(arguments["use_zlocalization_backend"] == str(default_prior),
+                f"{filename} 的默认后端开关错误")
+        _assert(arguments["zlocalization_prior_enabled"] == str(default_prior),
+                f"{filename} 的默认先验开关错误")
+        if default_prior:
+            bundle = Path(arguments["zlocalization_prior_map"])
+            _assert(bundle.name == "rmuc_2027" and (bundle / "keyframes.txt").is_file(),
+                    f"未选中 UC 的已安装地图包: {bundle}")
+        for feature in ("loop", "uwb"):
             _assert(arguments[f"zlocalization_{feature}_enabled"] == "False",
                     f"{filename} 的 {feature} 默认必须关闭")
         _assert(
@@ -439,11 +446,11 @@ def test_prior_initialization_only_flows_through_every_layer():
     for filename, child, target in cases:
         module = _load_launch_module("prior_once_" + filename, filename)
         for value in ("True", "False"):
-            description, context = _prepare(
-                module,
-                _backend_overrides(slam="False",
-                                   zlocalization_prior_initialization_only=value),
-            )
+            overrides = _backend_overrides(slam="False", zlocalization_prior_initialization_only=value)
+            if "simulation" in filename:
+                overrides.update(map="rmuc_2027", zlocalization_prior_map="",
+                                 zlocalization_backend_config="")
+            description, context = _prepare(module, overrides)
             include = _include_for(description, child)
             _assert(include is not None, f"{filename} 里没有 {child} 的 include")
             arguments = {key: _render(v, context) for key, v in include.launch_arguments}
@@ -466,6 +473,9 @@ def test_all_eight_feature_combinations_survive_each_launch_layer():
             overrides = _backend_overrides(slam="False", **flags)
             if not mask & 1:
                 overrides["zlocalization_prior_map"] = ""
+            if "simulation" in filename:
+                overrides.update(map="rmuc_2027", zlocalization_prior_map="",
+                                 zlocalization_backend_config="")
             description, context = _prepare(module, overrides)
             include = _include_for(description, child)
             arguments = {key: _render(value, context) for key, value in include.launch_arguments}

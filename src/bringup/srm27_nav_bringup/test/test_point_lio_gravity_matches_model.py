@@ -118,5 +118,17 @@ def test_point_lio_gravity_matches_urdf_mount():
     )
 
 
+def test_default_simulation_gravity_matches_cos_cad():
+    geometry_path = URDF.parents[1] / "config/srm27_sentry_cos_geometry.yaml"
+    lidar = yaml.safe_load(geometry_path.read_text())["lidar"]
+    assert lidar["rpy"][:2] == [0.0, 0.0]
+    path = PACKAGE_ROOT / "config/simulation/current/nav2_params_srm_fakeyaw.yaml"
+    expected = gravity_from_mounting(*lidar["rpy"][:2])
+    assert param_gravity(path) == (expected, expected)
+    mapping = yaml.safe_load(path.read_text())["point_lio"]["ros__parameters"]["mapping"]
+    assert mapping["extrinsic_T"] == [0.0, 0.0, lidar["scan_offset_z"]]
+
+
 if __name__ == "__main__":
     test_point_lio_gravity_matches_urdf_mount()
+    test_default_simulation_gravity_matches_cos_cad()

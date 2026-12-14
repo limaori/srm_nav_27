@@ -227,5 +227,38 @@ TEST(AdaptiveSampling, ReturnsOrderedOriginalIndicesStrictlyAfterWatermark) {
         }
     }
 }
+
+/// 离散单时刻激光包在自适应步长缩短后不得切成无新点的空窗口，同时高频短包仍按期望步长聚合。
+TEST(Input, DiscretePacketsSkipEmptyIntermediateWindowsWhileShortPacketsAccumulate) {
+    Config config;
+    config.window.maximum_interval = .05;
+    config.window.minimum_interval = .02;
+
+    // 1) 20 Hz 离散扫描（每帧所有点同时间戳），步长缩到 25 ms 时应直接落到下一帧时刻。
+    Input discrete(config, {});
+    for (int i = 0; i <= 20; ++i)
+        discrete.addImu(sample(nanoseconds(1.0 + 0.005 * i)));
+    discrete.start(nanoseconds(1.0));
+    discrete.advance(nanoseconds(1.0), .025);
+    discrete.addScan({{Vec3(2, 0, 0), nanoseconds(1.05), 0}});
+    const auto end = discrete.nextEnd(false);
+    ASSERT_TRUE(end.has_value());
+    EXPECT_EQ(*end, nanoseconds(1.05));
+    const auto range = discrete.points(*end);
+    ASSERT_EQ(range.size(), 1U);
+    EXPECT_EQ(range[0].point.time, nanoseconds(1.05));
+
+    // 2) 100 Hz 高频短包（10 ms 一包）仍聚合至 nextEnd = 1.025 s。
+    Input streaming(config, {});
+    for (int i = 0; i <= 20; ++i)
+        streaming.addImu(sample(nanoseconds(1.0 + 0.005 * i)));
+    streaming.start(nanoseconds(1.0));
+    streaming.advance(nanoseconds(1.0), .025);
+    streaming.addScan({{Vec3(2, 0, 0), nanoseconds(1.005), 0}, {Vec3(2, 1, 0), nanoseconds(1.010), 0}});
+    streaming.addScan({{Vec3(2, 0, 0), nanoseconds(1.015), 0}, {Vec3(2, 1, 0), nanoseconds(1.025), 0}});
+    const auto merged = streaming.nextEnd(false);
+    ASSERT_TRUE(merged.has_value());
+    EXPECT_EQ(*merged, nanoseconds(1.025));
+}
 }  // namespace
 }  // namespace zlio

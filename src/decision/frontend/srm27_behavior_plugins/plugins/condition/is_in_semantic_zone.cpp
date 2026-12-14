@@ -92,7 +92,7 @@ BT::PortsList IsInSemanticZoneCondition::providedPorts()
       "map_file", "params/rmuc_semantic_map.yaml", "Semantic map YAML file path"),
     BT::InputPort<std::string>("zone_code", "", "Exact zone code to match (optional)"),
     BT::InputPort<std::string>(
-      "zone_type", "", "Zone type to match, e.g. slope/tunnel/fortress/center (optional)"),
+      "zone_type", "", "Zone type to match, e.g. slope/fortress/center (optional)"),
     BT::InputPort<geometry_msgs::msg::PoseStamped>(
       "map_pose_port", "{@nav_mapPose}", "Robot pose in map frame from TF"),
     BT::InputPort<nav_msgs::msg::Odometry>(

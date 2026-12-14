@@ -15,12 +15,17 @@
 #include "srm27_nav_behavior_plugins/bt/remove_passed_goals_by_route.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <utility>
 
 #include "behaviortree_cpp_v3/bt_factory.h"
+#include "behaviortree_cpp_v3/condition_node.h"
+#include "nav_msgs/msg/path.hpp"
+#include "rclcpp/executors/single_threaded_executor.hpp"
+#include "std_msgs/msg/header.hpp"
 #include "tf2/exceptions.h"
 #include "tf2/time.h"
 
@@ -225,10 +230,53 @@ BT::NodeStatus RemovePassedGoalsByRoute::tick()
   return BT::NodeStatus::SUCCESS;
 }
 
+// 新目标必须先取得自己的路径，避免暂时搜索失败时恢复上一个目标的路径。
+class PreparePathValidation : public BT::ConditionNode
+{
+public:
+  using BT::ConditionNode::ConditionNode;
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<geometry_msgs::msg::PoseStamped>("goal"),
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("planned_goal"),
+      BT::InputPort<nav_msgs::msg::Path>("path"), BT::OutputPort<nav_msgs::msg::Path>("samples")};
+  }
+  BT::NodeStatus tick() override
+  {
+    const auto goal = getInput<geometry_msgs::msg::PoseStamped>("goal");
+    const auto planned = getInput<geometry_msgs::msg::PoseStamped>("planned_goal");
+    const auto path = getInput<nav_msgs::msg::Path>("path");
+    if (!goal || !planned || *goal != *planned || !path || path->poses.empty()) {
+      return BT::NodeStatus::FAILURE;
+    }
+    // YAstar 会将整条过洞直线化为两个端点。Nav2 逐姿态查代价，须同时检查段内。
+    nav_msgs::msg::Path samples;
+    samples.header = path->header;
+    samples.poses.push_back(path->poses.front());
+    for (size_t i = 1; i < path->poses.size(); ++i) {
+      const auto & a = path->poses[i - 1];
+      const auto & b = path->poses[i];
+      const double dx = b.pose.position.x - a.pose.position.x;
+      const double dy = b.pose.position.y - a.pose.position.y;
+      const int steps = static_cast<int>(std::ceil(std::hypot(dx, dy) / 0.025));
+      for (int j = 1; j < steps; ++j) {
+        auto pose = a;
+        pose.pose.position.x += dx * j / steps;
+        pose.pose.position.y += dy * j / steps;
+        samples.poses.push_back(pose);
+      }
+      samples.poses.push_back(b);
+    }
+    setOutput("samples", samples);
+    return BT::NodeStatus::SUCCESS;
+  }
+};
+
 }  // namespace srm27_nav_plugins
 
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<srm27_nav_plugins::RemovePassedGoalsByRoute>(
     "RemovePassedGoalsByRoute");
+  factory.registerNodeType<srm27_nav_plugins::PreparePathValidation>("PreparePathValidation");
 }

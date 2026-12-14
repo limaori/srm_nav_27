@@ -14,6 +14,8 @@
 
 #include "srm27_behavior/srm27_behavior_client.hpp"
 
+#include <algorithm>
+
 #include "rclcpp/logging.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 
@@ -30,18 +32,46 @@ SentryBehaviorClient::SentryBehaviorClient(const rclcpp::NodeOptions & options)
 
   action_client_ = rclcpp_action::create_client<BTExecuteTree>(this, "srm27_behavior");
 
-  if (!action_client_->wait_for_action_server(10s)) {
-    RCLCPP_ERROR(get_logger(), "Action server not available!");
-    return;
-  }
-
-  timer_ = create_wall_timer(100ms, std::bind(&SentryBehaviorClient::sendGoal, this));
+  startup_deadline_ = std::chrono::steady_clock::now() + 10s;
+  timer_ = create_wall_timer(250ms, std::bind(&SentryBehaviorClient::sendGoal, this));
+  status_sub_ = create_subscription<action_msgs::msg::GoalStatusArray>(
+    "srm27_behavior/_action/status", rclcpp::QoS(1).transient_local(),
+    [this](const action_msgs::msg::GoalStatusArray & msg) {
+      using Status = action_msgs::msg::GoalStatus;
+      if (std::any_of(msg.status_list.begin(), msg.status_list.end(), [this](const auto & status) {
+          const bool active = status.status == Status::STATUS_ACCEPTED ||
+            status.status == Status::STATUS_EXECUTING || status.status == Status::STATUS_CANCELING;
+          return active || (startup_attempts_ > 0 &&
+                 rclcpp::Time(status.goal_info.stamp).nanoseconds() >= startup_stamp_ns_);
+        }))
+      {
+        timer_->cancel();  // 即使目标响应丢包，收到状态更新也足以确认目标已送达。
+      }
+    });
 }
 
 void SentryBehaviorClient::sendGoal()
 {
   using namespace std::placeholders;
-  timer_->cancel();
+  const auto now = std::chrono::steady_clock::now();
+  if (startup_goal_.valid() && startup_goal_.wait_for(0s) == std::future_status::ready) {
+    if (!startup_goal_.get()) {
+      RCLCPP_ERROR(get_logger(), "The server rejected the behavior tree goal");
+    }
+    timer_->cancel();
+    return;
+  }
+  if (startup_goal_.valid() && now < startup_deadline_) {
+    return;
+  }
+  if (startup_attempts_ >= 3 || (!action_client_->action_server_is_ready() && now >= startup_deadline_)) {
+    RCLCPP_ERROR(get_logger(), "No startup response from the behavior tree action server");
+    timer_->cancel();
+    return;
+  }
+  if (!action_client_->action_server_is_ready()) {
+    return;
+  }
 
   auto goal_msg = BTExecuteTree::Goal();
   goal_msg.target_tree = target_tree_;
@@ -52,7 +82,12 @@ void SentryBehaviorClient::sendGoal()
   options.feedback_callback = std::bind(&SentryBehaviorClient::feedbackCallback, this, _1, _2);
   options.result_callback = std::bind(&SentryBehaviorClient::resultCallback, this, _1);
 
-  action_client_->async_send_goal(goal_msg, options);
+  if (startup_attempts_ == 0) {
+    startup_stamp_ns_ = this->now().nanoseconds();
+  }
+  startup_goal_ = action_client_->async_send_goal(goal_msg, options);
+  ++startup_attempts_;
+  startup_deadline_ = now + 2s;
 }
 
 void SentryBehaviorClient::resultCallback(

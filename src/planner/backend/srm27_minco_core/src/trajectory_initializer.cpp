@@ -53,8 +53,7 @@ std::size_t locateTimeIndex(const std::vector<double> & _times, double _t)
 ///
 /// \return 该角度下的局部速度上限（m/s），保证不超过 `_vmax`。
 double curvatureDecay(
-  double _angle, double _vmax, double _deadzone, double _saturation, double _min_vel,
-  double _power)
+  double _angle, double _vmax, double _deadzone, double _saturation, double _min_vel, double _power)
 {
   if (!(_angle >= _deadzone)) {
     return _vmax;
@@ -208,8 +207,8 @@ bool TrajectoryInitializer::initialize(
   std::vector<double> speed_limit(sample_count, _config.max_speed);
   {
     const double window = std::max(2.0 * _config.resample_step, _config.corner_chord_window);
-    const int half =
-      std::max(1, static_cast<int>(std::lround(0.5 * window / std::max(1.0e-6, _config.resample_step))));
+    const int half = std::max(
+      1, static_cast<int>(std::lround(0.5 * window / std::max(1.0e-6, _config.resample_step))));
     const int last = static_cast<int>(sample_count) - 1;
     std::vector<double> heading(sample_count, 0.0);
     std::vector<bool> heading_valid(sample_count, false);
@@ -219,8 +218,8 @@ bool TrajectoryInitializer::initialize(
       if (b <= a) {
         continue;
       }
-      const Eigen::Vector2d chord = points[static_cast<std::size_t>(b)] -
-                                   points[static_cast<std::size_t>(a)];
+      const Eigen::Vector2d chord =
+        points[static_cast<std::size_t>(b)] - points[static_cast<std::size_t>(a)];
       if (chord.norm() < 1.0e-6) {
         continue;
       }
@@ -273,7 +272,8 @@ bool TrajectoryInitializer::initialize(
   limit_profile.front() = std::max(limit_profile.front(), head_speed);
   for (std::size_t i = 1; i < sample_count; ++i) {
     const double reachable = std::sqrt(
-      limit_profile[i - 1] * limit_profile[i - 1] + 2.0 * _config.max_accel * segment_length[i - 1]);
+      limit_profile[i - 1] * limit_profile[i - 1] +
+      2.0 * _config.max_accel * segment_length[i - 1]);
     limit_profile[i] = std::min(limit_profile[i], reachable);
   }
 
@@ -391,7 +391,8 @@ bool TrajectoryInitializer::initialize(
       for (std::size_t i = begin; i <= end && i < sample_count; ++i) {
         cap = std::max(cap, limit_profile[i]);
       }
-      _guess.speed_limits[static_cast<std::size_t>(k)] = std::clamp(cap, kZeroSpeed, _config.max_speed);
+      _guess.speed_limits[static_cast<std::size_t>(k)] =
+        std::clamp(cap, kZeroSpeed, _config.max_speed);
     }
   }
   _guess.head_position = points.front();

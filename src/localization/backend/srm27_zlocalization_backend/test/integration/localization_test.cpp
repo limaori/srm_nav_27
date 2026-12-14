@@ -154,6 +154,32 @@ TEST_F(LocalizationFlow, PriorRecoveryAndTrackingCommitGeometryOnce) {
     EXPECT_EQ(prior.revision(), prior_revision);
 }
 
+TEST_F(LocalizationFlow, PassageRegionProtectsParkedPoseAndResumesOutside) {
+    const auto anchor = testing::scenePose(.2, -.1, .05, .05);
+    config.startup_hint.T_map_sensor = anchor;
+    config.startup_hint.yaw_rad = .05;
+    start(true);
+    const auto first = frame(10, anchor, Eigen::Matrix4d::Identity());
+    ASSERT_TRUE(ingest(first));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    const auto baseline = output(first).T_map_odom;
+    controller->updatePassageLease(true);
+    controller->updatePassageRegion({{{0.1, -.3}, {.45, -.3}, {.45, .1}, {.1, .1}}});
+    controller->updatePassageLease(false);
+    const auto inside = frame(11, anchor * testing::scenePose(.15, 0, 0, 0),
+                              testing::scenePose(.18, 0, 0, 0));
+    ASSERT_TRUE(ingest(inside));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(inside).T_map_odom - baseline).norm(), 1e-9);
+    const auto truth = anchor * testing::scenePose(.4, 0, 0, 0);
+    const auto outside = frame(12, truth, testing::scenePose(.43, 0, 0, 0));
+    ASSERT_TRUE(ingest(outside));
+    maintain();
+    EXPECT_LT((output(outside).T_map_sensor - truth).norm(), .005);
+}
+
 /// 在恢复计算期间插入更新帧，检查恢复锚提交后按新帧运动传播输出。
 TEST_F(LocalizationFlow, RecoveryPropagatesNewerFrameArrivingBeforeCommit) {
     config.startup_hint.T_map_sensor = Eigen::Matrix4d::Identity();

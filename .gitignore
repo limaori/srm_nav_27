@@ -99,8 +99,11 @@ maps/pcd/*.pcd
 !maps/pcd/rmul_2027_mapframe.pcd
 !maps/pcd/rmul_2027_structure_mapframe.pcd
 !maps/pcd/rmul_2027_full_mapframe.pcd
-# 先验/定位地图包（maps/pcd/map_bundles/<场地>/，含 keyframes + clouds）同理不入库。
-maps/pcd/map_bundles/
+# 仅版本化从官方场地生成的仿真先验地图包。
+maps/pcd/map_bundles/*
+!maps/pcd/map_bundles/README.md
+!maps/pcd/map_bundles/rmuc_2027/
+!maps/pcd/map_bundles/rmul_2027/
 # 扫图工具导出的定位地图包（maps/<场地>/<同名子目录>/，含 map.pcd + clouds/*.pcd
 # + sc_descriptors.bin）。227to219_1125 一份 1.4 GB / 1961 个 pcd，只留本地。
 maps/227to219_1125/227to219_1125/

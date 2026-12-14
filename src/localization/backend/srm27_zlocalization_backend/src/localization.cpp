@@ -384,12 +384,13 @@ void Localization::execute(std::optional<Work> (Localization::*capture)(), Match
     if constexpr (std::is_same_v<Work, RecoveryWork>) {
         commit(*work, result);
     } else {
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                .count();
+        const auto computed = std::chrono::steady_clock::now();
         const auto committed = commit(*work, result);
         if constexpr (std::is_same_v<Work, GlobalObservationWork>) {
-            reportTracking(*work, result, committed, config_, elapsed);
+            const auto finished = std::chrono::steady_clock::now();
+            reportTracking(*work, result, committed, config_,
+                           std::chrono::duration<double, std::milli>(computed - start).count(),
+                           std::chrono::duration<double, std::milli>(finished - computed).count());
         } else
             reportLoop(*work, result, committed);
     }

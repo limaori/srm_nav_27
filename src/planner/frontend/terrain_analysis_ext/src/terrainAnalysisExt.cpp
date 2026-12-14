@@ -16,11 +16,11 @@
 
 #include <math.h>
 
-#include <queue>
+#include <message_filters/subscriber.h>
+#include <message_filters/sync_policies/approximate_time.h>
+#include <message_filters/synchronizer.h>
 
 #include "nav_msgs/msg/odometry.hpp"
-#include "pcl/filters/voxel_grid.h"
-#include "pcl/kdtree/kdtree_flann.h"
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "pcl_conversions/pcl_conversions.h"
@@ -29,25 +29,22 @@
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "std_msgs/msg/float32.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
-#include "tf2_ros/transform_broadcaster.h"
+
+#include "terrain_analysis/ground_layers.hpp"
+#include "terrain_analysis/ground_seed.hpp"
+#include "terrain_analysis/scan_voxels.hpp"
 
 double scanVoxelSize = 0.1;
 double decayTime = 10.0;
 double noDecayDis = 0;
 double clearingDis = 30.0;
 bool clearingCloud = false;
-bool useSorting = false;
-double quantileZ = 0.25;
 double vehicleHeight = 1.5;
 int voxelPointUpdateThre = 100;
 double voxelTimeUpdateThre = 2.0;
 double lowerBoundZ = -1.5;
 double upperBoundZ = 1.0;
 double disRatioZ = 0.1;
-bool checkTerrainConn = true;
-double terrainUnderVehicle = -0.75;
-double terrainConnThre = 0.5;
-double ceilingFilteringThre = 2.0;
 double localTerrainMapRadius = 4.0;
 
 // terrain voxel parameters
@@ -61,8 +58,6 @@ constexpr int kTerrainVoxelNum = terrainVoxelWidth * terrainVoxelWidth;
 // planar voxel parameters
 float planarVoxelSize = 0.4;
 const int planarVoxelWidth = 101;
-int planarVoxelHalfWidth = (planarVoxelWidth - 1) / 2;
-constexpr int kPlanarVoxelNum = planarVoxelWidth * planarVoxelWidth;
 
 pcl::PointCloud<pcl::PointXYZI>::Ptr laserCloud(new pcl::PointCloud<pcl::PointXYZI>());
 pcl::PointCloud<pcl::PointXYZI>::Ptr laserCloudCrop(new pcl::PointCloud<pcl::PointXYZI>());
@@ -74,11 +69,6 @@ pcl::PointCloud<pcl::PointXYZI>::Ptr terrainVoxelCloud[kTerrainVoxelNum];
 
 int terrainVoxelUpdateNum[kTerrainVoxelNum] = {0};
 float terrainVoxelUpdateTime[kTerrainVoxelNum] = {0};
-float planarVoxelElev[kPlanarVoxelNum] = {0};
-int planarVoxelConn[kPlanarVoxelNum] = {0};
-std::vector<float> planarPointElev[kPlanarVoxelNum];
-std::queue<int> planarVoxelQueue;
-
 double laserCloudTime = 0;
 bool newlaserCloud = false;
 
@@ -89,15 +79,16 @@ float vehicleRoll = 0, vehiclePitch = 0, vehicleYaw = 0;
 float vehicleX = 0, vehicleY = 0, vehicleZ = 0;
 
 pcl::VoxelGrid<pcl::PointXYZI> downSizeFilter;
-pcl::KdTreeFLANN<pcl::PointXYZI> kdtree;
+nav_msgs::msg::Odometry::ConstSharedPtr lidarOdometry;
 
 // state estimation callback function
 void odometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr odom)
 {
+  lidarOdometry = odom;
   double roll, pitch, yaw;
   geometry_msgs::msg::Quaternion geoQuat = odom->pose.pose.orientation;
   tf2::Matrix3x3(tf2::Quaternion(geoQuat.x, geoQuat.y, geoQuat.z, geoQuat.w))
-    .getRPY(roll, pitch, yaw);
+  .getRPY(roll, pitch, yaw);
 
   vehicleRoll = roll;
   vehiclePitch = pitch;
@@ -135,7 +126,8 @@ void laserCloudHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr laser
     if (
       pointZ - vehicleZ > lowerBoundZ - disRatioZ * dis &&
       pointZ - vehicleZ < upperBoundZ + disRatioZ * dis &&
-      dis < terrainVoxelSize * (terrainVoxelHalfWidth + 1)) {
+      dis < terrainVoxelSize * (terrainVoxelHalfWidth + 1))
+    {
       point.x = pointX;
       point.y = pointY;
       point.z = pointZ;
@@ -174,50 +166,64 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   auto nh = rclcpp::Node::make_shared("terrainAnalysisExt");
+  const double maxGroundSlope = nh->declare_parameter<double>("maxGroundSlopeDeg", 25.0);
+  const float groundCellSize = nh->declare_parameter<double>("groundCellSize", 0.15);
+  terrain_analysis::GroundLayers ground(
+    groundCellSize, planarVoxelSize * planarVoxelWidth, maxGroundSlope,
+    nh->declare_parameter<double>("groundMemorySec", 3.0));
+  terrain_analysis::GroundSeed groundSeed(nh);
 
   nh->declare_parameter<double>("scanVoxelSize", scanVoxelSize);
   nh->declare_parameter<double>("decayTime", decayTime);
   nh->declare_parameter<double>("noDecayDis", noDecayDis);
   nh->declare_parameter<double>("clearingDis", clearingDis);
-  nh->declare_parameter<bool>("useSorting", useSorting);
-  nh->declare_parameter<double>("quantileZ", quantileZ);
   nh->declare_parameter<double>("vehicleHeight", vehicleHeight);
   nh->declare_parameter<int>("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->declare_parameter<double>("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->declare_parameter<double>("lowerBoundZ", lowerBoundZ);
   nh->declare_parameter<double>("upperBoundZ", upperBoundZ);
   nh->declare_parameter<double>("disRatioZ", disRatioZ);
-  nh->declare_parameter<bool>("checkTerrainConn", checkTerrainConn);
-  nh->declare_parameter<double>("terrainUnderVehicle", terrainUnderVehicle);
-  nh->declare_parameter<double>("terrainConnThre", terrainConnThre);
-  nh->declare_parameter<double>("ceilingFilteringThre", ceilingFilteringThre);
   nh->declare_parameter<double>("localTerrainMapRadius", localTerrainMapRadius);
 
   nh->get_parameter("scanVoxelSize", scanVoxelSize);
   nh->get_parameter("decayTime", decayTime);
   nh->get_parameter("noDecayDis", noDecayDis);
   nh->get_parameter("clearingDis", clearingDis);
-  nh->get_parameter("useSorting", useSorting);
-  nh->get_parameter("quantileZ", quantileZ);
   nh->get_parameter("vehicleHeight", vehicleHeight);
+  const auto passage_profiles = srm27_passage::parsePassageProfiles(
+    nh->declare_parameter<std::vector<double>>("passage_model", std::vector<double>{}),
+    nh->declare_parameter<std::vector<double>>(
+      "passage_surfaces",
+      std::vector<double>{}), vehicleHeight);
+  const auto passage_obstacle_intensity =
+    nh->declare_parameter<double>("passage_obstacle_intensity", 0.1);
+
   nh->get_parameter("voxelPointUpdateThre", voxelPointUpdateThre);
   nh->get_parameter("voxelTimeUpdateThre", voxelTimeUpdateThre);
   nh->get_parameter("lowerBoundZ", lowerBoundZ);
   nh->get_parameter("upperBoundZ", upperBoundZ);
   nh->get_parameter("disRatioZ", disRatioZ);
-  nh->get_parameter("checkTerrainConn", checkTerrainConn);
-  nh->get_parameter("terrainUnderVehicle", terrainUnderVehicle);
-  nh->get_parameter("terrainConnThre", terrainConnThre);
-  nh->get_parameter("ceilingFilteringThre", ceilingFilteringThre);
   nh->get_parameter("localTerrainMapRadius", localTerrainMapRadius);
 
-  auto subOdometry =
-    nh->create_subscription<nav_msgs::msg::Odometry>("lidar_odometry", 5, odometryHandler);
-
-  // QoS 必须与发布端一致（见 terrain_analysis 的同样注释）：
-  // 仿真点云以 BEST_EFFORT 发布，RELIABLE 订阅会不兼容并完全收不到数据。
-  auto subLaserCloud = nh->create_subscription<sensor_msgs::msg::PointCloud2>(
-    "registered_scan", rclcpp::SensorDataQoS(), laserCloudHandler);
+  // ZLIO 同时发布同一时刻的里程计和点云。真值及旧链路按各自频率发布，
+  // 同步器只接受时间接近的一对观测。
+  using ScanPosePolicy = message_filters::sync_policies::ApproximateTime<
+    nav_msgs::msg::Odometry, sensor_msgs::msg::PointCloud2>;
+  message_filters::Subscriber<nav_msgs::msg::Odometry> subOdometry(
+    nh, "lidar_odometry", rclcpp::QoS(8).get_rmw_qos_profile());
+  message_filters::Subscriber<sensor_msgs::msg::PointCloud2> subLaserCloud(
+    nh, "registered_scan", rclcpp::SensorDataQoS().get_rmw_qos_profile());
+  message_filters::Synchronizer<ScanPosePolicy> scanAndPose(
+    ScanPosePolicy(8), subOdometry, subLaserCloud);
+  scanAndPose.setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.05));
+  const auto scanPose = [](const nav_msgs::msg::Odometry::ConstSharedPtr & odom,
+      const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud)
+    {
+      if (odom->header.frame_id != cloud->header.frame_id) {return;}
+      odometryHandler(odom);
+      laserCloudHandler(cloud);
+    };
+  scanAndPose.registerCallback(std::bind(scanPose, std::placeholders::_1, std::placeholders::_2));
 
   auto subJoystick = nh->create_subscription<sensor_msgs::msg::Joy>("joy", 5, joystickHandler);
 
@@ -233,15 +239,23 @@ int main(int argc, char ** argv)
     terrainVoxelCloud[i].reset(new pcl::PointCloud<pcl::PointXYZI>());
   }
 
-  downSizeFilter.setLeafSize(scanVoxelSize, scanVoxelSize, scanVoxelSize);
+  // 高程分辨率单独设定，水平降采样后仍能比较支撑面与悬空物的净高。
+  const double verticalVoxelSize = nh->declare_parameter<double>("scanVerticalVoxelSize", 0.008);
+  if (!std::isfinite(verticalVoxelSize) || verticalVoxelSize <= 0.0) {
+    throw std::invalid_argument("scanVerticalVoxelSize must be positive and finite");
+  }
+  downSizeFilter.setLeafSize(
+    scanVoxelSize, scanVoxelSize, std::min(scanVoxelSize, verticalVoxelSize));
 
   std::vector<int> pointIdxNKNSearch;
   std::vector<float> pointNKNSquaredDistance;
 
+  // 执行器随节点存活，循环中复用等待集，避免关停时重新创建守卫条件。
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(nh);
   rclcpp::Rate rate(100);
-  bool status = rclcpp::ok();
-  while (status) {
-    rclcpp::spin_some(nh);
+  while (rclcpp::ok()) {
+    executor.spin_some();
 
     if (newlaserCloud) {
       newlaserCloud = false;
@@ -311,7 +325,7 @@ int main(int argc, char ** argv)
         terrainVoxelCenY = terrainVoxelSize * terrainVoxelShiftY;
       }
 
-      // stack registered laser scans
+      // 滚动体素保留回波的原始高程与观测时刻。
       pcl::PointXYZI point;
       int laserCloudCropSize = laserCloudCrop->points.size();
       for (int i = 0; i < laserCloudCropSize; i++) {
@@ -324,8 +338,8 @@ int main(int argc, char ** argv)
           static_cast<int>((point.y - vehicleY + terrainVoxelSize / 2) / terrainVoxelSize) +
           terrainVoxelHalfWidth;
 
-        if (point.x - vehicleX + terrainVoxelSize / 2 < 0) indX--;
-        if (point.y - vehicleY + terrainVoxelSize / 2 < 0) indY--;
+        if (point.x - vehicleX + terrainVoxelSize / 2 < 0) {indX--;}
+        if (point.y - vehicleY + terrainVoxelSize / 2 < 0) {indY--;}
 
         if (indX >= 0 && indX < terrainVoxelWidth && indY >= 0 && indY < terrainVoxelWidth) {
           terrainVoxelCloud[terrainVoxelWidth * indX + indY]->push_back(point);
@@ -337,12 +351,12 @@ int main(int argc, char ** argv)
         if (
           terrainVoxelUpdateNum[ind] >= voxelPointUpdateThre ||
           laserCloudTime - systemInitTime - terrainVoxelUpdateTime[ind] >= voxelTimeUpdateThre ||
-          clearingCloud) {
+          clearingCloud)
+        {
           pcl::PointCloud<pcl::PointXYZI>::Ptr terrainVoxelCloudPtr = terrainVoxelCloud[ind];
 
           laserCloudDwz->clear();
-          downSizeFilter.setInputCloud(terrainVoxelCloudPtr);
-          downSizeFilter.filter(*laserCloudDwz);
+          terrain_analysis::sampleScanVoxels(downSizeFilter, terrainVoxelCloudPtr, *laserCloudDwz);
 
           terrainVoxelCloudPtr->clear();
           int laserCloudDwzSize = laserCloudDwz->points.size();
@@ -355,7 +369,8 @@ int main(int argc, char ** argv)
               point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
               point.z - vehicleZ < upperBoundZ + disRatioZ * dis &&
               (laserCloudTime - systemInitTime - point.intensity < decayTime || dis < noDecayDis) &&
-              !(dis < clearingDis && clearingCloud)) {
+              !(dis < clearingDis && clearingCloud))
+            {
               terrainVoxelCloudPtr->push_back(point);
             }
           }
@@ -372,149 +387,55 @@ int main(int argc, char ** argv)
         }
       }
 
-      // estimate ground and compute elevation for each point
-      for (int i = 0; i < kPlanarVoxelNum; i++) {
-        planarVoxelElev[i] = 0;
-        planarVoxelConn[i] = 0;
-        planarPointElev[i].clear();
-      }
-
-      int terrainCloudSize = terrainCloud->points.size();
-      for (int i = 0; i < terrainCloudSize; i++) {
-        point = terrainCloud->points[i];
-        float dis = sqrt(
-          (point.x - vehicleX) * (point.x - vehicleX) +
-          (point.y - vehicleY) * (point.y - vehicleY));
-        if (
-          point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
-          point.z - vehicleZ < upperBoundZ + disRatioZ * dis) {
-          int indX =
-            static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-          int indY =
-            static_cast<int>((point.y - vehicleY + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-
-          if (point.x - vehicleX + planarVoxelSize / 2 < 0) indX--;
-          if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
-
-          for (int dX = -1; dX <= 1; dX++) {
-            for (int dY = -1; dY <= 1; dY++) {
-              if (
-                indX + dX >= 0 && indX + dX < planarVoxelWidth && indY + dY >= 0 &&
-                indY + dY < planarVoxelWidth) {
-                planarPointElev[planarVoxelWidth * (indX + dX) + indY + dY].push_back(point.z);
-              }
-            }
-          }
+      const auto support = lidarOdometry ? groundSeed.contact(*lidarOdometry) :
+        terrain_analysis::GroundContact{vehicleX, vehicleY,
+        std::numeric_limits<float>::quiet_NaN()};
+      auto passages = lidarOdometry ? groundSeed.passageReturns(
+        passage_profiles, support,
+        lidarOdometry->header.frame_id, laserCloudTime) : srm27_passage::PassageReturns{};
+      // 优先用当前帧地面锚定，仅对尚未验证的远距通道回退使用滚动点云。
+      passages.registerFloor(laserCloudCrop->points);
+      passages.registerFloor(terrainCloud->points, true);
+      using srm27_passage::PassageReturn;
+      ground.reset(vehicleX, vehicleY, laserCloudTime);
+      for (const auto & sample : terrainCloud->points) {
+        float height;
+        const auto layer = passages.classify(sample.x, sample.y, sample.z, height);
+        if (layer == PassageReturn::general || layer == PassageReturn::floor) {
+          ground.add(sample.x, sample.y, sample.z, systemInitTime + sample.intensity);
         }
       }
+      ground.connect(support.x, support.y, vehicleZ, support.z, vehicleHeight);
+      ground.rememberSupport(laserCloudCrop->points, support);
+      passages.registerFloorFromSupport(ground);
+      passages.observePortalObstacles(laserCloudCrop->points);
 
-      if (useSorting) {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            sort(planarPointElev[i].begin(), planarPointElev[i].end());
-
-            int quantileID = static_cast<int>(quantileZ * planarPointElevSize);
-            if (quantileID < 0)
-              quantileID = 0;
-            else if (quantileID >= planarPointElevSize)
-              quantileID = planarPointElevSize - 1;
-
-            planarVoxelElev[i] = planarPointElev[i][quantileID];
-          }
-        }
-      } else {
-        for (int i = 0; i < kPlanarVoxelNum; i++) {
-          int planarPointElevSize = planarPointElev[i].size();
-          if (planarPointElevSize > 0) {
-            float minZ = 1000.0;
-            int minID = -1;
-            for (int j = 0; j < planarPointElevSize; j++) {
-              if (planarPointElev[i][j] < minZ) {
-                minZ = planarPointElev[i][j];
-                minID = j;
-              }
-            }
-
-            if (minID != -1) {
-              planarVoxelElev[i] = planarPointElev[i][minID];
-            }
-          }
-        }
-      }
-
-      // check terrain connectivity to remove ceiling
-      if (checkTerrainConn) {
-        int ind = planarVoxelWidth * planarVoxelHalfWidth + planarVoxelHalfWidth;
-        if (planarPointElev[ind].size() == 0) planarVoxelElev[ind] = vehicleZ + terrainUnderVehicle;
-
-        planarVoxelQueue.push(ind);
-        planarVoxelConn[ind] = 1;
-        while (!planarVoxelQueue.empty()) {
-          int front = planarVoxelQueue.front();
-          planarVoxelConn[front] = 2;
-          planarVoxelQueue.pop();
-
-          int indX = static_cast<int>(front / planarVoxelWidth);
-          int indY = front % planarVoxelWidth;
-          for (int dX = -10; dX <= 10; dX++) {
-            for (int dY = -10; dY <= 10; dY++) {
-              if (
-                indX + dX >= 0 && indX + dX < planarVoxelWidth && indY + dY >= 0 &&
-                indY + dY < planarVoxelWidth) {
-                ind = planarVoxelWidth * (indX + dX) + indY + dY;
-                if (planarVoxelConn[ind] == 0 && planarPointElev[ind].size() > 0) {
-                  if (fabs(planarVoxelElev[front] - planarVoxelElev[ind]) < terrainConnThre) {
-                    planarVoxelQueue.push(ind);
-                    planarVoxelConn[ind] = 1;
-                  } else if (
-                    fabs(planarVoxelElev[front] - planarVoxelElev[ind]) > ceilingFilteringThre) {
-                    planarVoxelConn[ind] = -1;
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // compute terrain map beyond localTerrainMapRadius
+      // 近场由 terrain_analysis 提供；远场复用同样的分层支撑逻辑。
       terrainCloudElev->clear();
-      int terrainCloudElevSize = 0;
-      for (int i = 0; i < terrainCloudSize; i++) {
-        point = terrainCloud->points[i];
-        float dis = sqrt(
-          (point.x - vehicleX) * (point.x - vehicleX) +
-          (point.y - vehicleY) * (point.y - vehicleY));
-        if (
-          point.z - vehicleZ > lowerBoundZ - disRatioZ * dis &&
-          point.z - vehicleZ < upperBoundZ + disRatioZ * dis && dis > localTerrainMapRadius) {
-          int indX =
-            static_cast<int>((point.x - vehicleX + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-          int indY =
-            static_cast<int>((point.y - vehicleY + planarVoxelSize / 2) / planarVoxelSize) +
-            planarVoxelHalfWidth;
-
-          if (point.x - vehicleX + planarVoxelSize / 2 < 0) indX--;
-          if (point.y - vehicleY + planarVoxelSize / 2 < 0) indY--;
-
-          if (indX >= 0 && indX < planarVoxelWidth && indY >= 0 && indY < planarVoxelWidth) {
-            int ind = planarVoxelWidth * indX + indY;
-            float disZ = fabs(point.z - planarVoxelElev[ind]);
-            if (disZ < vehicleHeight && (planarVoxelConn[ind] == 2 || !checkTerrainConn)) {
-              terrainCloudElev->push_back(point);
-              terrainCloudElev->points[terrainCloudElevSize].x = point.x;
-              terrainCloudElev->points[terrainCloudElevSize].y = point.y;
-              terrainCloudElev->points[terrainCloudElevSize].z = point.z;
-              terrainCloudElev->points[terrainCloudElevSize].intensity = disZ;
-
-              terrainCloudElevSize++;
-            }
+      for (auto sample : terrainCloud->points) {
+        const float distance = std::hypot(sample.x - vehicleX, sample.y - vehicleY);
+        float height;
+        if (distance <= localTerrainMapRadius) {continue;}
+        const double point_age = laserCloudTime - systemInitTime - sample.intensity;
+        const auto layer = passages.classify(sample.x, sample.y, sample.z, height);
+        if (layer == PassageReturn::obstacle) {
+          // 门洞障碍只消费同帧新鲜扫描，避免下坡时历史帧 ZLIO 垂向抖动把旧横梁点误标成持续障碍。
+          if (point_age <= 0.15) {
+            sample.intensity = std::max<double>(height, passage_obstacle_intensity);
+            terrainCloudElev->push_back(sample);
           }
+          continue;
         }
+        // 远场未验证洞口支撑面时无法在厘米余量内分辨横梁与障碍，不封死全局通道。
+        if (layer != PassageReturn::general ||
+          passages.inUnverifiedPortal(sample.x, sample.y) ||
+          !ground.height(sample.x, sample.y, sample.z, height, systemInitTime + sample.intensity) ||
+          height < 0.0f || height >= vehicleHeight)
+        {
+          continue;
+        }
+        sample.intensity = height;
+        terrainCloudElev->push_back(sample);
       }
 
       // merge in local terrain map within localTerrainMapRadius
@@ -539,7 +460,6 @@ int main(int argc, char ** argv)
       pubTerrainCloud->publish(terrainCloud2);
     }
 
-    status = rclcpp::ok();
     rate.sleep();
   }
 

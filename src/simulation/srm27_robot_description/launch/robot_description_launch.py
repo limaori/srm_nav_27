@@ -14,7 +14,7 @@
 
 """发布 SRM 的 robot_description / 静态 TF。
 
-URDF 由 config/srm27_sentry_geometry.yaml 现场生成，与 Gazebo 使用的 SDF
+URDF 由所选几何 YAML 现场生成，默认使用 cos 哨兵，与 Gazebo 使用的 SDF
 同源，避免仿真与实车两份模型各自修改。
 """
 

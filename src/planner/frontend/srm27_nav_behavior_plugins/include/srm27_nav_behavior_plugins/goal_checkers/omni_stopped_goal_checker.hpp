@@ -15,12 +15,15 @@
 #ifndef SRM27_NAV_BEHAVIOR_PLUGINS__GOAL_CHECKERS__OMNI_STOPPED_GOAL_CHECKER_HPP_
 #define SRM27_NAV_BEHAVIOR_PLUGINS__GOAL_CHECKERS__OMNI_STOPPED_GOAL_CHECKER_HPP_
 
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 
 #include "nav2_core/goal_checker.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "std_msgs/msg/header.hpp"
 
 namespace srm27_nav_plugins
 {
@@ -70,10 +73,20 @@ public:
     geometry_msgs::msg::Pose & pose_tolerance, geometry_msgs::msg::Twist & vel_tolerance) override;
 
 private:
+  double xyTolerance() const;
+  bool goalTransformFresh() const;
+
+  using Clock = std::chrono::steady_clock;
+  std::atomic<Clock::time_point> passage_active_until_{Clock::time_point{}};
+  std::atomic<Clock::time_point> passage_approach_until_{Clock::time_point{}};
+  rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr passage_commit_;
+  std::weak_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
+  rclcpp::Clock::SharedPtr clock_;
   bool stateful_{false};
   bool xy_reached_{false};
   geometry_msgs::msg::Point last_goal_;
   double xy_goal_tolerance_{0.25};
+  double passage_xy_tolerance_{0.0};
   double yaw_goal_tolerance_{0.25};
   /// \brief 平动停稳阈值（m/s）；`vx`/`vy` 任一超过它就不算到达。
   double trans_stopped_velocity_{0.25};

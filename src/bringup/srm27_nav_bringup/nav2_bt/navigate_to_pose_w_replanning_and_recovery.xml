@@ -6,15 +6,28 @@
     <RecoveryNode name="NavigateRecovery"
                   number_of_retries="10">
       <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="3.0">
-          <RecoveryNode name="ComputePathToPose"
-                        number_of_retries="3">
-            <ComputePathToPose goal="{goal}"
-                               path="{path}"
-                               planner_id="GridBased"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context"
-                                service_name="global_costmap/clear_entirely_global_costmap"/>
-          </RecoveryNode>
+        <RateController hz="1.0">
+          <ReactiveFallback name="PlanUnlessPassageCommitted">
+            <PassageCommitted goal="{goal}" path="{path}"/>
+            <Sequence>
+              <PreparePathValidation goal="{goal}" planned_goal="{planned_goal}"
+                                     path="{path}" samples="{validation_path}"/>
+              <IsPathValid path="{validation_path}"/>
+            </Sequence>
+            <Sequence>
+              <ComputePathToPose goal="{goal}" path="{candidate_path}" planner_id="GridBased"/>
+              <SetBlackboard value="{candidate_path}" output_key="path"/>
+              <SetBlackboard value="{goal}" output_key="planned_goal"/>
+            </Sequence>
+            <!-- 候选失败仍检查当前局部时域，由控制器继续逐周期复验制动包络。 -->
+            <Sequence>
+              <PreparePathValidation goal="{goal}" planned_goal="{planned_goal}"
+                                     path="{path}" samples="{validation_path}"/>
+              <TruncatePathLocal input_path="{validation_path}" output_path="{local_prefix}"
+                                 distance_forward="3.0" distance_backward="0.0"/>
+              <IsPathValid path="{local_prefix}"/>
+            </Sequence>
+          </ReactiveFallback>
         </RateController>
         <RecoveryNode name="FollowPath"
                       number_of_retries="10">

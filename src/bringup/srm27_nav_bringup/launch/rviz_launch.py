@@ -14,6 +14,7 @@
 
 
 import os
+import re
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -22,6 +23,50 @@ from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+
+def _extract_scale_factors(raw):
+    """从 QT_SCREEN_SCALE_FACTORS 或 QT_SCALE_FACTOR 中解析正浮点缩放系数。"""
+    factors = []
+    for token in re.split(r"[;,]", raw or ""):
+        part = token.split("=", 1)[-1].strip()
+        if not part:
+            continue
+        try:
+            val = float(part)
+        except ValueError:
+            continue
+        if val > 0.0:
+            factors.append(val)
+    return factors
+
+
+def _rviz_additional_env():
+    """锁定 RViz2 的 Qt 像素缩放为 1，避免高分屏缩放引发 Ogre 3D 视口黑帧闪烁。"""
+    if os.environ.get("SRM27_RVIZ_KEEP_QT_SCALE") == "1":
+        return {}
+
+    factors = _extract_scale_factors(os.environ.get("QT_SCREEN_SCALE_FACTORS", ""))
+    factors.extend(_extract_scale_factors(os.environ.get("QT_SCALE_FACTOR", "")))
+    scaled_env = (
+        any(abs(f - 1.0) > 1e-3 for f in factors)
+        or os.environ.get("QT_ENABLE_HIGHDPI_SCALING") == "1"
+        or os.environ.get("PLASMA_USE_QT_SCALING") == "1"
+    )
+    if not scaled_env:
+        return {}
+
+    env = {
+        "QT_SCREEN_SCALE_FACTORS": "",
+        "QT_ENABLE_HIGHDPI_SCALING": "0",
+        "QT_AUTO_SCREEN_SCALE_FACTOR": "0",
+        "PLASMA_USE_QT_SCALING": "0",
+        "QT_SCALE_FACTOR": "1",
+    }
+    max_factor = max(factors) if factors else 1.0
+    if max_factor > 1.05 and "QT_FONT_DPI" not in os.environ:
+        env["QT_FONT_DPI"] = str(int(round(96.0 * min(max_factor, 1.5))))
+    return env
 
 
 def generate_launch_description():
@@ -62,6 +107,7 @@ def generate_launch_description():
         namespace=namespace,
         arguments=["-d", rviz_config_file],
         output="screen",
+        additional_env=_rviz_additional_env(),
         parameters=[{"use_sim_time": use_sim_time}],
         remappings=[
             ("/tf", "tf"),

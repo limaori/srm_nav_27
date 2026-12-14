@@ -171,3 +171,62 @@ TEST(YAstarChainTest, SdfAndSearchAreDeterministic)
     EXPECT_FLOAT_EQ(path_a[i].y(), path_b[i].y());
   }
 }
+
+TEST(YAstarChainTest, SimplifyKeepsOpenCornerClearanceAndPreservesNarrowCorridor)
+{
+  // 40x30 栅格（2.0 m x 1.5 m）：左侧开阔绕墙拐角 + 上方 3 格宽窄通道。
+  constexpr int w = 40;
+  constexpr int h = 30;
+  std::vector<int8_t> data(w * h, 0);
+  // 竖墙 x=18, y=0..14（拐角端点在 (18, 14)）
+  for (int y = 0; y <= 14; ++y) {
+    data[y * w + 18] = 1;
+  }
+  // 3 格宽窄通道：y=22..24 自由，y=21 和 y=25 为墙（x=10..30）
+  for (int x = 10; x <= 30; ++x) {
+    data[21 * w + x] = 1;
+    data[25 * w + x] = 1;
+  }
+
+  YAstar planner;
+  planner.setMap(w, h, kResolution, 0.0f, 0.0f, data);
+  planner.setMaskNumLayers(1);
+  planner.setCostField(0.5f, [](float d) { return 0.5f / (0.1f + d); });
+  planner.initCostMap();
+
+  const auto cellWorld = [](int x, int y) {
+    return Eigen::Vector2f(static_cast<float>(x) * kResolution, static_cast<float>(y) * kResolution);
+  };
+
+  // 1) 开阔区绕拐角：化简后路径点与采样段必须保留搜索阶段离墙余量，不再拉回紧贴拐角 1 格处。
+  auto raw = planner.search(cellWorld(6, 6), cellWorld(32, 6));
+  ASSERT_GE(raw.size(), 2u);
+  auto simplified = planner.simplifyPath(raw, 0.1f);
+  simplified = planner.simplifyPathHypot(simplified);
+  ASSERT_GE(simplified.size(), 2u);
+  const Eigen::Vector2f corner = cellWorld(18, 14);
+  float raw_min_dist = std::numeric_limits<float>::infinity();
+  for (const auto & p : raw) {
+    raw_min_dist = std::min(raw_min_dist, (p - corner).norm());
+  }
+  float min_corner_dist = std::numeric_limits<float>::infinity();
+  for (std::size_t i = 0; i + 1 < simplified.size(); ++i) {
+    EXPECT_FALSE(planner.lineInObsticle(simplified[i], simplified[i + 1]));
+    for (int s = 0; s <= 20; ++s) {
+      const float t = static_cast<float>(s) / 20.0f;
+      const Eigen::Vector2f p = simplified[i] + t * (simplified[i + 1] - simplified[i]);
+      min_corner_dist = std::min(min_corner_dist, (p - corner).norm());
+    }
+  }
+  EXPECT_GE(min_corner_dist, raw_min_dist - 0.015f)
+    << "开阔区化简不应破坏 A* 搜索阶段保持的离墙拐角余量";
+  EXPECT_GE(min_corner_dist, 0.09f)
+    << "开阔区化简不应把路线拉回贴近障碍拐角 1 格处";
+
+  // 2) 窄通道直行段：通道内两端本身代价较高，直行化简应保持简短直线。
+  auto corridor_raw = planner.search(cellWorld(12, 23), cellWorld(28, 23));
+  ASSERT_GE(corridor_raw.size(), 2u);
+  auto corridor_simp = planner.simplifyPath(corridor_raw, 0.1f);
+  corridor_simp = planner.simplifyPathHypot(corridor_simp);
+  EXPECT_EQ(corridor_simp.size(), 2u) << "窄通道直线段应仍能化简为首尾两点";
+}

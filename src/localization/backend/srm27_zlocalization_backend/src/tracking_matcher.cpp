@@ -101,36 +101,49 @@ PriorMapObservation TrackingMatcher::compute(GlobalObservationWork& work) {
 /// 根据似然有效性和物理校正幅度分类先验图观测，并保存地图系测量位姿。
 void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
                                           PriorMapObservation& observation) const {
-    if (!observation.registration.modelValid()) {
+    const auto& registration = observation.registration;
+    observation.measured_map_pose = work.reference.optimized_pose * registration.source_to_target;
+    const Eigen::Matrix4d correction =
+        work.predicted_map_pose.inverse() * observation.measured_map_pose;
+    observation.predicted_translation_delta = correction.block<3, 1>(0, 3).norm();
+    observation.predicted_rotation_delta_rad = rotationAngleFromMatrix(correction);
+    const bool exceeds_correction_cap =
+        !correction.allFinite() ||
+        (config_.tracking.max_translation_correction > 0.0 &&
+         observation.predicted_translation_delta > config_.tracking.max_translation_correction) ||
+        (config_.tracking.max_rotation_correction_rad > 0.0 &&
+         observation.predicted_rotation_delta_rad > config_.tracking.max_rotation_correction_rad);
+    if (!registration.modelValid()) {
+        const bool exhausted_inside_basin =
+            registration.hasSupportedLocalIterate() && !exceeds_correction_cap;
         std::ostringstream reason;
-        if (observation.registration.likelihoodValid()) {
+        if (exhausted_inside_basin) {
+            reason << "prior scan-to-map exhausted iterations within the local-model basin: ";
+        } else if (registration.likelihoodValid()) {
             reason << "prior scan-to-map residual exceeds local-model basin: "
                    << "rmse=" << observation.registration.quality.rmse << " > "
                    << observation.registration.model_validity_rmse_limit << ", ";
         } else {
             reason << "prior scan-to-map cannot construct a pose likelihood: ";
         }
-        reason << qualitySummary(observation.registration.quality);
+        reason << qualitySummary(observation.registration.quality)
+               << ", converged=" << (observation.registration.converged ? "true" : "false")
+               << ", iterations=" << observation.registration.iterations
+               << ", information_rank=" << observation.registration.measurement_information.rank;
         const std::string& invalid_reason =
             observation.registration.measurement_information.invalid_reason;
         if (!invalid_reason.empty()) {
             reason << ", information=" << invalid_reason;
         }
-        observation.evidence.disposition = ObservationDisposition::ModelInvalid;
+        // 迭代预算耗尽时没有可提交的观测。支撑和物理校正幅度都正常，仅跳过当前帧。
+        // 支撑不足或超出局部模型仍走原有恢复流程。
+        observation.evidence.disposition = exhausted_inside_basin ? ObservationDisposition::Unavailable
+                                                                 : ObservationDisposition::ModelInvalid;
         observation.evidence.reason = reason.str();
         return;
     }
 
-    observation.measured_map_pose =
-        work.reference.optimized_pose * observation.registration.source_to_target;
-    const Eigen::Matrix4d correction =
-        work.predicted_map_pose.inverse() * observation.measured_map_pose;
-    observation.predicted_translation_delta = correction.block<3, 1>(0, 3).norm();
-    observation.predicted_rotation_delta_rad = rotationAngleFromMatrix(correction);
-    if ((config_.tracking.max_translation_correction > 0.0 &&
-         observation.predicted_translation_delta > config_.tracking.max_translation_correction) ||
-        (config_.tracking.max_rotation_correction_rad > 0.0 &&
-         observation.predicted_rotation_delta_rad > config_.tracking.max_rotation_correction_rad)) {
+    if (exceeds_correction_cap) {
         std::ostringstream reason;
         reason << "prior scan-to-map physical correction cap: delta_t="
                << observation.predicted_translation_delta
@@ -211,7 +224,7 @@ namespace {
 void reportPriorTracking(const GlobalObservationWork& work,
                          const PriorMapObservation& prior_observation,
                          const GlobalObservationCommit& commit, const Config& config,
-                         double measurement_elapsed_ms) {
+                         double measurement_elapsed_ms, double commit_ms) {
     if (commit.prior_accepted) {
         BACKEND_INFO_STREAM(
             "prior scan-to-map factor accepted: runtime="
@@ -224,7 +237,8 @@ void reportPriorTracking(const GlobalObservationWork& work,
             << ", NIS=" << commit.prior_innovation.nis << "/"
             << commit.prior_innovation.degrees_of_freedom
             << ", p=" << commit.prior_innovation.upper_tail_probability << ", elapsed_ms="
-            << prior_observation.elapsed_ms << ", measurement_ms=" << measurement_elapsed_ms);
+            << prior_observation.elapsed_ms << ", measurement_ms=" << measurement_elapsed_ms
+            << ", commit_ms=" << commit_ms);
     } else if (commit.model_invalid) {
         BACKEND_WARN_STREAM("prior scan-to-map model invalid: runtime="
                             << work.runtime.index << ", " << prior_observation.evidence.reason
@@ -256,13 +270,14 @@ void reportPriorTracking(const GlobalObservationWork& work,
 /// 报告跟踪观测、创新检验和最终图提交的诊断结果。
 void reportTracking(const GlobalObservationWork& work, const PriorMapObservation& prior_observation,
                     const GlobalObservationCommit& commit, const Config& config,
-                    double measurement_elapsed_ms) {
+                    double measurement_elapsed_ms, double commit_ms) {
     if (commit.stale || commit.graph_node_unavailable) {
         return;
     }
 
     if (prior_observation.evidence.configured)
-        reportPriorTracking(work, prior_observation, commit, config, measurement_elapsed_ms);
+        reportPriorTracking(work, prior_observation, commit, config, measurement_elapsed_ms,
+                            commit_ms);
     if (work.uwb) {
         if (commit.uwb_accepted) {
             BACKEND_INFO_STREAM("UWB factor accepted in system transaction: runtime="

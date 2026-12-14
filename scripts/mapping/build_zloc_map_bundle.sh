@@ -31,6 +31,8 @@
 # 参数:
 #       --name <名字>            地图名; 输入 maps/pcd/<名字>_mapframe.pcd,
 #                                输出 maps/pcd/map_bundles/<名字>
+#       --simulation            用仿真车模的 IMU 离地高度、雷达视场和量程，
+#                               输入默认选包含地面的 <名字>_full_mapframe.pcd。
 #       --pcd <路径>             输入地图系点云 (默认 maps/pcd/<名字>_mapframe.pcd)
 #       --out-bundle <绝对路径>  输出地图包目录 (默认 <工作空间>/maps/pcd/map_bundles/<名字>)
 #       --config <路径>          backend 配置; --sc-* 几何参数从这里读, 保证与运行期一致
@@ -61,8 +63,7 @@
 #     所以换配置、换车都不用改命令行。
 #   - 裁剪范围默认取点云包围盒向内缩 --crop-inset: 位姿网格只铺在有点的地方, 边上
 #     没点的区域铺出来的关键帧只会往包里塞空帧。
-#   - 地图包是"按场地生成的大二进制", 已在 .gitignore 里 (/maps/pcd/map_bundles/),
-#     默认不入库; 要版本化请走 Release 附件或 Git LFS。
+#   - 地图包默认留本地，rmuc_2027 / rmul_2027 官方仿真包随场地版本化。
 #   - 这份包只服务 backend 先验定位 (--zloc-backend --zloc-prior)。
 #     small_gicp 重定位 (--reloc) 用的是 maps/pcd/<名字>_mapframe.pcd, 不需要地图包。
 # =============================================================
@@ -99,6 +100,7 @@ MAP_VOXEL="${MAP_VOXEL:-0.15}"
 SCAN_VOXEL="${SCAN_VOXEL:-0.15}"
 FORCE_BUNDLE="${FORCE_BUNDLE:-0}"
 DRY_RUN="${DRY_RUN:-0}"
+SIMULATION=0
 # 裁剪范围: 空 = 按点云包围盒自动推导; 给了任意一个就四个都要给。
 X_MIN=""; X_MAX=""; Y_MIN=""; Y_MAX=""
 
@@ -126,6 +128,7 @@ die() { echo "[错误] $*" >&2; exit 1; }
 # ---------- 命令行参数 ----------
 while [ $# -gt 0 ]; do
   case "$1" in
+    --simulation) SIMULATION=1; shift ;;
     --name)          MAP_NAME="${2:?--name 需要地图名}"; shift 2 ;;
     --pcd)           ZLOC_PCD_IN="${2:?--pcd 需要路径}"; shift 2 ;;
     --out-bundle)    ZLOC_BUNDLE_OUT="${2:?--out-bundle 需要路径}"; shift 2 ;;
@@ -156,6 +159,29 @@ fi
 if [ -n "$MAP_NAME" ] && [ "$MAP_NAME" != "${MAP_NAME%_mapframe}" ]; then
   echo "[提示] --name 结尾的 _mapframe 是多余的, 按 ${MAP_NAME%_mapframe} 处理。" >&2
   MAP_NAME="${MAP_NAME%_mapframe}"
+fi
+
+SIM_SCAN_ARGS=()
+if [ "$SIMULATION" = "1" ]; then
+  if [ "$ZLOC_BACKEND_CONFIG" = "$CONFIG_DEFAULT" ]; then
+    ZLOC_BACKEND_CONFIG="$(dirname "$CONFIG_DEFAULT")/srm27_localization_sim.yaml"
+  fi
+  SIM_SENSOR="$(PYTHONPATH="$WS_DIR/src/simulation/srm27_robot_description:${PYTHONPATH:-}"     python3 - <<'PYCODE'
+import math
+from srm27_robot_description import load_geometry
+lidar = load_geometry()["lidar"]
+print(float(lidar["xyz"][2]), lidar["range_min"], lidar["range_max"],
+      math.degrees(lidar["vertical_min_angle"]), math.degrees(lidar["vertical_max_angle"]),
+      lidar["samples"], lidar["vertical_samples"])
+PYCODE
+)"
+  read -r sim_sensor_z range_min range_max fov_down fov_up azimuth_bins elevation_bins <<< "$SIM_SENSOR"
+  ZLOC_SENSOR_Z="${ZLOC_SENSOR_Z:-$sim_sensor_z}"
+  ZLOC_PCD_IN="${ZLOC_PCD_IN:-$WS_DIR/maps/pcd/${MAP_NAME}_full_mapframe.pcd}"
+  # 用和 Gazebo 相同的角度采样密度，只保留每条方向上的首个回波。
+  SIM_SCAN_ARGS=(--min-distance "$range_min" --max-distance "$range_max"
+                 --fov-down "$fov_down" --fov-up "$fov_up" --occlusion true
+                 --azimuth-bins "$azimuth_bins" --elevation-bins "$elevation_bins")
 fi
 
 if [ -z "$ZLOC_PCD_IN" ]; then
@@ -214,16 +240,21 @@ fi
 # 不如每次从同一份配置里读。
 SC_FIELDS="$(python3 - "$ZLOC_BACKEND_CONFIG" <<'PY' 2>/dev/null || true
 import sys
-try:
-    import yaml
-except Exception:
-    sys.exit(1)
-try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
+from pathlib import Path
+import yaml
+
+def scan_context(path, seen=()):
+    path = path.resolve()
+    if path in seen:
+        raise ValueError(f"配置继承成环: {path}")
+    with path.open(encoding="utf-8") as stream:
         doc = yaml.safe_load(stream) or {}
-except Exception:
-    sys.exit(1)
-sc = ((doc.get("common") or {}).get("scan_context") or {})
+    parent = doc.get("extends")
+    values = scan_context(path.parent / parent, (*seen, path)) if parent else {}
+    values.update((doc.get("common") or {}).get("scan_context") or {})
+    return values
+
+sc = scan_context(Path(sys.argv[1]))
 
 def num(key, default):
     value = sc.get(key, default)
@@ -253,6 +284,9 @@ else
   echo "[警告] 若与实际配置不一致, backend 启动会 FATAL: failed to load Scan Context descriptors。" >&2
 fi
 
+if [ "$SIMULATION" = "1" ]; then
+  SC_LIDAR_HEIGHT="$sim_sensor_z"
+fi
 if [ -z "$ZLOC_SENSOR_Z" ]; then
   ZLOC_SENSOR_Z="$SC_LIDAR_HEIGHT"
 fi
@@ -371,6 +405,7 @@ CMD=( "$TOOL"
   --sc-max-radius "$SC_MAX_RADIUS" --sc-downsample "$SC_DOWNSAMPLE"
   --sc-lidar-height "$SC_LIDAR_HEIGHT"
   --sc-min-bin-points "$SC_MIN_BIN" --sc-augment-count "$SC_AUGMENT"
+  "${SIM_SCAN_ARGS[@]}"
 )
 
 # ---------- 启动摘要 ----------
@@ -447,13 +482,12 @@ cat <<EOF
     map.pcd              $(du -h "$ZLOC_BUNDLE_OUT/map.pcd" 2>/dev/null | cut -f1)
   总计 $(du -sh "$ZLOC_BUNDLE_OUT" 2>/dev/null | cut -f1)
 
-用它跑先验定位 (地图包按名字自动解析, 不用再给路径):
-  ./scripts/bringup/start_real_nav.sh -m $MAP_NAME \\
-    --lio --lio-frontend zlio --zloc-backend --zloc-prior
-
-只想先确认 backend 能加载 (约 10 s, 之后 Ctrl-C):
-  source scripts/setup/env_srm27.sh
-  ros2 launch srm27_zlocalization_backend backend.launch.py mode:=localization \\
-    prior_map:=$ZLOC_BUNDLE_OUT use_rviz:=false
-  看到 "loaded immutable prior: keyframes=$KF_COUNT, descriptor=Scan Context" 即正常。
 EOF
+
+if [ "$SIMULATION" = "1" ]; then
+  printf '仿真先验定位：./scripts/bringup/start_sim_nav.sh -m %q --zloc-map %q\n' \
+    "$MAP_NAME" "$ZLOC_BUNDLE_OUT"
+else
+  printf '实车先验定位：./scripts/bringup/start_real_nav.sh -m %q --lio --zloc-backend --zloc-prior --zloc-map %q\n' \
+    "$MAP_NAME" "$ZLOC_BUNDLE_OUT"
+fi

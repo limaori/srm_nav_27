@@ -412,15 +412,15 @@ TEST(TrajectoryInitializerTest, Initialize_PieceLimitNeverBelowHeadSpeed)
   const Eigen::Vector2d head_velocity(config.max_speed, 0.0);
 
   minco::TrajectoryInitialGuess guess;
-  ASSERT_TRUE(minco::TrajectoryInitializer::initialize(
-    polyline, head_velocity, config, guess, &reason))
+  ASSERT_TRUE(
+    minco::TrajectoryInitializer::initialize(polyline, head_velocity, config, guess, &reason))
     << reason;
   ASSERT_FALSE(guess.speed_limits.empty());
   EXPECT_GE(guess.speed_limits.front(), config.max_speed - 1.0e-9)
     << "起点段上限低于实测速度，边界条件与速度约束自相矛盾";
   // 但弯里的段必须真的降下来（否则等于没有转角降速）。
-  EXPECT_LT(*std::min_element(guess.speed_limits.begin(), guess.speed_limits.end()),
-            config.max_speed);
+  EXPECT_LT(
+    *std::min_element(guess.speed_limits.begin(), guess.speed_limits.end()), config.max_speed);
 }
 
 TEST(TrajectoryInitializerTest, Initialize_TurnVelocityRatioScalesWithSpeedLimit)

@@ -70,7 +70,7 @@ common:
   # 全局地图坐标系名称。
   map_frame: map
   # 后端维护调度周期，单位为秒。
-  maintenance_period: 0.2
+  maintenance_period: 0.05
 prior_map:
   # 是否加载并冻结不可变先验地图；入口 --zloc-prior 显式开启。
   enabled: false
@@ -106,8 +106,9 @@ trajectory:
 registration:
   # 共享点到面配准的输入体素边长，单位为米。
   voxel_resolution: 0.4
-  # 每个配准层允许的最大求解迭代次数。
-  max_iterations: 16
+  # 每层求解预算。稀疏低墙的法向对应会反复更新，16 次耗尽时仍可能未收敛。
+  # 保持原收敛判据，易配准场景仍按步长提前退出。
+  max_iterations: 32
   # 点到目标平面锚点的最大对应距离，单位为米。
   max_correspondence_distance: 1.0
   # 平面邻域最远点允许的最大距离，单位为米；0 表示不限制。

@@ -381,6 +381,7 @@ def generate_launch_description():
         # 刻意不 respawn：前端一旦失败，重启会重置代次与坐标原点而不报错，
         # 比"停下来"危险得多（方案 §4.3 的同类考虑）。
         parameters=[
+            configured_params,
             {"use_sim_time": use_sim_time},
             {"config_file": zlio_config},
             {"input_type": zlio_input_type},
@@ -651,6 +652,7 @@ def generate_launch_description():
     ld.add_action(declare_zlocalization_trajectory_directory_cmd)
 
     # Add the actions to launch all of the localiztion nodes
+    ld.add_action(OpaqueFunction(function=_validate_zlocalization_backend))
     ld.add_action(start_point_lio_node)
     ld.add_action(start_imu_saturation_guard)
     ld.add_action(start_zlio_node)
@@ -659,7 +661,6 @@ def generate_launch_description():
     ld.add_action(load_nodes)
     ld.add_action(load_composable_nodes)
     ld.add_action(load_pcd_localization_node)
-    ld.add_action(OpaqueFunction(function=_validate_zlocalization_backend))
     if start_zlocalization_backend is not None:
         ld.add_action(start_zlocalization_backend)
 

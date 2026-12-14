@@ -107,7 +107,7 @@ Eigen::Matrix4d Registration::solveOnce(const std::vector<PlaneCorrespondence>& 
                                         const double huber_delta,
                                         const double max_correspondence_distance,
                                         PoseHessianAnalysis* analysis, bool* solved,
-                                        PoseLinearSolveReport* report) const {
+                                        PoseLinearSolveReport* report, double step_scale) const {
     Eigen::Matrix<double, 6, 6> information = Eigen::Matrix<double, 6, 6>::Zero();
     Eigen::Matrix<double, 6, 1> gradient = Eigen::Matrix<double, 6, 1>::Zero();
     for (const PlaneCorrespondence& correspondence : correspondences) {
@@ -150,13 +150,14 @@ Eigen::Matrix4d Registration::solveOnce(const std::vector<PlaneCorrespondence>& 
     if (solved != nullptr) {
         *solved = true;
     }
-    return se3Exp(increment);
+    return se3Exp(step_scale * increment);
 }
 
 /// 迭代单层点面配准，保留最终对应和正规方程诊断。
 Registration::LevelRun Registration::runLevel(
     const PreparedLevel& level, const Cloud& source, const Eigen::Matrix4d& initial_guess,
-    const int max_iterations, std::vector<PlaneCorrespondence> correspondences) const {
+    const int max_iterations, std::vector<PlaneCorrespondence> correspondences,
+    const double step_scale) const {
     LevelRun run;
     run.estimate = initial_guess;
     for (int iteration = 0; iteration < std::max(1, max_iterations); ++iteration) {
@@ -170,7 +171,7 @@ Registration::LevelRun Registration::runLevel(
         bool solved = false;
         const Eigen::Matrix4d delta =
             solveOnce(correspondences, level.huber_delta, level.max_correspondence_distance,
-                      nullptr, &solved);
+                      nullptr, &solved, nullptr, step_scale);
         if (!solved) {
             break;
         }
@@ -381,7 +382,20 @@ RegistrationResult Registration::align(const Cloud& source, const Eigen::Matrix4
     LevelRun fine = runLevel(*fine_level_, clean_source, fine_seed, config_.max_iterations,
                              std::move(fine_initial));
     total_iterations += fine.iterations;
+    if (!fine.converged && fine.iterations == config_.max_iterations &&
+        static_cast<int>(fine.correspondences.size()) >= required_support &&
+        residualRmse(fine.correspondences) <= residual_trigger) {
+        // 重建近邻时全步长可能在平面边缘反复切换。只在局部模型内耗尽预算时减半步长重试，
+        // 收敛仍用重建后的对应集和未缩放的最终增量验收。
+        auto damped = runLevel(*fine_level_, clean_source, fine.estimate,
+                               config_.max_iterations, fine.correspondences, 0.5);
+        total_iterations += damped.iterations;
+        if (damped.converged) {
+            fine = std::move(damped);
+        }
+    }
     result.iterations = total_iterations;
+    result.fine_budget_exhausted = !fine.converged && fine.iterations >= config_.max_iterations;
     result.source_to_target = fine.estimate;
     result.quality = evaluateQuality(fine.correspondences, static_cast<int>(clean_source.size()),
                                      fine.hessian_analysis);

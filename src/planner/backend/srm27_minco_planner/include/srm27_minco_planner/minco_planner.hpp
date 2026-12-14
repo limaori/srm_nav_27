@@ -16,6 +16,7 @@
 #define SRM27_MINCO_PLANNER__MINCO_PLANNER_HPP_
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -40,6 +41,7 @@
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
 #include "srm27_nav_planner/yastar_global_planner.hpp"
 #include "tf2_ros/buffer.h"
@@ -112,11 +114,13 @@ private:
 
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double esdf_footprint_offset_{0.0};
 
   // ---- 参数值 ----
   std::string map_frame_{"map"};
   std::string base_frame_{"gimbal_yaw"};
   std::string output_frame_{"odom"};
+  std::string follow_path_topic_;
   std::string smoothed_topic_{"plan_smoothed"};
   std::string odom_topic_{"odometry"};
   std::string trajectory_topic_{"planning/minco_trajectory"};
@@ -140,6 +144,9 @@ private:
 
   // ---- 运行期状态 ----
   mutable std::mutex mutex_;
+  srm27_minco_interfaces::msg::MincoPathRequest::ConstSharedPtr follow_path_request_;
+  double follow_path_received_{-1.0};
+  rclcpp::Subscription<srm27_minco_interfaces::msg::MincoPathRequest>::SharedPtr follow_path_sub_;
   nav_msgs::msg::Path latest_plan_{};    ///< createPlan 的结果（map）
   double latest_plan_stamp_{0.0};
   nav_msgs::msg::Path smoothed_path_{};  ///< smoother_server 的输出（map）
@@ -151,6 +158,7 @@ private:
   std::uint64_t goal_epoch_{0};
   std::uint64_t path_version_{0};
   std::uint64_t map_version_{0};
+  std::shared_ptr<const srm27_map_core::Esdf2D> esdf_;
 
   // 里程计缓存：只用来算速度（位姿一律走 TF，避免两套位姿不一致）
   nav_msgs::msg::Odometry last_odom_{};
@@ -170,6 +178,9 @@ private:
   bool has_result_{false};
   double last_result_stamp_{0.0};
   double last_diagnostics_stamp_{0.0};
+  double last_snapshot_ms_{0.0};
+  double last_esdf_ms_{0.0};
+  bool last_esdf_reused_{false};
 
   // ---- ROS 接口 ----
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr smoothed_sub_;
@@ -182,6 +193,8 @@ private:
 
   // ---- 线程 ----
   std::thread loop_;
+  std::condition_variable plan_ready_;
+  bool plan_pending_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> active_{false};
 };

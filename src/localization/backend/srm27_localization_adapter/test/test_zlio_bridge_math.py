@@ -38,6 +38,7 @@ import sys
 import types
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT / "scripts"))
@@ -53,6 +54,7 @@ from zlio_bridge import (  # noqa: E402
     _joint_gap_motion,
     _quat_inverse,
     _quat_rotate,
+    _registered_scan,
     _yaw_motion,
     _yaw_of,
 )
@@ -577,6 +579,19 @@ def test_mapping_and_nav_share_the_same_pose_body_offset():
             "registered_scan R≈9.6 cm、车位姿 R≈1.8 cm），正式配置应为 false")
 
 
+def test_frame_jump_limits_account_for_a_single_missing_frame():
+    profile = SimpleNamespace(max_frame_jump_pos=1.0, max_frame_jump_yaw=0.5,
+                              frame_jump_reference_period=0.05)
+    assert ZlioBridge._frame_jump_limits(profile, 0.05) == (1.0, 0.5)
+    # 复现 UL 运动与避障过程中实测到的合法位姿时间间隔。
+    for dt, yaw in ((0.09, 0.540), (0.094, 0.578)):
+        _, limit = ZlioBridge._frame_jump_limits(profile, dt)
+        assert 0.5 < yaw < limit
+    assert ZlioBridge._frame_jump_limits(profile, 0.3) == (2.0, 1.0)
+    profile.frame_jump_reference_period = 0.0
+    assert ZlioBridge._frame_jump_limits(profile, 0.094) == (1.0, 0.5)
+
+
 def _make_cloud(rows, frame_id="odom"):
     """`[(x, y, z, intensity), ...]` → PointCloud2；布局与 bridge 输出一致（xyz+intensity）。"""
     from std_msgs.msg import Header
@@ -595,6 +610,30 @@ def _make_cloud(rows, frame_id="odom"):
         ],
         rows,
     )
+
+
+def test_registered_scan_transforms_before_clipping_and_keeps_stamp():
+    from geometry_msgs.msg import TransformStamped
+    from sensor_msgs_py import point_cloud2
+
+    fields = _make_cloud([(0., 0., 0., 0.)]).fields[:3]
+    transform = TransformStamped()
+    transform.header.stamp.sec = 8
+    transform.header.frame_id = "odom"
+    transform.transform.rotation.w = 0.0
+    transform.transform.rotation.x = 1.0
+    transform.transform.translation.z = 0.5
+    local = point_cloud2.create_cloud(transform.header, fields,
+                                      [(1., 2., 0.5), (3., 4., 1.), (5., 6., -1.)])
+    output, removed, total = _registered_scan(local, transform, 0.)
+    points = point_cloud2.read_points_numpy(output)
+    assert output.header == transform.header
+    assert (removed, total) == (1, 3)
+    assert tuple(field.name for field in output.fields) == ("x", "y", "z", "intensity")
+    assert points.tolist() == [[1., -2., 0., 0.], [5., -6., 1.5, 0.]]
+    original = _make_cloud([(1., 2., 0.5, 42.)])
+    transformed, _, _ = _registered_scan(original, transform, None)
+    assert point_cloud2.read_points_numpy(transformed).tolist() == [[1., -2., 0., 42.]]
 
 
 def test_clip_below_drops_floor_reflections_and_keeps_fields():
@@ -722,6 +761,8 @@ def main():
         test_planarize_uses_mount_not_t_off,
         test_pose_body_offset_cancels_the_residual,
         test_mapping_and_nav_share_the_same_pose_body_offset,
+        test_frame_jump_limits_account_for_a_single_missing_frame,
+        test_registered_scan_transforms_before_clipping_and_keeps_stamp,
         test_clip_below_drops_floor_reflections_and_keeps_fields,
         test_clip_below_disabled_is_a_no_op,
         test_clip_below_all_below_gives_empty_cloud,

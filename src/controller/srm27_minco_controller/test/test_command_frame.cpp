@@ -18,10 +18,10 @@
 #include <string>
 #include <vector>
 
-#include "srm27_minco_controller/command_frame.hpp"
-#include "srm27_minco_controller/minco_mpc_controller.hpp"
 #include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_map_core/grid_snapshot.hpp"
+#include "srm27_minco_controller/command_frame.hpp"
+#include "srm27_minco_controller/minco_mpc_controller.hpp"
 
 namespace srm27_minco_controller
 {
@@ -108,8 +108,7 @@ TEST(CommandFrameTest, ResolveAcceptsOnlyTheTwoKnownFrames)
   EXPECT_TRUE(resolveCommandFrame("base_link", "base_link", "base_link_fake", mode, &reason));
   EXPECT_EQ(mode, CommandFrameMode::kRobotBase);
 
-  EXPECT_TRUE(
-    resolveCommandFrame("base_link_fake", "base_link", "base_link_fake", mode, &reason));
+  EXPECT_TRUE(resolveCommandFrame("base_link_fake", "base_link", "base_link_fake", mode, &reason));
   EXPECT_EQ(mode, CommandFrameMode::kOdomAlignedFake);
 
   EXPECT_FALSE(resolveCommandFrame("gimbal_link", "base_link", "base_link_fake", mode, &reason));
@@ -142,8 +141,7 @@ TEST(CommandFrameTest, RobotBaseAtHalfTurn)
 {
   const Eigen::Vector2d v_odom(0.3, -0.2);
   expectVectorNear(
-    velocityInCommandFrame(v_odom, kPi, CommandFrameMode::kRobotBase),
-    Eigen::Vector2d(-0.3, 0.2));
+    velocityInCommandFrame(v_odom, kPi, CommandFrameMode::kRobotBase), Eigen::Vector2d(-0.3, 0.2));
 }
 
 // fake 系命令：输出就是 odom 对齐的平移速度，绝不在这里再乘一次 R(-psi)。
@@ -162,8 +160,8 @@ TEST(CommandFrameTest, FakeFrameOutputComposesToASingleRotation)
 {
   const Eigen::Vector2d v_odom(0.3, 0.2);
   for (const double psi : {0.0, kPi / 2.0, kPi, -kPi / 2.0, -2.4, 0.7}) {
-    const Eigen::Vector2d via_fake = fakeTransform(
-      velocityInCommandFrame(v_odom, psi, CommandFrameMode::kOdomAlignedFake), psi);
+    const Eigen::Vector2d via_fake =
+      fakeTransform(velocityInCommandFrame(v_odom, psi, CommandFrameMode::kOdomAlignedFake), psi);
     const Eigen::Vector2d direct =
       velocityInCommandFrame(v_odom, psi, CommandFrameMode::kRobotBase);
     expectVectorNear(via_fake, direct);
@@ -238,11 +236,11 @@ TEST(ClearanceVelocityTest, ConstraintIsInvariantToFrameRotation)
 {
   const Eigen::Vector2d velocity(1.8, -0.9);
   const Eigen::Vector2d normal(0.2, 0.8);
-  const auto limited = srm27_minco_controller::clearanceLimitedVelocity(
-    velocity, normal, 0.45, 0.38, 7.0, 0.1);
+  const auto limited =
+    srm27_minco_controller::clearanceLimitedVelocity(velocity, normal, 0.45, 0.38, 7.0, 0.1);
   const auto rotated = srm27_minco_controller::clearanceLimitedVelocity(
-    Eigen::Vector2d(-velocity.y(), velocity.x()), Eigen::Vector2d(-normal.y(), normal.x()),
-    0.45, 0.38, 7.0, 0.1);
+    Eigen::Vector2d(-velocity.y(), velocity.x()), Eigen::Vector2d(-normal.y(), normal.x()), 0.45,
+    0.38, 7.0, 0.1);
   EXPECT_LT((rotated - Eigen::Vector2d(-limited.y(), limited.x())).norm(), 1.0e-12);
 }
 
@@ -307,4 +305,3 @@ TEST(BrakingPathTest, CurrentMomentumAllowsAnAlreadySafeSlowerCommand)
     esdf, Eigen::Vector2d::Zero(), command, Eigen::Vector2d(2.6, 0.0), 0.38, 7.0, 0.1);
   EXPECT_NEAR(limited.x(), 0.5, 1.0e-9);
 }
-

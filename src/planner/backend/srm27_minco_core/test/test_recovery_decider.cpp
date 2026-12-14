@@ -40,16 +40,16 @@ constexpr double kResolution = 0.05;
 
 /// \brief 构造一张只有指定障碍块的地图。
 /// \param _block 是否放置障碍，并给出矩形（格坐标，含端点）。
-minco::Esdf2D MakeEsdf(
-  bool _put_block, int _x0 = 0, int _y0 = 0, int _x1 = 0, int _y1 = 0)
+minco::Esdf2D MakeEsdf(bool _put_block, int _x0 = 0, int _y0 = 0, int _x1 = 0, int _y1 = 0)
 {
   std::vector<minco::CellState> cells(
     static_cast<std::size_t>(kSizeX) * static_cast<std::size_t>(kSizeY), minco::CellState::kFree);
   if (_put_block) {
     for (int my = _y0; my <= _y1; ++my) {
       for (int mx = _x0; mx <= _x1; ++mx) {
-        cells[static_cast<std::size_t>(my) * static_cast<std::size_t>(kSizeX) +
-              static_cast<std::size_t>(mx)] = minco::CellState::kOccupied;
+        cells
+          [static_cast<std::size_t>(my) * static_cast<std::size_t>(kSizeX) +
+           static_cast<std::size_t>(mx)] = minco::CellState::kOccupied;
       }
     }
   }
@@ -161,8 +161,8 @@ TEST(RecoveryDecider, TestsIntermediateClearanceRatherThanOnlyEscapeEndpoint)
   // isEscapeSegmentSafe), so the ring search must return a wall-avoiding
   // direction whose reported clearance is the sampled one, not the endpoint.
   EXPECT_FALSE(direction.isApprox(Eigen::Vector2d::UnitX(), 1e-6));
-  EXPECT_TRUE(minco::RecoveryDecider::isEscapeSegmentSafe(
-    esdf, position, position + .4 * direction, 0.0));
+  EXPECT_TRUE(
+    minco::RecoveryDecider::isEscapeSegmentSafe(esdf, position, position + .4 * direction, 0.0));
   EXPECT_GT(clearance, esdf.distanceAt(position.x(), position.y()));
 }
 
@@ -225,12 +225,10 @@ TEST(RecoveryDecider, FailureCountGatesRecovery)
 
   // 开阔地图里净空很大、梯度接近 0 -> 走环形搜索分支，方向一定可解。
   EXPECT_EQ(
-    decider.decide(1.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape),
-    minco::RecoveryDecision::kNone);
+    decider.decide(1.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape), minco::RecoveryDecision::kNone);
   EXPECT_EQ(decider.consecutiveFailures(), 1);
   EXPECT_EQ(
-    decider.decide(1.1, Eigen::Vector2d(5.0, 5.0), esdf, &escape),
-    minco::RecoveryDecision::kNone);
+    decider.decide(1.1, Eigen::Vector2d(5.0, 5.0), esdf, &escape), minco::RecoveryDecision::kNone);
   EXPECT_EQ(decider.consecutiveFailures(), 2);
 
   // 第 3 次跨过门限。
@@ -248,13 +246,12 @@ TEST(RecoveryDecider, InvalidTimeNeverTriggers)
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
 
   EXPECT_EQ(
-    decider.decide(std::numeric_limits<double>::quiet_NaN(), Eigen::Vector2d(5.0, 5.0), esdf,
-      &escape),
+    decider.decide(
+      std::numeric_limits<double>::quiet_NaN(), Eigen::Vector2d(5.0, 5.0), esdf, &escape),
     minco::RecoveryDecision::kNone);
   EXPECT_EQ(decider.consecutiveFailures(), 0);
   EXPECT_EQ(
-    decider.decide(-1.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape),
-    minco::RecoveryDecision::kNone);
+    decider.decide(-1.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape), minco::RecoveryDecision::kNone);
   EXPECT_EQ(decider.consecutiveFailures(), 0);
 }
 
@@ -278,11 +275,14 @@ TEST(RecoveryDecider, CooldownBlocksImmediateReentry)
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
 
   EXPECT_EQ(
-    decider.decide(10.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape), minco::RecoveryDecision::kEscape);
+    decider.decide(10.0, Eigen::Vector2d(5.0, 5.0), esdf, &escape),
+    minco::RecoveryDecision::kEscape);
   // 超时结束（净空仍远低于成功阈值），记录结束时刻。
   const double end_sec = 10.0 + decider.config().window_sec + 0.1;
   Eigen::Vector2d out = Eigen::Vector2d::Zero();
-  EXPECT_EQ(decider.updateRecovery(end_sec, kOpenPosition, esdf, 0.30, &out), minco::RecoveryExit::kTimeout);
+  EXPECT_EQ(
+    decider.updateRecovery(end_sec, kOpenPosition, esdf, 0.30, &out),
+    minco::RecoveryExit::kTimeout);
   EXPECT_FALSE(decider.isRecovering());
 
   // 冷却未到：即使计数立刻回来也不能再进。
@@ -353,9 +353,8 @@ TEST(RecoveryDecider, EscapeDirectionFallsBackToCircularSearchOnFlatGradient)
   minco::RecoveryConfig config;
   Eigen::Vector2d direction = Eigen::Vector2d::Zero();
   double clearance = 0.0;
-  ASSERT_TRUE(
-    minco::RecoveryDecider::planEscapeDirection(
-      esdf, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
+  ASSERT_TRUE(minco::RecoveryDecider::planEscapeDirection(
+    esdf, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
   EXPECT_NEAR(direction.norm(), 1.0, 1e-9);
   EXPECT_TRUE(std::isfinite(clearance));
   EXPECT_GT(clearance, config.escaped_clearance);
@@ -370,15 +369,16 @@ TEST(RecoveryDecider, CircularSearchPrefersTheOnlyOpenGap)
   const auto set_block = [&cells](int _x0, int _y0, int _x1, int _y1) {
     for (int my = _y0; my <= _y1; ++my) {
       for (int mx = _x0; mx <= _x1; ++mx) {
-        cells[static_cast<std::size_t>(my) * static_cast<std::size_t>(kSizeX) +
-              static_cast<std::size_t>(mx)] = minco::CellState::kOccupied;
+        cells
+          [static_cast<std::size_t>(my) * static_cast<std::size_t>(kSizeX) +
+           static_cast<std::size_t>(mx)] = minco::CellState::kOccupied;
       }
     }
   };
   // 机器人位于格 (100,100) => 世界 (5.0, 5.0)。缺口留在 +y。
-  set_block(70, 85, 70, 130);   // 左墙
-  set_block(130, 85, 130, 130); // 右墙
-  set_block(70, 85, 130, 85);   // 下墙
+  set_block(70, 85, 70, 130);    // 左墙
+  set_block(130, 85, 130, 130);  // 右墙
+  set_block(70, 85, 130, 85);    // 下墙
   minco::GridSnapshot snapshot;
   ASSERT_TRUE(
     snapshot.reset(0.0, 0.0, kResolution, kSizeX, kSizeY, cells, /*map_version=*/5u, 20.0));
@@ -391,9 +391,8 @@ TEST(RecoveryDecider, CircularSearchPrefersTheOnlyOpenGap)
   config.search_radius = 0.4;  // 8 格，仍落在口袋内部
   Eigen::Vector2d direction = Eigen::Vector2d::Zero();
   double clearance = 0.0;
-  ASSERT_TRUE(
-    minco::RecoveryDecider::planEscapeDirection(
-      esdf, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
+  ASSERT_TRUE(minco::RecoveryDecider::planEscapeDirection(
+    esdf, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
   EXPECT_GT(direction.y(), 0.9) << "环形搜索没有选到唯一的开口方向";
   EXPECT_NEAR(direction.norm(), 1.0, 1e-9);
 }
@@ -405,9 +404,8 @@ TEST(RecoveryDecider, EscapeDirectionFailsOutsideMap)
   Eigen::Vector2d direction = Eigen::Vector2d::Zero();
   double clearance = 0.0;
   // 完全在地图之外 -> 查询无效 -> 不得给出方向（否则会朝未知方向盲冲）。
-  EXPECT_FALSE(
-    minco::RecoveryDecider::planEscapeDirection(
-      esdf, Eigen::Vector2d(-100.0, -100.0), config, &direction, &clearance));
+  EXPECT_FALSE(minco::RecoveryDecider::planEscapeDirection(
+    esdf, Eigen::Vector2d(-100.0, -100.0), config, &direction, &clearance));
 }
 
 TEST(RecoveryDecider, EscapeDirectionRejectsInvalidEsdf)
@@ -416,9 +414,8 @@ TEST(RecoveryDecider, EscapeDirectionRejectsInvalidEsdf)
   minco::RecoveryConfig config;
   Eigen::Vector2d direction = Eigen::Vector2d::Zero();
   double clearance = 0.0;
-  EXPECT_FALSE(
-    minco::RecoveryDecider::planEscapeDirection(
-      empty, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
+  EXPECT_FALSE(minco::RecoveryDecider::planEscapeDirection(
+    empty, Eigen::Vector2d(5.0, 5.0), config, &direction, &clearance));
 }
 
 TEST(RecoveryDecider, GradientBranchIgnoresSingleSampleOfZeroGradientAtWall)
@@ -448,12 +445,14 @@ TEST(RecoveryDecider, UpdateRecoveryReportsEscapedWhenClearanceRecovers)
 
   Eigen::Vector2d out = Eigen::Vector2d::Zero();
   // 净空仍在阈值以下：继续脱困，速度被回填。
-  EXPECT_EQ(decider.updateRecovery(100.01, kOpenPosition, esdf, 0.30, &out), minco::RecoveryExit::kNone);
+  EXPECT_EQ(
+    decider.updateRecovery(100.01, kOpenPosition, esdf, 0.30, &out), minco::RecoveryExit::kNone);
   EXPECT_NEAR(out.norm(), decider.config().escape_speed, 1e-9);
 
   // 净空恢复：判成功，速度清零。
   out = Eigen::Vector2d(1.0, 1.0);
-  EXPECT_EQ(decider.updateRecovery(100.02, kOpenPosition, esdf, 0.45, &out), minco::RecoveryExit::kEscaped);
+  EXPECT_EQ(
+    decider.updateRecovery(100.02, kOpenPosition, esdf, 0.45, &out), minco::RecoveryExit::kEscaped);
   EXPECT_FALSE(decider.isRecovering());
   EXPECT_NEAR(out.norm(), 0.0, 1e-12);
   EXPECT_EQ(decider.consecutiveFailures(), 0);
@@ -471,10 +470,13 @@ TEST(RecoveryDecider, UpdateRecoveryTimesOutInsideWindowBoundary)
 
   Eigen::Vector2d out = Eigen::Vector2d::Zero();
   // 恰好在窗口边界上仍算在窗口内。
-  EXPECT_EQ(decider.updateRecovery(200.0 + window, kOpenPosition, esdf, 0.30, &out), minco::RecoveryExit::kNone);
+  EXPECT_EQ(
+    decider.updateRecovery(200.0 + window, kOpenPosition, esdf, 0.30, &out),
+    minco::RecoveryExit::kNone);
   // 超出窗口 -> 超时。
   EXPECT_EQ(
-    decider.updateRecovery(200.0 + window + 1e-6, kOpenPosition, esdf, 0.30, &out), minco::RecoveryExit::kTimeout);
+    decider.updateRecovery(200.0 + window + 1e-6, kOpenPosition, esdf, 0.30, &out),
+    minco::RecoveryExit::kTimeout);
   EXPECT_FALSE(decider.isRecovering());
 }
 
@@ -489,7 +491,8 @@ TEST(RecoveryDecider, NonFiniteClearanceNeverCountsAsSuccess)
     minco::RecoveryDecision::kEscape);
   Eigen::Vector2d out = Eigen::Vector2d::Zero();
   EXPECT_EQ(
-    decider.updateRecovery(300.01, kOpenPosition, esdf, std::numeric_limits<double>::quiet_NaN(), &out),
+    decider.updateRecovery(
+      300.01, kOpenPosition, esdf, std::numeric_limits<double>::quiet_NaN(), &out),
     minco::RecoveryExit::kNone);
   EXPECT_TRUE(decider.isRecovering());
 }
@@ -569,9 +572,8 @@ TEST(RecoveryDecider, TraceEscapePathStopsOnceOutOfTheStuckZone)
   const minco::Esdf2D esdf = MakeEsdf(true, 95, 0, 104, kSizeY - 1);
   minco::RecoveryConfig config;
   std::vector<Eigen::Vector2d> path;
-  ASSERT_TRUE(
-    minco::RecoveryDecider::traceEscapePath(
-      esdf, Eigen::Vector2d(5.5, 5.0), config, 0.1, 64, &path));
+  ASSERT_TRUE(minco::RecoveryDecider::traceEscapePath(
+    esdf, Eigen::Vector2d(5.5, 5.0), config, 0.1, 64, &path));
   // 末点净空必须已经超过成功阈值：否则可视化会在卡死区里画出一条悬空的线，
   // 现场会误读成"脱困路径无效"。
   EXPECT_GT(esdf.distanceAt(path.back().x(), path.back().y()), config.escaped_clearance);
@@ -636,8 +638,8 @@ namespace
 /// \brief 让决策器跑完一次完整会话（进入 + 窗口超时退出），留下抑制基准。
 /// \return 进入时的逃逸方向（单位向量）。
 Eigen::Vector2d RunOneSession(
-  minco::RecoveryDecider & _decider, const minco::Esdf2D & _esdf,
-  const Eigen::Vector2d & _position, double _start_sec)
+  minco::RecoveryDecider & _decider, const minco::Esdf2D & _esdf, const Eigen::Vector2d & _position,
+  double _start_sec)
 {
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
   EXPECT_EQ(
@@ -667,10 +669,7 @@ minco::RecoveryDecider MakeShortWindowDecider(double _guard_radius = 0.35)
 /// \brief 墙在 -x 侧（0~0.15 m）：车在其右侧时梯度指向 +x。
 const Eigen::Vector2d kWallSpot(0.6, 5.0);
 /// \brief 同一位置但距离场换成"墙在 +x 侧"：梯度翻向 -x，模拟现场的方向反转。
-minco::Esdf2D MakeWallOnPositiveX()
-{
-  return MakeEsdf(true, 196, 0, kSizeX - 1, kSizeY - 1);
-}
+minco::Esdf2D MakeWallOnPositiveX() { return MakeEsdf(true, 196, 0, kSizeX - 1, kSizeY - 1); }
 
 }  // namespace
 
@@ -686,17 +685,18 @@ TEST(RecoveryDecider, RepeatSuppressedWhenSameSpotAndOppositeDirection)
 
   // 同一处（偏移 5 cm < 0.35 m）、方向相反 -> 抑制。
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
-  const double after_cooldown = 1.0 + decider.config().window_sec +
-    decider.config().cooldown_sec + 0.05;
+  const double after_cooldown =
+    1.0 + decider.config().window_sec + decider.config().cooldown_sec + 0.05;
   EXPECT_EQ(
-    decider.decide(after_cooldown, kWallSpot + Eigen::Vector2d(0.05, 0.0), MakeWallOnPositiveX(),
-      &escape),
+    decider.decide(
+      after_cooldown, kWallSpot + Eigen::Vector2d(0.05, 0.0), MakeWallOnPositiveX(), &escape),
     minco::RecoveryDecision::kRepeatSuppressed);
   EXPECT_FALSE(decider.isRecovering()) << "抑制不得开启会话";
   EXPECT_EQ(decider.repeatSuppressedCount(), 1u);
   EXPECT_EQ(decider.lastTrigger(), std::string("repeat_suppressed"));
   EXPECT_TRUE(escape.isZero()) << "抑制时不得输出逃逸速度";
-  EXPECT_EQ(minco::toString(minco::RecoveryDecision::kRepeatSuppressed), std::string("repeat_suppressed"));
+  EXPECT_EQ(
+    minco::toString(minco::RecoveryDecision::kRepeatSuppressed), std::string("repeat_suppressed"));
 }
 
 TEST(RecoveryDecider, RepeatAllowedWhenRobotMovedAway)
@@ -707,11 +707,11 @@ TEST(RecoveryDecider, RepeatAllowedWhenRobotMovedAway)
 
   // 行为树的 backup 把车推走了 1 m（> repeat_guard_radius）：属于新处境，允许脱困。
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
-  const double after_cooldown = 1.0 + decider.config().window_sec +
-    decider.config().cooldown_sec + 0.05;
+  const double after_cooldown =
+    1.0 + decider.config().window_sec + decider.config().cooldown_sec + 0.05;
   ASSERT_EQ(
-    decider.decide(after_cooldown, kWallSpot + Eigen::Vector2d(1.0, 0.0), MakeWallOnPositiveX(),
-      &escape),
+    decider.decide(
+      after_cooldown, kWallSpot + Eigen::Vector2d(1.0, 0.0), MakeWallOnPositiveX(), &escape),
     minco::RecoveryDecision::kEscape);
   EXPECT_TRUE(decider.isRecovering());
   EXPECT_EQ(decider.repeatSuppressedCount(), 0u);
@@ -725,8 +725,8 @@ TEST(RecoveryDecider, RepeatAllowedWhenDirectionAgrees)
   RunOneSession(decider, wall_negative_x, kWallSpot, 1.0);
 
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
-  const double after_cooldown = 1.0 + decider.config().window_sec +
-    decider.config().cooldown_sec + 0.05;
+  const double after_cooldown =
+    1.0 + decider.config().window_sec + decider.config().cooldown_sec + 0.05;
   ASSERT_EQ(
     decider.decide(after_cooldown, kWallSpot, wall_negative_x, &escape),
     minco::RecoveryDecision::kEscape);
@@ -741,8 +741,8 @@ TEST(RecoveryDecider, RepeatGuardDisabledByZeroRadius)
 
   // 判据被关掉：同一处 + 相反方向也照样脱困。
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
-  const double after_cooldown = 1.0 + decider.config().window_sec +
-    decider.config().cooldown_sec + 0.05;
+  const double after_cooldown =
+    1.0 + decider.config().window_sec + decider.config().cooldown_sec + 0.05;
   EXPECT_EQ(
     decider.decide(after_cooldown, kWallSpot, MakeWallOnPositiveX(), &escape),
     minco::RecoveryDecision::kEscape);
@@ -757,8 +757,8 @@ TEST(RecoveryDecider, SuppressionKeepsFailureCountAndCooldownBehaviour)
   RunOneSession(decider, wall_negative_x, kWallSpot, 1.0);
 
   Eigen::Vector2d escape = Eigen::Vector2d::Zero();
-  const double suppressed_at = 1.0 + decider.config().window_sec +
-    decider.config().cooldown_sec + 0.05;
+  const double suppressed_at =
+    1.0 + decider.config().window_sec + decider.config().cooldown_sec + 0.05;
   ASSERT_EQ(
     decider.decide(suppressed_at, kWallSpot, MakeWallOnPositiveX(), &escape),
     minco::RecoveryDecision::kRepeatSuppressed);
@@ -766,8 +766,7 @@ TEST(RecoveryDecider, SuppressionKeepsFailureCountAndCooldownBehaviour)
   EXPECT_GE(decider.consecutiveFailures(), 1) << "抑制不得清掉失败计数";
   // 冷却以"抑制时刻"为基准继续生效。
   EXPECT_FALSE(decider.shouldStartRecovery(suppressed_at + 0.01));
-  EXPECT_TRUE(
-    decider.shouldStartRecovery(suppressed_at + decider.config().cooldown_sec + 0.01));
+  EXPECT_TRUE(decider.shouldStartRecovery(suppressed_at + decider.config().cooldown_sec + 0.01));
 }
 
 }  // namespace

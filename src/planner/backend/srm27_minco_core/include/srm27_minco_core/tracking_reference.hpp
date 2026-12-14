@@ -131,8 +131,8 @@ public:
   /// \param _has_previous 是否存在上一次进度。
   /// \return 投影得到的进度；轨迹为空时返回 0。
   double projectProgress(
-    const TimedTrajectory & _trajectory, const Eigen::Vector2d & _position, double _previous_progress,
-    bool _has_previous) const;
+    const TimedTrajectory & _trajectory, const Eigen::Vector2d & _position,
+    double _previous_progress, bool _has_previous) const;
 
 private:
   /// \brief 按采样进度列表组装参考。

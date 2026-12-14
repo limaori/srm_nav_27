@@ -75,6 +75,9 @@ public:
   /// \return 快照非法时返回 false，内部状态被清空。
   bool build(const GridSnapshot & _snapshot, const Config & _config);
 
+  /// 中心可达空间的零净空映射到调用方的整车碰撞阈值。
+  bool build(const GridSnapshot & _snapshot, const Config & _config, double _footprint_offset);
+
   /// \brief 用默认配置建立距离场。
   bool build(const GridSnapshot & _snapshot) { return build(_snapshot, Config()); }
 

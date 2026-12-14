@@ -108,3 +108,23 @@ TEST(CostmapAdapterTest, RejectsNullCostmap)
   EXPECT_FALSE(makeGridSnapshot(nullptr, config, 1.0, snapshot, nullptr, &reason));
   EXPECT_FALSE(reason.empty());
 }
+
+TEST(CostmapAdapterTest, IdentityTracksWorldGeometryAndOccupancy)
+{
+  nav2_costmap_2d::Costmap2D costmap(3, 2, 0.5, -1.0, -2.0, 0);
+  CostmapConfig config;
+  GridSnapshot snapshot;
+  std::uint64_t initial = 0;
+  std::uint64_t updated = 0;
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.0, snapshot, &initial));
+  costmap.setCost(1, 0, 253);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.1, snapshot, &updated));
+  EXPECT_EQ(initial, updated);
+  costmap.updateOrigin(-0.5, -2.0);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.2, snapshot, &updated));
+  EXPECT_NE(initial, updated);
+  initial = updated;
+  costmap.setCost(1, 0, 254);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.3, snapshot, &updated));
+  EXPECT_NE(initial, updated);
+}

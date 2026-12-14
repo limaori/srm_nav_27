@@ -17,6 +17,8 @@
 
 #include <behaviortree_cpp/loggers/bt_cout_logger.h>
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -85,7 +87,9 @@ private:
   void initBlackboardDefaults();
   void initRefereeInputs();
   void initNavActionStatus();
+  void initPassageInputs();
   void refreshInputState();
+  void refreshPassageState();
   void stopOutputs();
   void initDynamicParameters();
   void publishSpinDebugState(bool force = false);
@@ -101,6 +105,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr guard_client_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedFuture guard_future_;
+  std::int64_t guard_request_id_{};
+  std::chrono::steady_clock::time_point guard_retry_at_{};
   int64_t last_pose_stamp_ = -1;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
@@ -117,6 +123,8 @@ private:
   int previous_progress_ = -1;
   int previous_remain_ = 0;
   int previous_hp_ = -1;
+  std::chrono::steady_clock::time_point last_passage_state_rx_{};
+  bool has_passage_state_rx_ = false;
 };
 
 }  // namespace srm27_behavior

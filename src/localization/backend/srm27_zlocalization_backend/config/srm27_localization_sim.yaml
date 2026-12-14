@@ -1,17 +1,13 @@
-# 本工作区仿真先验地图定位 profile。
-#
-# 只覆盖“跑起来需要的接线”，算法参数一律沿用 backend.yaml（上游基线）。
-extends: backend.yaml
+# 共用实车恢复预算、累计锚点、角速度屏蔽和二维 TF 投影。
+# 仿真入口从当前车模注入 IMU 安装外参和描述子使用的名义离地高度。
+extends: srm27_localization_real.yaml
 
 common:
-  # 仿真的 ZLIO body_frame / IMU 与雷达同 link，是 front_mid360。
   sensor_frame: front_mid360
 
-recovery:
-  # 恢复幅度预算（backend.yaml 里新增的 2.5 m / 20°）**只在实车 profile 生效**：
-  # 仿真里程计是它自己的 LIO/真值链路，恢复偏差本来就小，而一旦命中就等于给仿真
-  # 基线加了一条新约束、破坏与历史 A/B 的可比性。判据本身由
-  # test/unit/recovery_budget_test.cpp 覆盖；要在仿真里验证这道闸，
-  # 把这里改成非 0（例如 2.5 / 20）即可，不需要改代码。
-  max_translation_correction: 0.0
-  max_rotation_correction_deg: 0.0
+# 同一截面有相距约 0.25 m 的地面和梁底，邻近通道还有另一对侧壁。
+# 限制点面对应及估计法向的邻域，减少相邻表面混入启动与行进中的配准。
+registration:
+  voxel_resolution: 0.12
+  max_correspondence_distance: 0.40
+  max_plane_neighbor_distance: 0.50

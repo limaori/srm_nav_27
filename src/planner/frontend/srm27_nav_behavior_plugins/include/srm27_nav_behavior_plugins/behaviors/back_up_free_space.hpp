@@ -141,6 +141,9 @@ protected:
    *     见 `shouldExitEarly()` 里的说明。
    */
   double queryCurrentClearance(const geometry_msgs::msg::Pose2D & pose);
+  bool loadClearanceField(
+    const geometry_msgs::msg::Pose2D & pose, double radius, bool require_obstacles,
+    srm27_map_core::Esdf2D & field);
 
   /**
    * @brief 提前退出判定：**已经站在正常空地里**就不再盲推满 `backup_dist`。
@@ -201,6 +204,7 @@ protected:
   int esdf_search_samples_;
   /// @brief ESDF 是否把未知区域当作障碍种子。
   bool esdf_unknown_is_seed_;
+  bool allow_escape_from_margin_{false};
   /// @brief 最近一次算出的自身净空（m），诊断用。
   double last_clearance_{0.0};
   /// @brief 最近一次是走环形搜索（梯度退化）还是梯度分支，诊断用。

@@ -433,20 +433,7 @@ void FakeVelTransform::chassisCmdCallback(const geometry_msgs::msg::Twist::Share
 
 void FakeVelTransform::gimbalRateCallback(const geometry_msgs::msg::TwistStamped::SharedPtr msg)
 {
-  const double wz = msg->twist.angular.z;
-  if (!std::isfinite(wz)) {
-    return;
-  }
-  // 时间戳取**消息到达**时刻：协议帧里没有时间字段（方案 §4.4.1 规定 stamp = 收到串口帧
-  // 的时刻），外推区间用节点时钟，两边同轴。
-  const rclcpp::Time now = this->now();
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  rate_history_.push_back({now, wz});
-  rate_sample_count_++;
-  const rclcpp::Time oldest = now - rclcpp::Duration::from_seconds(wz_history_window_);
-  while (!rate_history_.empty() && rate_history_.front().stamp < oldest) {
-    rate_history_.pop_front();
-  }
+  recordMeasuredRate(msg->twist.angular.z, msg->header.stamp);
 }
 
 void FakeVelTransform::imuCallback(const sensor_msgs::msg::Imu::SharedPtr msg)
@@ -462,11 +449,29 @@ void FakeVelTransform::imuCallback(const sensor_msgs::msg::Imu::SharedPtr msg)
     rate_stale_count_++;
     return;
   }
+  recordMeasuredRate(wz, msg->header.stamp);
+}
+
+void FakeVelTransform::recordMeasuredRate(double wz, const builtin_interfaces::msg::Time & stamp)
+{
+  if (!std::isfinite(wz)) {
+    return;
+  }
   const rclcpp::Time now = this->now();
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  rate_history_.push_back({now, wz});
-  rate_sample_count_++;
+  const rclcpp::Time sample_time =
+    (stamp.sec == 0 && stamp.nanosec == 0) ? now : rclcpp::Time(stamp, now.get_clock_type());
   const rclcpp::Time oldest = now - rclcpp::Duration::from_seconds(wz_history_window_);
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  if (!rate_history_.empty() && rate_history_.back().stamp > now &&
+      rate_history_.back().stamp - now > rclcpp::Duration::from_seconds(wz_history_window_)) {
+    rate_history_.clear();
+  }
+  if (sample_time < oldest ||
+      (!rate_history_.empty() && sample_time < rate_history_.back().stamp)) {
+    return;
+  }
+  rate_history_.push_back({sample_time, wz});
+  rate_sample_count_++;
   while (!rate_history_.empty() && rate_history_.front().stamp < oldest) {
     rate_history_.pop_front();
   }
@@ -541,7 +546,7 @@ double FakeVelTransform::integrateMeasuredRate(
     samples.push_back({(sample.stamp - from).seconds(), sample.wz});
   }
   return fake_vel_transform::integrateMeasuredRate(
-    samples, 0.0, (to - from).seconds(), gimbal_rate_timeout_, partial);
+    samples, 0.0, (to - from).seconds(), gimbal_rate_timeout_ + actuation_delay_, partial);
 }
 
 double FakeVelTransform::integrateYawRate(
@@ -654,16 +659,8 @@ void FakeVelTransform::publishTransformedVelocity(const geometry_msgs::msg::Twis
     return;
   }
 
-  // ---- 仿真时间积分外推（2026-11-06）----
-  //
-  //   yaw(now + d) = yaw_odom(stamp) + ∫[stamp−d → now] wz_cmd(s) ds
-  //
-  // d = actuation_delay_：底盘收到指令要过一小段才执行，所以这条 vx/vy 指令真正起作用是
-  // 在 now+d 时刻，需要那个时刻的航向来旋转。积分（而不是"当前 wz × 年龄"）的好处是
-  // 自转起停的加减速段（MINCO max_angular_accel）已经被如实包含在指令序列里。
-  //
-  // 两处必须用**仿真时间**：节点时钟 this->now()（use_sim_time）与 odom.header.stamp。
-  // 墙钟在这里会把 wz（弧度/仿真秒）乘错 1/RTF 倍 —— 实测 RTF≈0.77，即多转约 30%。
+  // 指令角速度尚未执行，按执行延迟平移积分区间；陀螺仪测到的是已发生的运动，
+  // 从里程计时间积分到指令生效时间，末尾缺少的采样用最近一次有效测量保持。
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     const rclcpp::Time now = this->now();
@@ -671,13 +668,15 @@ void FakeVelTransform::publishTransformedVelocity(const geometry_msgs::msg::Twis
     last_wz_integral_ = 0.0;
     predicted_yaw_ = yaw;
     if (has_odom_stamp_) {
-      const rclcpp::Time from =
-        last_odom_stamp_ - rclcpp::Duration::from_seconds(actuation_delay_);
-      if (now > from) {
+      const auto delay = rclcpp::Duration::from_seconds(actuation_delay_);
+      const bool using_commands = yaw_rate_source_ == YawRateSource::kCmdWz;
+      const rclcpp::Time from = using_commands ? last_odom_stamp_ - delay : last_odom_stamp_;
+      const rclcpp::Time to = using_commands ? now : now + delay;
+      if (to > from) {
         bool partial = false;
-        const double integral = integrateYawRate(from, now, partial);
+        const double integral = integrateYawRate(from, to, partial);
         predicted_yaw_ = yaw + integral;
-        extrapolation_span_ = (now - from).seconds();
+        extrapolation_span_ = (to - from).seconds();
         last_wz_integral_ = integral;
         extrapolation_count_++;
         if (partial) {

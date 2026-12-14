@@ -34,7 +34,7 @@ struct MutableMap
 
   std::vector<CellState> cells{kSizeX * kSizeY, CellState::kFree};
 
-  void set(int x, int y, CellState state) { cells[y * kSizeX + x] = state; }
+  void set(int x, int y, CellState state) {cells[y * kSizeX + x] = state;}
 
   GridSnapshot snapshot() const
   {
@@ -136,6 +136,29 @@ TEST(PlannerHelpers, BlockedResolvedGoalFailsInsteadOfJumpingToAnotherCell)
   EXPECT_GT((*next - *first).norm(), .01f);
 }
 
+TEST(PlannerHelpers, BlockedGoalRecoversOnlyToKnownFreeSpaceWithinTheOriginalTolerance)
+{
+  MutableMap builder;
+  for (auto & cell : builder.cells) {
+    cell = CellState::kOccupied;
+  }
+  const Point requested = center(5, 5);
+  builder.set(5, 5, CellState::kFree);
+  StableGoal goal;
+  ASSERT_TRUE(goal.resolve(builder.snapshot(), requested, .4f));
+
+  builder.set(5, 5, CellState::kOccupied);
+  builder.set(4, 5, CellState::kUnknown);
+  builder.set(7, 5, CellState::kFree);
+  EXPECT_FALSE(goal.resolve(builder.snapshot(), requested, .4f, false, .07f));
+  builder.set(6, 5, CellState::kFree);
+  const auto recovered = goal.resolve(builder.snapshot(), requested, .4f, false, .07f);
+  ASSERT_TRUE(recovered);
+  EXPECT_LT((*recovered - center(6, 5)).norm(), 1e-6f);
+  builder.set(5, 5, CellState::kFree);
+  EXPECT_EQ(goal.resolve(builder.snapshot(), requested, .4f, false, .07f), recovered);
+}
+
 TEST(PlannerHelpers, SearchAndSimplificationRetainSubcellEndpoints)
 {
   MutableMap builder;
@@ -150,7 +173,7 @@ TEST(PlannerHelpers, SearchAndSimplificationRetainSubcellEndpoints)
     map.sizeX(), map.sizeY(), static_cast<float>(map.resolution()),
     static_cast<float>(map.originX()), static_cast<float>(map.originY()), mask);
   planner.setMaskNumLayers(1);
-  planner.setCostField(1.f, [](float) { return 0.f; });
+  planner.setCostField(1.f, [](float) {return 0.f;});
   planner.initCostMap();
   const Point start = center(2, 3) + Point(.01f, .005f);
   const Point goal = center(9, 3) + Point(-.008f, -.007f);

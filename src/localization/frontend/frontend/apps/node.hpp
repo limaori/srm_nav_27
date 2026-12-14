@@ -82,7 +82,7 @@ private:
     /// 将完整后验交给独立预测器。
     void commit(const Estimate& estimate);
     /// 收集已就绪的观测结果并发布后验帧。
-    void collect(bool flush = false);
+    void collect(std::optional<Time>& last_watermark, bool flush = false);
     /// 顺序消费传感器事件并汇合停止状态。
     void work();
     /// 发布高频里程计、会话身份和坐标变换。

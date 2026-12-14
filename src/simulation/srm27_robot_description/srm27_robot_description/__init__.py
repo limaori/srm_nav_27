@@ -17,6 +17,7 @@
 几何、安装外参和 URDF/SDF 生成集中在本包，仿真与实车不再各自维护一份模型。
 """
 
+import math
 import os
 
 import yaml
@@ -36,7 +37,9 @@ def get_share_directory():
 
 def get_geometry_file():
     """返回几何参数 YAML 的完整路径。"""
-    return os.path.join(get_share_directory(), "config", "srm27_sentry_geometry.yaml")
+    override = os.getenv("SRM27_SENTRY_GEOMETRY")
+    return override or os.path.join(
+        get_share_directory(), "config", "srm27_sentry_cos_geometry.yaml")
 
 
 def load_geometry(path=None):
@@ -44,3 +47,19 @@ def load_geometry(path=None):
     geometry_file = path or get_geometry_file()
     with open(geometry_file, "r", encoding="utf-8") as handle:
         return yaml.safe_load(handle)
+
+
+def sim_control(geometry):
+    """从唯一车模配置读取仿真执行与制动参数，兼容旧车模。"""
+    control = geometry.get("control", {})
+    reference = load_geometry(os.path.join(
+        get_share_directory(), "config", "srm27_sentry_cos_geometry.yaml"))["control"]
+    values = {}
+    for name, default in reference.items():
+        if name.startswith("sim_"):
+            value = float(control.get(name, default))
+            if not math.isfinite(value) or value < 0.0 or (
+                    value == 0.0 and name not in ("sim_actuation_delay", "sim_reaction_margin")):
+                raise ValueError(f"无效的仿真动力学参数 {name}: {value}")
+            values[name] = value
+    return values

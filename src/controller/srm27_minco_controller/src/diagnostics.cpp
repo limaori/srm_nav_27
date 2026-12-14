@@ -76,9 +76,13 @@ diagnostic_msgs::msg::DiagnosticArray toDiagnosticArray(
 
   std::vector<diagnostic_msgs::msg::KeyValue> & values = status.values;
   addString(values, "planning_result", _diagnostics.planning_result);
+  addString(values, "external_validation_result", _diagnostics.external_validation_result);
   addString(values, "terminal_reason", _diagnostics.terminal_reason);
   addNumber(values, "terminal_speed", _diagnostics.terminal_speed);
   addNumber(values, "esdf_time_ms", _diagnostics.esdf_time_ms);
+  addNumber(values, "costmap_snapshot_ms", _diagnostics.costmap_snapshot_ms);
+  addNumber(values, "esdf_build_ms", _diagnostics.esdf_build_ms);
+  addString(values, "esdf_reused", _diagnostics.esdf_reused ? "true" : "false");
   addNumber(values, "frontend_time_ms", _diagnostics.frontend_time_ms);
   addNumber(values, "pre_time_ms", _diagnostics.pre_time_ms);
   addNumber(values, "finely_time_ms", _diagnostics.finely_time_ms);
@@ -155,8 +159,7 @@ diagnostic_msgs::msg::DiagnosticArray toDiagnosticArray(
   addCount(values, "recovery_command_count", _diagnostics.recovery_command_count);
   addCount(values, "recovery_stale_abort_count", _diagnostics.recovery_stale_abort_count);
   addCount(
-    values, "recovery_repeat_suppressed_count",
-    _diagnostics.recovery_repeat_suppressed_count);
+    values, "recovery_repeat_suppressed_count", _diagnostics.recovery_repeat_suppressed_count);
   addNumber(values, "recovery_entry_clearance", _diagnostics.recovery_entry_clearance);
   addNumber(values, "recovery_clearance", _diagnostics.recovery_clearance);
   addNumber(values, "recovery_direction_x", _diagnostics.recovery_direction_x);

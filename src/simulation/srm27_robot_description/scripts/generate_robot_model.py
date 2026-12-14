@@ -39,7 +39,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--geometry",
         default=None,
-        help="几何参数 YAML 路径，默认使用包内 config/srm27_sentry_geometry.yaml",
+        help="几何 YAML 路径，默认读取 SRM27_SENTRY_GEOMETRY 或包内 cos 哨兵配置",
     )
     parser.add_argument("--output", default=None, help="输出文件，缺省打印到标准输出")
     parser.add_argument(

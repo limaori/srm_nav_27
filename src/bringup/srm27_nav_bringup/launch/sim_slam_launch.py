@@ -92,7 +92,7 @@ def generate_launch_description():
                 "namespace", default_value="red_standard_robot1", description="机器人命名空间"
             ),
             DeclareLaunchArgument(
-                "world", default_value="rmuc_2025", description="Gazebo 世界名（仅用于透传）"
+                "world", default_value="", description="Gazebo 世界名（仅用于透传）"
             ),
             DeclareLaunchArgument(
                 "params_file",
