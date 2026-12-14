@@ -147,6 +147,9 @@
 #                                 不显示二维地图与代价地图
 #       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
 #       --gui / --no-gui          Gazebo 是否带 GUI (默认带)
+#       --sim-config <路径>       仿真场景配置 (世界/出生点/速度执行), 默认包内
+#                                 config/srm_sim.yaml。换地图场景时用, 例如
+#                                 maps/227to219_1125/simulation/sim.yaml
 #       --run / --no-run          Gazebo 是否直接开始运行 (默认直接运行, 即 gz sim -r;
 #                                 --no-run 则保持暂停等你点播放)
 #       --smoother / --no-smoother velocity_smoother 是否串联 (默认串联)
@@ -254,6 +257,8 @@ BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
 BEHAVIOR_PATTERN='[s]rm27_behavior_launch\.py|[s]rm27_behavior_server'
 MAP_NAME="${MAP_NAME:-}"
+# 场景配置 (世界/出生点/速度执行)。留空 = 包内 config/srm_sim.yaml。
+SIM_CONFIG_FILE="${SIM_CONFIG_FILE:-}"
 MAP_FILE="${MAP:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
 PARAMS_FILE_GIVEN=0
@@ -344,6 +349,7 @@ while [ $# -gt 0 ]; do
     --rviz)       USE_RVIZ="True"; shift ;;
     --no-rviz)    USE_RVIZ="False"; shift ;;
     --rviz-config) RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
+    --sim-config)  SIM_CONFIG_FILE="${2:?--sim-config 需要仿真场景配置路径}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
     --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
@@ -607,9 +613,19 @@ SIM_SHARE="$SIM_SRC"
 if [ ! -f "$SIM_SHARE/config/srm_sim.yaml" ]; then
   SIM_SHARE="$WS_DIR/install/srm27_gazebo_simulator/share/srm27_gazebo_simulator"
 fi
-SCENE_RESOLVER="$SIM_SRC/srm27_gazebo_simulator/scene.py"
-if [ ! -f "$SCENE_RESOLVER" ]; then
-  SCENE_RESOLVER="$(bash -c "source '$WS_DIR/install/setup.bash'; python3 -c 'import srm27_gazebo_simulator.scene as scene; print(scene.__file__)'")"
+# --sim-config: 地图自带场景时以它为准 (世界/出生点/速度执行一起换)。
+if [ -n "$SIM_CONFIG_FILE" ]; then
+  if [ ! -f "$SIM_CONFIG_FILE" ]; then
+    echo "[错误] --sim-config 指定的文件不存在: $SIM_CONFIG_FILE" >&2
+    exit 1
+  fi
+  SIM_CONFIG="$(readlink -f "$SIM_CONFIG_FILE")"
+fi
+GZ_WORLD=""
+if [ -f "$SIM_CONFIG" ]; then
+  GZ_WORLD="$(sed -n 's/^world:[[:space:]]*//p' "$SIM_CONFIG" | head -n 1)"
+  GZ_WORLD="${GZ_WORLD%\"}"; GZ_WORLD="${GZ_WORLD#\"}"
+  GZ_WORLD="${GZ_WORLD%\'}"; GZ_WORLD="${GZ_WORLD#\'}"
 fi
 SCENE_SELECTION="$(python3 "$SCENE_RESOLVER" "$SIM_SHARE" "$MAPS_DIR" "$MAP_DIR" \
   --world "$WORLD_FROM_USER" --map "${MAP_FILE:-$MAP_NAME}" \
@@ -1032,7 +1048,7 @@ cleanup_orphaned_gazebo() {
 }
 
 # ---------- 启动前清理残留 ----------
-# 每次启动前依次跑 kill_nav.sh / kill_gzb.sh / kill_rviz.sh: 上一次异常退出留下的
+# 每次启动前依到 srm27_passage 而失次跑 kill_nav.sh / kill_gzb.sh / kill_rviz.sh: 上一次异常退出留下的
 # Gazebo (以及它的 /clock bridge) 和 RViz 不清掉, 会和这次启动的仿真抢 /clock、抢
 # RViz 窗口; Nav2 导航栈不清掉则更隐蔽 —— launch 会被下面的 start_once 判为"已在运行"
 # 而跳过, 于是节点继续用**旧参数**(膨胀半径/限速都是 configure 期读的)跑。
@@ -1190,11 +1206,12 @@ prekill_leftovers
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
-
-if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
-  SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
+SIM_CONFIG_ARG=""
+if [ -n "$SIM_CONFIG_FILE" ]; then
+  SIM_CONFIG_Q="$(printf '%q' "$SIM_CONFIG")"
+  SIM_CONFIG_ARG=" config_file:=${SIM_CONFIG_Q}"
 fi
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw${SIM_CONFIG_ARG}"
 
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p "$(dirname "$GAZEBO_LOCK_FILE")"
@@ -1701,7 +1718,7 @@ def path_reachable(gx_try, gy_try):
     直接发 NavigateToPose 再"看车有没有动"不可靠 —— 规划失败时行为树会做
     BackUpFreeSpace 恢复（车会后退 ~0.4 m），看起来像"动了"。
     """
-    planner = ActionClient(node, ComputePathToPose, topic("compute_path_to_pose"))
+    planner = Act到 srm27_passage 而失ionClient(node, ComputePathToPose, topic("compute_path_to_pose"))
     if not planner.wait_for_server(timeout_sec=10.0):
         return None
     probe = ComputePathToPose.Goal()
