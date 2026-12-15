@@ -5,6 +5,7 @@ from collections import defaultdict
 import csv
 import gzip
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -174,20 +175,38 @@ def fault_score(events, injected, automatic):
                 resume_s=times['resumed'] - injected if 'resumed' in times else None)
 
 
+class CloudAges:
+    """A cloud may precede the truth packet advancing Trace.now past its source stamp."""
+    def __init__(self):
+        self.pending = []
+        self.latest = {}
+
+    def add(self, event):
+        if event['points'] and event['t'] > 0:
+            heapq.heappush(self.pending, (event['t'], event['name']))
+
+    def at(self, t):
+        while self.pending and self.pending[0][0] <= t:
+            stamp, name = heapq.heappop(self.pending)
+            self.latest[name] = max(stamp, self.latest.get(name, 0))
+        return {name: t - stamp for name, stamp in self.latest.items()}
+
+
 def telemetry(events, hz, require_backend=False):
-    truth, poses, clouds, requests = {}, {}, {}, {}
+    truth, poses, clouds, requests = {}, {}, CloudAges(), {}
     metrics = defaultdict(list)
     errors = []
     states = []
     last = None
     counters = defaultdict(int)
-    wall_start = sim_start = wall_end = None
+    wall_start = sim_start = wall_end = sim_end = None
     for e in events:
         t, kind = e['sim'], e['event']
-        if 'wall' in e:
+        # Trace.now is zero until the first truth packet, even in a running world.
+        if 'wall' in e and t > 0:
             if wall_start is None:
                 wall_start, sim_start = e['wall'], t
-            wall_end = e['wall']
+            wall_end, sim_end = e['wall'], t
         if last is not None and t < last:
             errors.append('clock_rewind')
         last = t
@@ -197,9 +216,8 @@ def telemetry(events, hz, require_backend=False):
             poses[e['stamp']] = np.asarray(e['xy'])
         elif kind == 'localization_state':
             states.append(e['status'])
-        elif kind == 'cloud' and e['points'] and 0 < e['t'] <= t:
-            name = e['name']
-            clouds[name] = max(clouds.get(name, 0), e['t'])
+        elif kind == 'cloud':
+            clouds.add(e)
         elif kind == 'request':
             requests[e['epoch'], e['version']] = t
         elif kind == 'trajectory':
@@ -215,15 +233,15 @@ def telemetry(events, hz, require_backend=False):
                 if key.endswith('_ms') and float(value) > 0:
                     metrics[f'{kind}/{key}'].append(float(value))
             if kind == 'controller':
-                for name, stamp in clouds.items():
-                    metrics[f'age/{name}_s'].append(t - stamp)
+                for name, age in clouds.at(t).items():
+                    metrics[f'age/{name}_s'].append(age)
     position = error_metrics(truth, poses)
     control = metrics['controller/total_control_time_ms']
     if not control or not position['xy_m']['n'] or not metrics['age/raw_s']:
         errors.append('missing_control_truth_pose_or_raw_cloud')
     if require_backend and not states:
         errors.append('missing_backend')
-    rtf = ((last - sim_start) / (wall_end - wall_start)
+    rtf = ((sim_end - sim_start) / (wall_end - wall_start)
            if wall_end is not None and wall_end > wall_start else None)
     return dict(errors=sorted(set(errors)), position=position, sampled_counts=dict(counters), rtf=rtf,
                 samples={key: stats(val) for key, val in metrics.items()},

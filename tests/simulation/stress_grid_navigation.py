@@ -342,12 +342,12 @@ class Trace:
             self.diags[values.get("planning_result", status.message)] += 1
             if "external_validation_result" in values:
                 self.external_validation_results[values["external_validation_result"]] += 1
-            self.event("controller", values=values)
+            self.event("controller", stamp=stamp(message), values=values)
 
     def planner_diagnostic(self, message):
         for status in message.status:
             values = {kv.key: kv.value for kv in status.values}
-            self.event("planner", values=values)
+            self.event("planner", stamp=stamp(message), values=values)
 
     def transform_diagnostic(self, message):
         for status in message.status:
@@ -923,7 +923,9 @@ def main():
                 or xmin >= xmax or width <= 0.0):
             parser.error("--require-passage requires route mode and valid section dimensions")
     name = args.scene.parent.name
-    routes = json.loads(Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
+    # Explicit route goals do not require a canned patrol/obstacle fixture.
+    routes = {} if args.mode == "route" else json.loads(
+        Path(__file__).with_name("grid_stress_routes.json").read_text())[name]
     spawn_data = json.loads((args.scene / "goals.json").read_text())["spawn"]
     args.output.mkdir(parents=True, exist_ok=True)
     if args.run_metadata or args.snapshot or args.require_backend:
@@ -937,7 +939,8 @@ def main():
     to_pose = ActionClient(node, NavigateToPose, trace.ns + "navigate_to_pose")
     through = ActionClient(node, NavigateThroughPoses, trace.ns + "navigate_through_poses")
     backup = ActionClient(node, BackUp, trace.ns + "backup")
-    result = {"map": name, "mode": args.mode, "speed_limit_mps": args.speed_limit}
+    result = {"map": name, "mode": args.mode, "speed_limit_mps": args.speed_limit,
+              "trace_start_monotonic": trace.start_wall}
     contact_monitor = None
     contact_path = args.output / "chassis-contacts.log"
     try:
