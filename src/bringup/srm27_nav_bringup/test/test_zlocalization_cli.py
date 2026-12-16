@@ -75,8 +75,9 @@ class BackendCliTest(unittest.TestCase):
                         self.assertIn('use_zlocalization_backend:=False', result.stdout)
                     else:
                         self.assertIn('use_zlocalization_backend:=True', result.stdout)
-                        self.assertIn('zlocalization_prior_enabled:=1', result.stdout)
-                        self.assertIn(f'/maps/pcd/map_bundles/{name}', result.stdout)
+                        self.assertIn('robot_model:=legacy', result.stdout)
+                        self.assertIn('zlocalization_prior_enabled:=0', result.stdout)
+                        self.assertNotIn('zlocalization_prior_map:=', result.stdout)
                         self.assertIn('gimbal_driver:=external', result.stdout)
 
         for conflict in ('--gicp', '--lio', '--zloc-backend'):

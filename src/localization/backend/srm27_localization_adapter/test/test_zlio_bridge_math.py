@@ -382,6 +382,23 @@ def _anchor_scope(**overrides):
 FIRST_STAMP = Time(nanoseconds=2_000_000_000)
 
 
+def test_tilted_imu_gap_uses_mount_axis_and_lever_arm():
+    for roll in (-30.0, 0.0, 30.0):
+        mount = _Rigid(quat_from_rpy(math.radians(roll), 0.0, 1.1), (0.12, -0.06, 0.08))
+        scope = _anchor_scope(mount=mount, epoch_anchor_imu_buffer_ns=3_000_000_000)
+        x, y, z = _quat_rotate(mount.inverse().q, (0.0, 0.0, -0.5))
+        for stamp in range(0, 2_000_000_001, 100_000_000):
+            msg = types.SimpleNamespace(
+                header=types.SimpleNamespace(stamp=Time(nanoseconds=stamp).to_msg()),
+                angular_velocity=types.SimpleNamespace(x=x, y=y, z=z))
+            ZlioBridge._on_imu(scope, msg)
+        delta, _ = scope._imu_gap_motion(FIRST_STAMP)
+        expected = _yaw_motion(-1.0) * mount
+        actual = mount * delta
+        assert angle_between(actual, expected) < 1e-7
+        assert max(abs(a - b) for a, b in zip(actual.t, expected.t)) < 1e-9
+
+
 def test_anchor_prefers_the_imu_integral():
     """IMU 覆盖断流区间时，锚定必须按 IMU 积分补，而不是退回关节角。"""
     scope = _anchor_scope(
@@ -755,6 +772,7 @@ def main():
         test_imu_gap_yaw_needs_coverage,
         test_imu_gap_yaw_is_zero_for_an_empty_interval,
         test_epoch_anchor_with_imu_compensation_covers_the_measured_gap,
+        test_tilted_imu_gap_uses_mount_axis_and_lever_arm,
         test_anchor_prefers_the_imu_integral,
         test_anchor_falls_back_to_the_joint_when_the_imu_hole_is_too_big,
         test_anchor_frozen_when_both_sources_are_missing,

@@ -43,6 +43,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import xacro
+from srm27_robot_description import load_geometry
+from srm27_robot_description.model_builder import urdf_mappings
 import yaml
 from ament_index_python.packages import get_package_share_directory
 
@@ -208,10 +210,10 @@ def lidar_mounting(robot, base_link, lidar_link):
             if inverted:
                 # T(link <- neighbor) = inverse(T(neighbor <- link))
                 step_quaternion = _quaternion_inverse(_quaternion_from_rpy(*rpy))
-                step_position = _rotate(step_quaternion, [-value for value in xyz])
+                xyz = _rotate(step_quaternion, [-value for value in xyz])
             else:
                 step_quaternion = _quaternion_from_rpy(*rpy)
-                step_position = _rotate(orientation, xyz)
+            step_position = _rotate(orientation, xyz)
             queue.append((
                 neighbor,
                 [position[i] + step_position[i] for i in range(3)],
@@ -222,11 +224,11 @@ def lidar_mounting(robot, base_link, lidar_link):
 
 def _quaternion_inverse(quaternion):
     """单位四元数的逆（共轭）。"""
-    w, x, y, z = quaternion
+    x, y, z, w = quaternion
     norm = w * w + x * x + y * y + z * z
     if norm <= 0.0:
         raise ValueError("退化四元数")
-    return (w / norm, -x / norm, -y / norm, -z / norm)
+    return (-x / norm, -y / norm, -z / norm, w / norm)
 
 
 def as_bool(value, default=False):
@@ -247,6 +249,14 @@ def as_bool(value, default=False):
     if text in ("false", "0", "no", "off", "", "none"):
         return False
     raise ValueError("无法解析成布尔值: %r" % (value,))
+
+
+def real_geometry(lidar_xyz="", lidar_rpy=""):
+    geometry = load_geometry(real=True)
+    for key, text in (("xyz", lidar_xyz), ("rpy", lidar_rpy)):
+        if str(text).strip():
+            geometry["lidar"][key] = parse_triplet(text, "lidar_" + key)
+    return geometry
 
 
 def build_description(
@@ -286,22 +296,11 @@ def build_description(
         raise ValueError(
             f"gimbal_joint_type 只能是 revolute/fixed，收到 {gimbal_joint_type!r}"
         )
-    mappings = {
-        "root_frame": "base_link",
-        "wheel_joint_type": "fixed",
-        "gimbal_joint_type": gimbal_joint_type,
-        "gimbal_is_root": "true" if gimbal_is_root else "false",
-        "lidar_link_name": lidar_link_name,
-    }
-    if str(lidar_xyz).strip():
-        position = parse_triplet(lidar_xyz, "lidar_xyz")
-        mappings["lidar_xyz"] = " ".join(repr(value) for value in position)
-    if str(lidar_rpy).strip():
-        roll, pitch, yaw = parse_triplet(lidar_rpy, "lidar_rpy")
-        mappings["lidar_roll"] = repr(roll)
-        mappings["lidar_pitch"] = repr(pitch)
-        mappings["lidar_yaw"] = repr(yaw)
-
+    mappings = urdf_mappings(real_geometry(lidar_xyz, lidar_rpy), gimbal_is_root=gimbal_is_root)
+    mappings.update(
+        wheel_joint_type="fixed", gimbal_joint_type=gimbal_joint_type,
+        lidar_link_name=lidar_link_name, lidar_scan_offset_z="0.0",
+    )
     imu_translation = load_imu_translation(params_file)
     robot_xml = xacro.process_file(str(robot_model_path()), mappings=mappings).toxml()
     robot = ET.fromstring(robot_xml)

@@ -6,7 +6,7 @@ Then open http://127.0.0.1:8765/.
 Only a typed, allow-listed configuration is accepted; the browser never sends a shell command.
 """
 from __future__ import annotations
-import atexit, json, math, os, re, shlex, signal, subprocess, tempfile, threading, time
+import atexit, json, math, os, re, shlex, signal, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -81,6 +81,7 @@ PCD_PKG_REAL_DIRS = (
     ROOT / "install/srm27_nav_bringup/share/srm27_nav_bringup/pcd/real",
     ROOT / "src/bringup/srm27_nav_bringup/pcd/real",
 )
+ROBOT_MODELS = ("legacy", "cos")
 FRONTENDS = {"zlio", "point_lio"}
 BACKENDS = {"none", "small_gicp", "zloc_backend"}
 PLANNERS = {"theta_star", "yastar"}
@@ -555,8 +556,31 @@ def behavior_trees():
             names.update(p.stem for p in d.glob("*.xml") if p.stem != "models")
     return sorted(names)
 
+def validate_model_prior(c, bundle):
+    # 启动服务不依赖 ROS 环境；直接复用描述包中的 YAML 和描述子校验。
+    description = str(ROOT / "src/simulation/srm27_robot_description")
+    if description not in sys.path:
+        sys.path.insert(0, description)
+    from srm27_robot_description import check_prior_height, load_geometry, scan_context_height
+
+    real = c["mode"] == "real"
+    geometry = load_geometry(model=c.get("robot_model", "legacy"), real=real)
+    if real and "real_scan_context_height" not in geometry["lidar"]:
+        # 未标定的实车需在 ROS 启动时结合实际 livox_imu TF 校验。
+        return
+    check_prior_height(bundle, scan_context_height(geometry, real=real))
+
+
+def selected_backend(c):
+    if not c.get("backend_enabled", True):
+        return "none"
+    zlio = c.get("localization_mode", "lio") == "lio" and c.get("localization_frontend", "zlio") == "zlio"
+    return clean(c.get("localization_backend"), "zloc_backend" if zlio else "none")
+
+
 def validate(c):
     if not isinstance(c, dict): raise ValueError("配置必须是 JSON 对象")
+    if c.get("robot_model", "legacy") not in ROBOT_MODELS: raise ValueError("机器人模型不支持")
     mode, task = clean(c.get("mode")), clean(c.get("task"))
     if mode not in {"sim", "real"}: raise ValueError("mode 只能是 sim 或 real")
     if task not in {"mapping", "navigation"}: raise ValueError("task 只能是 mapping 或 navigation")
@@ -579,8 +603,7 @@ def validate(c):
         raise ValueError(f"地图不在允许列表: {map_name or '(空)'}")
     locmode = clean(c.get("localization_mode"), "lio")
     if locmode not in {"ground_truth", "lio"}: raise ValueError("定位模式不支持")
-    backend_enabled = bool(c.get("backend_enabled", True))
-    backend = clean(c.get("localization_backend"), "none") if backend_enabled else "none"
+    backend = selected_backend(c)
     if backend not in BACKENDS: raise ValueError("定位后端不支持")
     optimization = clean(c.get("backend_optimization"), "none")
     if optimization not in OPTIMIZATIONS: raise ValueError("后端优化选项不支持")
@@ -597,10 +620,13 @@ def validate(c):
     elif backend == "zloc_backend":
         if frontend != "zlio":
             raise ValueError("Z-Localization backend 当前要求 ZLIO 前端")
-        if optimization in {"prior", "prior_loop"} and resolve_zloc_map(c.get("zloc_prior_map")) is None:
-            raise ValueError(
-                "Z-Localization 先验约束需要选择有效的先验地图包"
-                "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
+        if optimization in {"prior", "prior_loop"}:
+            bundle = resolve_zloc_map(c.get("zloc_prior_map"))
+            if bundle is None:
+                raise ValueError(
+                    "Z-Localization 先验约束需要选择有效的先验地图包"
+                    "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
+            validate_model_prior(c, bundle)
     planner = clean(c.get("planner_frontend"), "yastar")
     if planner not in PLANNERS: raise ValueError("规划前端不支持")
     if clean(c.get("planner_backend"), "minimum_snap") not in SMOOTHERS: raise ValueError("规划后端不支持")
@@ -621,13 +647,15 @@ def validate(c):
 def build_command(c):
     validate(c)
     mode, task = c["mode"], c["task"]
+    common = ["--robot-model", c.get("robot_model", "legacy")]
+    if mode == "sim":
+        common.append("--gui" if c.get("gazebo_gui", True) else "--no-gui")
     if task == "mapping":
         name = clean(c.get("mapping_name"), clean(c.get("map"), "mapping"))
         if mode == "sim":
             world = clean(c.get("world"), clean(c.get("map"), "rmul_2027"))
             # 仿真建图固定使用 Point-LIO，脚本没有 --lio-frontend 参数。
             argv = [str(SCRIPT / "start_sim_slam.sh"), "-w", world]
-            if not c.get("gazebo_gui", False): argv.append("--no-gui")
             if not c.get("rviz", True): argv.append("--no-rviz")
         else:
             argv = [str(SCRIPT / "start_real_slam.sh"), "--lio-frontend",
@@ -636,12 +664,12 @@ def build_command(c):
             if not c.get("start_chassis", False): argv.append("--no-chassis")
             if c.get("record_bag"): argv += ["--record-bag"]
             if c.get("save_pcd"): argv += ["--save-pcd"]
-        return argv
+        return argv + common
     sim = mode == "sim"
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
     locmode = c.get("localization_mode", "lio")
     frontend = c.get("localization_frontend", "zlio")
-    backend = c.get("localization_backend", "none") if c.get("backend_enabled", True) else "none"
+    backend = selected_backend(c)
     optimization = c.get("backend_optimization", "none")
     if locmode == "ground_truth":
         # 真值模式不启动 LIO，也不能带 --lio-frontend（start_sim_nav.sh 直接拒绝）。
@@ -679,12 +707,10 @@ def build_command(c):
     else:
         argv += ["--behavior", clean(c.get("behavior_tree"), c["map"])]
     if not c.get("rviz", True): argv += ["--no-rviz"]
-    if sim:
-        if not c.get("gazebo_gui", False): argv += ["--no-gui"]
-    else:
+    if not sim:
         if not c.get("start_chassis", False): argv += ["--no-chassis"]
         if not c.get("joy", False): argv += ["--no-joy"]
-    return argv
+    return argv + common
 
 def shell_display(argv): return " ".join(shlex.quote(x) for x in argv)
 
@@ -746,6 +772,13 @@ def status():
 def start(c, dry_run=False):
     global proc, proc_started, proc_exit_code, last_config, last_command, last_result
     argv = build_command(c)
+    c = dict(c, robot_model=c.get("robot_model", "legacy"),
+             gazebo_gui=c["mode"] == "sim" and bool(c.get("gazebo_gui", True)))
+    if c["task"] == "navigation":
+        c.setdefault("localization_mode", "lio")
+        c.setdefault("localization_frontend", "zlio")
+        c["localization_backend"] = selected_backend(c)
+        c["backend_enabled"] = c["localization_backend"] != "none"
     with lock:
         _refresh_locked()
         if _running_locked(): raise ValueError("已有一套启动实例在运行，请先停止")
@@ -955,7 +988,7 @@ def live_snapshot():
         if _running_locked() and last_config:
             data['mode'] = last_config['mode']
             data['launch'] = {key: last_config.get(key) for key in (
-                'task', 'localization_mode', 'localization_frontend', 'localization_backend',
+                'task', 'robot_model', 'localization_mode', 'localization_frontend', 'localization_backend',
                 'backend_enabled', 'start_chassis')}
             if last_config.get('task') == 'mapping':
                 data['launch']['localization_frontend'] = ('point_lio' if data['mode'] == 'sim'
@@ -1333,6 +1366,7 @@ class Handler(BaseHTTPRequestHandler):
                     "real": sorted(available_maps("real")),
                 },
                 "worlds": sorted(available_worlds()),
+                "robot_models": ROBOT_MODELS,
                 "frontends": sorted(FRONTENDS),
                 "backends": sorted(BACKENDS),
                 "planners": sorted(PLANNERS),

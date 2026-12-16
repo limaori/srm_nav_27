@@ -68,6 +68,7 @@ BT::PortsList RemovePassedGoalsByRoute::providedPorts()
   return {
     BT::InputPort<Goals>("input_goals", "原始目标列表(顺序即规划意图的路线)"),
     BT::OutputPort<Goals>("output_goals", "删掉已通过的途径点之后的目标列表"),
+    BT::OutputPort<Goals>("route_request", "供过洞锁存识别抢占的原始请求（可选）"),
     BT::InputPort<double>("radius", 0.6, "车离该点小于该半径即判为已通过"),
     BT::InputPort<double>(
       "approach_radius", 1.0,
@@ -118,6 +119,18 @@ BT::NodeStatus RemovePassedGoalsByRoute::tick()
   if (!read_result) {
     throw BT::RuntimeError(
             "RemovePassedGoalsByRoute: 读 input_goals 失败: ", read_result.error());
+  }
+
+  // 生产树原地更新 {goals}。只有外部替换了列表才更新任务标识，不能让
+  // PassageCommitted 将正常删点当成抢占、在通道内放行重规划。
+  const bool track_request = config().output_ports.count("route_request") != 0;
+  if (track_request && (!last_output_ || input_goals != *last_output_)) {
+    const auto result = setOutput("route_request", input_goals);
+    if (!result) {
+      throw BT::RuntimeError("RemovePassedGoalsByRoute: 写 route_request 失败: ", result.error());
+    }
+    last_output_ = input_goals;
+    have_head_key_ = false;
   }
 
   double radius = 0.6;
@@ -226,6 +239,9 @@ BT::NodeStatus RemovePassedGoalsByRoute::tick()
   if (!write_result) {
     throw BT::RuntimeError(
             "RemovePassedGoalsByRoute: 写 output_goals 失败: ", write_result.error());
+  }
+  if (track_request && dropped > 0u) {
+    last_output_ = std::move(output);
   }
   return BT::NodeStatus::SUCCESS;
 }

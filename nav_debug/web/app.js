@@ -38,6 +38,7 @@ const liveState = {
 };
 const recordApi = { status: null, connected: null, busy: false, busyAction: null };
 const serverRecordings = [];
+let recordingBarDismissed = false;
 const colors = ['#1260d4', '#008e7a', '#cf6c15', '#8645c2', '#bf425d', '#467784'];
 const layerDefs = [
   ['plan', '全局', '#ff0000', 0.03, 'plan'],
@@ -267,6 +268,7 @@ async function load(entry) {
   if (serial !== loading) return;
   d = data;
   active = entry;
+  recordingBarDismissed = false;
   replayEntry = entry;
   mode = d.mode;
   remembered[mode] = entry;
@@ -1408,7 +1410,7 @@ function updateRecordChrome() {
 function updateRecordingBar() {
   const bar = $('recordingBar');
   if (!bar) return;
-  const show = view === 'replay' && page === 'desk' && !!active?.serverId;
+  const show = view === 'replay' && page === 'desk' && !!active?.serverId && !(active.saved && recordingBarDismissed);
   bar.hidden = !show;
   if (!show) return;
   const pending = !active.saved;
@@ -1416,6 +1418,7 @@ function updateRecordingBar() {
   let text = `${pending ? '未保存的实时录制' : '已保存的实时录制'}：${active.title || active.serverId}`;
   if (active.truncated) text += '（数据达到录制上限，后续数据未写入）';
   $('recordingBarText').textContent = text;
+  $('dismissRecordingBar').hidden = pending;
   $('saveRecording').hidden = !pending;
   $('discardRecording').hidden = !pending;
   $('downloadRecording').hidden = pending;
@@ -1483,6 +1486,11 @@ $('recordToggle').onclick = async () => {
   }
 };
 
+$('dismissRecordingBar').onclick = () => {
+  recordingBarDismissed = true;
+  updateRecordingBar();
+};
+
 $('saveRecording').onclick = async () => {
   if (!active?.serverId || serverActionBusy) return;
   serverActionBusy = true;
@@ -1543,6 +1551,8 @@ $('serverList').onclick = async (e) => {
 const launchApi = { status: null, connected: null, options: null, poll: null };
 let launchPcdMapKey = null;
 const launchOptionLabels = {
+  legacy: '老哨兵',
+  cos: 'COS 哨兵',
   zlio: 'ZLIO',
   point_lio: 'Point-LIO',
   none: '无 / 静态 map→odom',
@@ -1610,7 +1620,7 @@ function launchDetailText(j, connected) {
   if (!connected) return '未连接本机启动服务：请在仓库根目录运行 ./nav_debug/start_nav_debug.sh';
   if (!j) return '已连接本机启动服务。';
   if (j.state === 'running')
-    return `运行中：PID ${j.pid ?? '—'}${j.started_at ? ' · 启动于 ' + new Date(j.started_at * 1000).toLocaleTimeString() : ''}`;
+    return `运行中：${launchOptionLabels[j.config?.robot_model] || '未指定模型'} · PID ${j.pid ?? '—'}${j.started_at ? ' · 启动于 ' + new Date(j.started_at * 1000).toLocaleTimeString() : ''}`;
   if (j.state === 'stopping') return '正在停止并清理进程…';
   if (j.state === 'error') return j.error || '上次启动失败，请查看终端日志。';
   return '已连接本机启动服务，当前没有运行中的任务。';
@@ -1671,6 +1681,7 @@ async function loadLaunchOptions() {
     launchApi.options = o;
     const form = $('launchForm');
     if (form) {
+      if (o.robot_models) fillSelect(form.elements.robotModel, o.robot_models, launchOptionLabels, 'legacy');
       fillSelect(form.elements.namedItem('localizationFrontend'), o.frontends, launchOptionLabels);
       fillSelect(form.elements.namedItem('localizationBackend'), o.backends, launchOptionLabels);
       fillSelect(form.elements.namedItem('plannerFrontend'), o.planners, launchOptionLabels);
@@ -1710,12 +1721,13 @@ function launchConfig() {
   const checked = (n) => !!form.elements[n]?.checked;
   const values = () => {
     const loc = val('localizationMode');
-    const useBackend = loc === 'lio' && checked('backendEnabled');
+    const useBackend = val('launchTask') === 'navigation' && loc === 'lio' && checked('backendEnabled');
     const backend = useBackend ? val('localizationBackend') : 'none';
-    const optimization = useBackend ? val('backendOptimization') : 'none';
+    const optimization = backend === 'zloc_backend' ? val('backendOptimization') : 'none';
     const mappingSim = val('launchTask') === 'mapping' && val('launchMode') === 'sim';
     return {
       mode: val('launchMode'),
+      robot_model: val('robotModel'),
       task: val('launchTask'),
       map: val('map'),
       world: mappingSim ? val('map') : undefined,
@@ -1738,7 +1750,7 @@ function launchConfig() {
       record_bag: checked('recordBag'),
       start_chassis: checked('startChassis'),
       rviz: checked('rviz'),
-      gazebo_gui: checked('gazeboGui'),
+      gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
     };
@@ -1798,6 +1810,7 @@ function launchConfig() {
     $('mappingRealChecks').hidden = sim;
     $('mappingSimHint').hidden = !sim;
     $('gazeboGuiRow').hidden = !sim;
+    form.elements.gazeboGui.disabled = !sim;
     $('joyRow').hidden = sim;
     $('behaviorRow').hidden = !nav;
     $('frontendRow').hidden = !lio;

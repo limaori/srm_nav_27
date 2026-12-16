@@ -28,7 +28,7 @@
 # 详见 docs/导航速度调试指南.md §1/§2。
 #
 # 模式说明 (本脚本只做导航):
-#   默认使用 ZLIO 与先验定位后端。官方 UC/UL 地图自动选取对应地图包。
+#   默认使用 ZLIO 与 Z-Localization 后端；先验、回环、UWB 独立选择。
 #   云台等待里程计与 map->odom 到位后以 -1.0 rad/s 转动；底盘自转由参数或决策请求。
 #   --ground-truth（别名 --truth-odom、--no-lio）启用静态 map->odom 和 Gazebo 真值 odom->gimbal_yaw。
 #   建图使用 start_sim_slam.sh。
@@ -73,7 +73,7 @@
 #   ./scripts/bringup/start_sim_nav.sh --gicp --prior-pcd /abs/prior.pcd \
 #       --init-pose "0,0,0,0,0,0.5236"                          # 手动给 map->odom 初值
 #   DRY_RUN=1 ./scripts/bringup/start_sim_nav.sh                         # 只打印将执行的命令
-#   默认使用 COS 哨兵。SRM27_SENTRY_GEOMETRY 可指定一份自定义几何配置。
+#   默认使用老哨兵。SRM27_SENTRY_GEOMETRY 可指定一份自定义几何配置。
 #
 # 参数:
 #   -w, --world   <name>      rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
@@ -91,7 +91,7 @@
 #                            但会校验两者不矛盾: 选错直接报错, 不让"名字是 MINCO、跑的是 Omni"溜过去。
 #       --minco             等价于 --controller minco
 #                            (--omni / -c omni 已随独立自转链一起删除, 见下)
-#       默认                     ZLIO + 后端先验定位，官方 UC/UL 地图包自动选择。
+#       默认                     ZLIO + Z-Localization 后端；先验另用 --zloc-prior。
 #       --lio                    纯 ZLIO 里程计，场景提供静态 map->odom。
 #       --ground-truth            真值里程计，用于空场与规划控制对照（别名 --truth-odom、--no-lio）。
 #       --lio-frontend <point_lio|zlio>
@@ -146,6 +146,7 @@
 #                                 例: --rviz-config viz/cloud_only.rviz —— 只看 3D 点云,
 #                                 不显示二维地图与代价地图
 #       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
+#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
 #       --gui / --no-gui          Gazebo 是否带 GUI (默认带)
 #       --run / --no-run          Gazebo 是否直接开始运行 (默认直接运行, 即 gz sim -r;
 #                                 --no-run 则保持暂停等你点播放)
@@ -308,8 +309,10 @@ is_spin_rate() {
   awk -v v="$1" 'BEGIN{ exit !(v == v + 0) }'
 }
 
+ROBOT_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
     -w|--world)   WORLD_FROM_USER="${2:?--world 需要一个世界名}"; shift 2 ;;
     -m|--map)     MAP_FILE="${2:?--map 需要地图名或绝对路径}"; shift 2 ;;
     -p|--params)  PARAMS_FILE="${2:?--params 需要绝对路径}"; PARAMS_FILE_GIVEN=1; shift 2 ;;
@@ -387,6 +390,8 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
+source "$SCRIPT_DIR/robot_model.sh"
+select_robot_model "$ROBOT_MODEL" || exit 2
 
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ]; then
@@ -704,9 +709,10 @@ fi
 # 显式 --lio 保留纯里程计；ZLoc 实验开关保留既有独立组合。
 DEFAULT_FULL_CHAIN=0
 if [ -z "$USE_LIO_ODOMETRY" ] && [ "$USE_GICP" = "false" ] && [ "$USE_ZLOC" = "false" ]; then
-  DEFAULT_FULL_CHAIN=1
-  USE_ZLOC=true
-  ZLOC_PRIOR=1
+  if [ "$LIO_FRONTEND" = "zlio" ]; then
+    DEFAULT_FULL_CHAIN=1
+    USE_ZLOC=true
+  fi
 fi
 if [ "$USE_GICP" = "true" ]; then
   USE_LIO_ODOMETRY=false
@@ -1190,7 +1196,7 @@ prekill_leftovers
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
@@ -1264,7 +1270,7 @@ fi
 
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
-NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
+NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py robot_model:=${SRM27_ROBOT_MODEL} namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
 if [ -n "$TRAJECTORY_SOURCE" ]; then
   NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
 fi

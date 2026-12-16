@@ -37,6 +37,42 @@ class ReleaseLayoutTests(unittest.TestCase):
             self.assertEqual(live.RECORD_DIR, server.RECORD_ROOT)
 
 
+class LaunchModelTests(unittest.TestCase):
+    def test_model_and_gui_for_all_entry_points(self):
+        with patch.object(server, 'available_maps', return_value={'arena'}), \
+                patch.object(server, 'available_worlds', return_value={'arena'}):
+            for mode in ('sim', 'real'):
+                for task in ('navigation', 'mapping'):
+                    with self.subTest(mode=mode, task=task):
+                        config = dict(mode=mode, task=task, map='arena')
+                        command = server.build_command(config)
+                        self.assertEqual(command[command.index('--robot-model') + 1], 'legacy')
+                        self.assertEqual('--gui' in command, mode == 'sim')
+                        self.assertEqual('--zloc-backend' in command, task == 'navigation')
+                        self.assertNotIn('--zloc-prior', command)
+                        if task == 'navigation':
+                            self.assertEqual(command[command.index('--lio-frontend') + 1], 'zlio')
+                        command = server.build_command(dict(config, robot_model='cos', gazebo_gui=False))
+                        self.assertEqual(command[command.index('--robot-model') + 1], 'cos')
+                        self.assertEqual('--no-gui' in command, mode == 'sim')
+                        with self.assertRaisesRegex(ValueError, '机器人模型'):
+                            server.build_command(dict(config, robot_model='../other.yaml'))
+
+    def test_explicit_localization_modes(self):
+        with patch.object(server, 'available_maps', return_value={'arena'}):
+            config = dict(mode='sim', task='navigation', map='arena')
+            for overrides in ({'localization_mode': 'ground_truth'}, {'backend_enabled': False},
+                              {'localization_frontend': 'point_lio'}):
+                self.assertNotIn('--zloc-backend', server.build_command(dict(config, **overrides)))
+
+    def test_launch_form_defaults(self):
+        page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
+        for marker in ('value="legacy" selected', 'value="lio" checked',
+                       'value="zloc_backend" selected', 'name="backendEnabled" checked',
+                       'name="gazeboGui" checked'):
+            self.assertIn(marker, page)
+
+
 class WaypointTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -71,7 +71,7 @@ ZLIO 在输入中断后会自己换代冷启动（`coordinated_reset: false`）�
 的那一截 ΔL_gap"。这个式子是**相对**的、与 `R_0` 无关，所以它本来就是对的；首帧那次抵消用
 的也是同一个形式。
 
-`ΔL_gap` 默认按雷达自带 IMU 的 z 角速度积分（`_imu_gap_yaw`），拿不到时退回关节角增量
+`ΔL_gap` 默认按雷达 IMU 在车体竖轴上的角速度分量积分（`_imu_gap_yaw`），拿不到时退回关节角增量
 （`_joint_gap_motion`）；都不用时是单位阵，即"停摆期间雷达没动"。**必须补**：2026-11-27
 bag `real_zloc_1127_222212` 里前端因 IMU 断流换代、停摆 2.0 s，期间雷达真实转了 −44°，
 旧锚定把这段当成 0，新代次点云整体歪 44°，后端 SC 找到了 41° 的正确修正却被
@@ -435,14 +435,13 @@ def _yaw_motion(yaw):
 
 
 def _imu_gap_yaw(samples, start, stop):
-    """用雷达 IMU 的 z 角速度积分 `[start, stop)` 的 yaw 增量（机体系）。
+    """用已投影到车体竖轴的角速度积分 `[start, stop)` 的 yaw 增量。
 
     `samples` 是递增的 `(stamp_ns, wz_rad_s)` 序列。端点线性插值、内部梯形积分。
     返回 `(yaw_rad, worst_gap_s)`；样本覆盖不到 `[start, stop]`（最早样本晚于 start
     或最新样本早于 stop）时返回 `(None, None)`，由调用方决定退化成什么。
 
-    为什么只取 z 轴：云台是竖轴单自由度，雷达安装倾角只有几度，绕竖轴转 θ 在机体系里
-    就是绕 z 转 θ（差一个 cos 倾角 ≈ 1），所以不需要三维积分。
+    样本已在 _on_imu 里按安装 TF 旋转。老哨兵倾斜 30°，直接用 IMU z 会少算约 13%。
 
     为什么优先用 IMU 而不是关节角：IMU 就在雷达上（200 Hz），量到的就是雷达自己的转动；
     关节角是底盘协议转发来的（34 Hz，且带约 60 ms 的时间偏移）。同一段停摆
@@ -496,6 +495,7 @@ class ZlioBridge(Node):
         # 当成"太低"丢掉。这里在拍快照时把这段高度反向补偿掉，odom z=0 仍在地面。
         # 留空 = 不补偿（仿真/旧链行为完全不变）。
         self.declare_parameter("ground_frame", "")
+        self.declare_parameter("initial_xyyaw", [0.0, 0.0, 0.0])
         self.declare_parameter("lidar_frame", "front_mid360")
         self.declare_parameter("frame_topic", "zlio/frame")
         self.declare_parameter("session_topic", "zlio/session")
@@ -592,6 +592,10 @@ class ZlioBridge(Node):
         self.odom_frame = str(self.get_parameter("odom_frame").value)
         self.base_frame = str(self.get_parameter("base_frame").value)
         self.ground_frame = str(self.get_parameter("ground_frame").value)
+        x, y, yaw = self.get_parameter("initial_xyyaw").value
+        if not all(math.isfinite(value) for value in (x, y, yaw)):
+            raise ValueError("initial_xyyaw 必须是有限的 x、y、yaw（弧度）")
+        self.initial_pose = _Rigid(_yaw_motion(yaw).q, (x, y, 0.0))
         self.lidar_frame = str(self.get_parameter("lidar_frame").value)
         frame_topic = str(self.get_parameter("frame_topic").value)
         session_topic = str(self.get_parameter("session_topic").value)
@@ -1018,7 +1022,7 @@ class ZlioBridge(Node):
             self.mount = mount
             # ⚠ 补偿作用在 t_off（= odom 对齐量）上：点云与位姿走同一个 t_off，
             # 两者一起平移，几何关系不变，但 odom 的 z 原点回到地面。
-            self.t_off = ground_offset * mount * raw.inverse()
+            self.t_off = self.initial_pose * ground_offset * mount * raw.inverse()
             self.first_raw = raw
             self.epoch = msg.epoch
             self.get_logger().info(
@@ -1145,7 +1149,13 @@ class ZlioBridge(Node):
         stamp = Time.from_msg(msg.header.stamp).nanoseconds
         if self.imu_samples and stamp <= self.imu_samples[-1][0]:
             return  # 时间倒退/重复：丢弃，别让积分退化
-        self.imu_samples.append((stamp, float(msg.angular_velocity.z)))
+        if self.mount is None:
+            return
+        omega = msg.angular_velocity
+        wz = _quat_rotate(self.mount.q, (omega.x, omega.y, omega.z))[2]
+        if not math.isfinite(wz):
+            return
+        self.imu_samples.append((stamp, wz))
         horizon = stamp - self.epoch_anchor_imu_buffer_ns
         while self.imu_samples and self.imu_samples[0][0] < horizon:
             self.imu_samples.popleft()
@@ -1167,7 +1177,9 @@ class ZlioBridge(Node):
             return None, (
                 f"IMU 缺口 {worst_gap:.2f} s > {self.epoch_anchor_imu_gap_max:.2f} s"
             )
-        return _yaw_motion(yaw), f"IMU 积分 {math.degrees(yaw):+.1f}°"
+        # 断流补偿右乘在雷达位姿上，转轴和杆臂也必须换算回雷达系。
+        motion = self.mount.inverse() * _yaw_motion(yaw) * self.mount
+        return motion, f"IMU 积分 {math.degrees(yaw):+.1f}°"
 
     def _anchor(self, new_epoch, first_raw, first_stamp=None):
         """换代锚定（方案 §4.3）：T_off ← T_off · R_last_old · ΔL_gap · R_first_new⁻¹。
@@ -1211,7 +1223,7 @@ class ZlioBridge(Node):
                             f"{math.degrees(_yaw_of(candidate.q)):+.1f}°"
                         )
                 if candidate is not None:
-                    angle_deg = math.degrees(abs(_yaw_of(candidate.q)))
+                    angle_deg = math.degrees(_rotation_angle(candidate.q, (1.0, 0.0, 0.0, 0.0)))
                     if angle_deg <= self.epoch_anchor_max_compensation_deg:
                         gap_motion = candidate
                     else:

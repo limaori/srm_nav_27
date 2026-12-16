@@ -19,13 +19,12 @@
 * **URDF 只有一份**：``urdf/srm27_sentry.urdf.xacro``。``build_urdf()`` 不自己拼
   XML，而是把几何 YAML 的数值灌进那份 xacro 再展开 —— 实车链路（建图/导航/独立
   调试）和仿真显示用的是同一个 XML 结构，只有坐标系契约参数不同
-  （实车 : 轮子与云台 fixed；仿真 : 轮子 continuous，关节名与 SDF 一致）。
+  （实车 : 轮子 fixed，云台按入口设置；仿真 : 轮子 continuous，关节名与 SDF 一致）。
 * SDF 仍由本文件的 ``build_sdf()`` 生成（Gazebo 需要插件、传感器、摩擦等 SDF 专属内容），
   几何数值同样只来自那份 YAML；URDF 与 YAML 的数值一致性由测试强制保证。
-* 底盘、四轮、云台和 MID360 默认使用 cos CAD 外观，碰撞体使用配置中的几何包络。
-* ``base_link`` 是与实际底盘刚性固定的根坐标系，随底盘自转，原点在地面；
-  导航速度参考系和 ``odom -> base_link`` 都使用它，模型里没有 ``base_footprint``、
-  ``gimbal_yaw_fake`` 这些中间坐标系。
+* 老哨兵使用简化外观，COS 使用 CAD 网格；碰撞体使用所选模型的几何包络。
+* ``base_link`` 随底盘自转，原点在地面。导航以 ``gimbal_yaw`` 为 URDF 根，
+  建图可用 ``base_link`` 为根；两种树的零位安装外参相同。
 * 雷达帧名保持 ``front_mid360``，传感器名保持 ``front_mid360_lidar`` /
   ``front_mid360_imu``，使现有 ros_gz_bridge、点云处理与定位链路无需改动。
 * 底盘速度执行由 ``srm27_gazebo_simulator`` 的 ``srm_velocity_system`` 插件负责。
@@ -38,9 +37,9 @@ from xml.sax.saxutils import escape
 
 import xacro
 
-from srm27_robot_description import get_share_directory, load_geometry, sim_control
+from srm27_robot_description import get_share_directory, load_geometry, sim_control, yaw_origin
 
-__all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path"]
+__all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path", "urdf_mappings", "yaw_origin"]
 
 DEFAULT_PLUGIN_LIBRARY = "libsrm_velocity_system.so"
 DEFAULT_PLUGIN_NAME = "srm27::gazebo::systems::SrmVelocitySystem"
@@ -259,13 +258,6 @@ def yaw_link_name(config):
     return (config.get("yaw_envelope") or {}).get("link_name", "gimbal_yaw")
 
 
-def yaw_origin(config):
-    """云台 yaw 轴在底盘坐标系的原点。旧模型用简化底盘顶面。"""
-    chassis = config["chassis"]
-    return (config.get("yaw_envelope") or {}).get("origin_xyz", [
-        0.0, 0.0, float(chassis["center_z"]) + float(chassis["length"]) / 2.0])
-
-
 def yaw_is_movable(config):
     """仿真里云台是否建成可动关节（yaw_envelope.movable，默认 True）。"""
     return bool((config.get("yaw_envelope") or {}).get("movable", True))
@@ -377,7 +369,7 @@ def _yaw_visual_sdf(config, base_link, mesh_directory):
     </link>"""
 
 
-def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
+def urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
     """把几何 YAML 的数值映射成唯一 xacro 的参数。
 
     仿真侧与实车侧只有坐标系契约不同（见 urdf/srm27_sentry.urdf.xacro 文件头）：
@@ -458,7 +450,7 @@ def build_urdf(geometry=None, gimbal_is_root=False, gimbal_axis_sign=1.0):
     config = geometry or load_geometry()
     return xacro.process_file(
         str(urdf_model_path()),
-        mappings=_urdf_mappings(config, gimbal_is_root, gimbal_axis_sign),
+        mappings=urdf_mappings(config, gimbal_is_root, gimbal_axis_sign),
     ).toxml()
 
 

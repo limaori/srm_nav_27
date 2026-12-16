@@ -14,17 +14,15 @@
 
 # 实车 MID360 建图入口。
 #
-# 车体模型只有一份：srm27_robot_description/urdf/srm27_sentry.urdf.xacro
-# （几何取自 SRM全向轮哨兵.STEP 的 CAD 实测，实车/仿真共用）。本文件用
+# 车体共用 xacro 结构：srm27_robot_description/urdf/srm27_sentry.urdf.xacro
+# （尺寸及实车安装角由 robot_model 选择）。本文件用
 # scripts/srm_robot_description.build_description() 展开它，追加 livox_imu
 # （偏移取 -mapping.extrinsic_T）与 livox_scan（偏移取 lidar_xyz）。
 #
 # 注意：lidar_rpy 同时决定两件事 ——
 #   1) URDF 里 base_link -> livox_frame 的安装姿态；
 #   2) Point-LIO 的 mapping.gravity / gravity_init（见 gravity_from_mounting）。
-# 模型是 CAD 的 roll=30°，装进 Point-LIO 的重力向量就是"相对雷达 -z 偏 30°"的值。
-# 若实测雷达其实是平装的，这里必须把 lidar_rpy 的 roll 改回小角度（TF 与重力
-# 会一起跟着变，这正是它们共用同一个来源的意义）。
+# 老哨兵实车为 -30°，COS 暂按 CAD 平装；现场覆盖时 TF 和重力同步。
 #
 # 用法:
 #   ros2 launch srm27_nav_bringup real_mapping_launch.py
@@ -36,6 +34,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
+from srm27_robot_description import model_launch_actions
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import PythonExpression
@@ -51,6 +50,7 @@ sys.path.insert(
 from srm_robot_description import (  # noqa: E402
     build_description,
     gravity_from_mounting,
+    real_geometry,
 )
 
 
@@ -81,6 +81,7 @@ def launch_setup(context):
     # 安装位姿与 gravity 都来自同一个来源（唯一模型），不会再出现"模型改了、重力没改"。
     position = mounting["xyz"]
     gravity = gravity_from_mounting(mounting["rpy"])
+    pose_offset = real_geometry()["lidar"].get("real_pose_body_offset_xyz")
 
     use_sim_time = ParameterValue(
         LaunchConfiguration("use_sim_time"), value_type=bool
@@ -216,6 +217,7 @@ def launch_setup(context):
                     "base_frame": "gimbal_yaw",
                     "ground_frame": "base_link",
                     "lidar_frame": "livox_imu",
+                    **({"pose_body_offset_xyz": pose_offset} if pose_offset is not None else {}),
                 },
                 # 累积点云落盘（等价 Point-LIO 的 pcd_save）：退出时按体素降采样写 PCD。
                 {
@@ -295,7 +297,7 @@ def generate_launch_description():
         (
             "lidar_rpy",
             "",
-            "LiDAR mounting roll pitch yaw, in radians (CAD: roll 30 deg, yaw 63 deg)",
+            "LiDAR mounting roll pitch yaw in radians; defaults to the selected real model",
         ),
         (
             "gimbal_is_root",
@@ -355,6 +357,7 @@ def generate_launch_description():
     ]
     return LaunchDescription(
         [
+            *model_launch_actions(),
             *[
                 DeclareLaunchArgument(
                     name, default_value=default, description=description

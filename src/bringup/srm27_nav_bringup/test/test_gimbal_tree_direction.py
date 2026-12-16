@@ -112,14 +112,40 @@ def test_inverted_tree_puts_gimbal_yaw_at_the_root():
             f"反转树里 livox_scan 必须挂在 gimbal_yaw（雷达就在云台上）: {scan}")
 
 
+def test_legacy_and_cos_extrinsics():
+    import os
+    from unittest.mock import patch
+    from srm27_robot_description import load_geometry, yaw_origin
+    from srm27_robot_description.model_builder import build_urdf, build_sdf
+    from srm_robot_description import lidar_mounting
+
+    for model, height, pivot in (("legacy", 0.346388, 0.26805), ("cos", 0.208768, 0.07335)):
+        with patch.dict(os.environ, SRM27_ROBOT_MODEL=model):
+            geometry = load_geometry()
+            assert abs(yaw_origin(geometry)[2] - pivot) < 1e-9
+            sdf = ET.fromstring(build_sdf()).find("model")
+            assert float(sdf.find("joint[@name='gimbal_yaw_joint']/pose").text.split()[2]) == yaw_origin(geometry)[2]
+            sim = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1))
+            mount = lidar_mounting(sim, "base_link", "front_mid360")
+            assert abs(mount["xyz"][2] - height) < 1e-9
+            for inverted in (False, True):
+                xml, real = _description(inverted)
+                links, joints = _tree(xml)
+                assert "livox_imu" in links and "front_mid360" not in links
+                assert joints["wheel_front_left_joint"][0] == "fixed"
+                assert abs(real["xyz"][2] - height) < 1e-9
+                assert abs(real["rpy"][0] + mount["rpy"][0]) < 1e-9
+                assert abs(real["rpy"][2] - mount["rpy"][2]) < 1e-9
+
+
 def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
     from srm27_robot_description import get_geometry_file, load_geometry
     from srm27_robot_description.model_builder import build_sdf, build_urdf
 
-    geometry = load_geometry()
-    assert Path(get_geometry_file()).name == "srm27_sentry_cos_geometry.yaml"
-    urdf = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1.0))
-    sdf = ET.fromstring(build_sdf()).find("model")
+    geometry = load_geometry(model="cos")
+    assert Path(get_geometry_file("cos")).name == "srm27_sentry_cos_geometry.yaml"
+    urdf = ET.fromstring(build_urdf(geometry, gimbal_is_root=True, gimbal_axis_sign=-1.0))
+    sdf = ET.fromstring(build_sdf(geometry)).find("model")
     for name, position in geometry["wheel"]["positions"].items():
         query = f"joint[@name='wheel_{name}_joint']"
         sdf_pose = sdf.find(f"{query}/pose").text.split()

@@ -1,13 +1,11 @@
 <?xml version="1.0"?>
 <!--
   ============================================================================
-  srm27_sentry.urdf.xacro —— SRM 哨兵**唯一**车体模型（所有链路共用这一份）
+  srm27_sentry.urdf.xacro —— SRM 哨兵共享结构模板（所有链路共用这一份）
   ============================================================================
 
-  几何数值全部取自 SRM全向轮哨兵.STEP 的 CAD 实测。数值的**权威来源**是
-  config/srm27_sentry_geometry.yaml（仿真 SDF 由它生成）；
-  两者的数值一致性由 test/test_model_builder.py 的一致性用例强制保证 ——
-  改尺寸必须两处一起改，否则测试会直接失败。
+  启动时由所选几何 YAML 注入尺寸与外参。legacy 对应 srm27_sentry_geometry.yaml，
+  cos 对应 srm27_sentry_cos_geometry.yaml；裸展开默认值仅兼容老哨兵实车。
 
   谁在用这一份:
     · 实车建图   real_mapping_launch.py

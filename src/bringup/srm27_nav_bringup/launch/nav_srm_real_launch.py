@@ -50,7 +50,7 @@
 
 用法::
 
-    # 默认：--lio + MINCO + fakeyaw + mux（推荐入口是 scripts/bringup/start_real_nav.sh）
+    # 默认：ZLIO + Z-Localization + MINCO + fakeyaw + mux（推荐入口是 scripts/bringup/start_real_nav.sh）
     ros2 launch srm27_nav_bringup nav_srm_real_launch.py \\
         map:=/abs/map.yaml prior_pcd_file:=/abs/prior.pcd \\
         params_file:=/abs/config/real/nav2_params_srm_minco_fakeyaw.yaml \\
@@ -90,7 +90,7 @@ from launch.utilities import normalize_to_list_of_substitutions, perform_substit
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
-from srm27_robot_description import get_geometry_file, load_geometry
+from srm27_robot_description import get_geometry_file, load_geometry, model_launch_actions
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -491,6 +491,9 @@ def generate_launch_description():
             "zlio_config": zlio_config,
             # 实车的 ZLIO 输入接线（与仿真那份不同：消息格式、话题名、IMU 单位、帧名）。
             # 抄仿真会让滤波器当场发散：仿真 IMU 是 m/s²（scale 1.0），实车 MID-360 是 g（9.81）。
+            "robot_model": LaunchConfiguration("robot_model"),
+            "lidar_xyz": LaunchConfiguration("lidar_xyz"),
+            "lidar_rpy": LaunchConfiguration("lidar_rpy"),
             "zlio_input_type": "livox",
             "zlio_lidar_topic": "livox/lidar",
             "zlio_imu_topic": "livox/imu_saturated",
@@ -585,7 +588,9 @@ def generate_launch_description():
         }.items(),
     )
 
-    ld = LaunchDescription()
+    ld = LaunchDescription(model_launch_actions())
+    ld.add_action(DeclareLaunchArgument("lidar_xyz", default_value=""))
+    ld.add_action(DeclareLaunchArgument("lidar_rpy", default_value=""))
     ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
 
     ld.add_action(
@@ -630,9 +635,13 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "odometry_frontend",
-            default_value="point_lio",
+            default_value=PythonExpression([
+                "'zlio' if '", use_lio_odometry, "'.lower() in ('true','1','yes','on') and not any(",
+                "v.lower() in ('true','1','yes','on') for v in ('", slam, "','", use_pcd_localization,
+                "')) else 'point_lio'",
+            ]),
             description=(
-                "里程计前端: point_lio（默认，实车已验证）或 zlio（实车参数见 "
+                "里程计前端: point_lio 或 zlio（默认，实车参数见 "
                 "config/real/zlio_mid360.yaml）。zlio 需要 use_lio_odometry:=True"
             ),
         )
@@ -823,9 +832,12 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "use_zlocalization_backend",
-            default_value="False",
+            default_value=PythonExpression([
+                "'", use_lio_odometry, "'.lower() in ('true','1','yes','on') and '",
+                odometry_frontend, "' == 'zlio'",
+            ]),
             description=(
-                "用 srm27_zlocalization_backend 发布 map->odom（实验模式，默认关闭）。"
+                "用 srm27_zlocalization_backend 发布 map->odom（ZLIO 导航默认开启）。"
                 "要求 use_lio_odometry:=True + odometry_frontend:=zlio；先验/回环/UWB 独立选择；"
                 "与 use_pcd_localization / 静态 map->odom / slam 互斥"
             ),

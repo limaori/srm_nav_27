@@ -316,7 +316,7 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
         assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
 
     lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
-    parameters = read_parameters({"passage_model": lanes, "passage_surfaces": [[0.0, 0.25]] * len(lanes)})
+    parameters = read_parameters({"passage_model": lanes, "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)})
     follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
     assert follow["passage"]["model"] == lanes[0]
     assert follow["safety"]["use_center_space_costmap"]
@@ -440,6 +440,23 @@ def test_yastar_override_keeps_a_params_file_that_is_already_yastar():
     _assert(grid["simplify_epsilon"] == 0.25, "参数文件里的调参被硬编码值覆盖了")
     _assert(grid["mask_num_layers"] == 4, "文件里没写的规范键应该被补上")
     _assert(grid["treat_unknown_as_obstacle"] is False, "仿真档 unknown 不挡")
+
+
+def test_route_progress_is_not_throttled_with_global_planning():
+    from xml.etree import ElementTree
+
+    for variant, hz in (("w_smoothing", 0.2), ("route_aware", 3.0)):
+        name = f"navigate_through_poses_{variant}.xml"
+        root = ElementTree.parse(PACKAGE_ROOT / "nav2_bt" / name)
+        pipeline = root.find(".//PipelineSequence")
+        progress, rate = pipeline[:2]
+        assert progress.tag == "RemovePassedGoalsByRoute", name
+        assert progress.get("input_goals") == progress.get("output_goals") == "{goals}"
+        assert rate.tag == "RateController" and float(rate.get("hz")) == hz
+        assert len(root.findall(".//RemovePassedGoalsByRoute")) == 1
+        assert rate.find(".//ComputePathThroughPoses").get("goals") == "{goals}"
+        assert rate.find(".//PassageCommitted").get("goals") == progress.get(
+            "route_request") == "{route_request}"
 
 
 def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():

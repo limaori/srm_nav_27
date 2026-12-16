@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "nav2_core/global_planner.hpp"
@@ -91,13 +92,14 @@ private:
   void runLoop();
   void stopLoop();
   void tick();
-  bool currentState(srm27_minco_core::State2D & _state, std::string * _reason);
-  bool updateOdometryVelocity();
+  bool currentState(
+    srm27_minco_core::State2D & _state, Eigen::Isometry2d & _map_from_odom,
+    std::string * _reason);
   std::vector<Eigen::Vector2d> selectInputPath(std::uint64_t & _path_version) const;
   void publishTrajectory(
     const srm27_minco_core::Trajectory2D & _trajectory,
     const srm27_minco_core::VersionSet & _versions, double _stamp, double _terminal_speed,
-    const std::string & _terminal_reason);
+    const std::string & _terminal_reason, const Eigen::Isometry2d & _map_from_odom);
   void publishDiagnostics();
 
   // ---- 组件 ----
@@ -163,7 +165,7 @@ private:
   std::uint64_t map_version_{0};
   std::shared_ptr<const srm27_map_core::Esdf2D> esdf_;
 
-  // 里程计缓存：只用来算速度（位姿一律走 TF，避免两套位姿不一致）
+  // 同一帧 odometry 提供位姿和差分速度，后者在 odom 系下缓存。
   nav_msgs::msg::Odometry last_odom_{};
   bool has_odom_{false};
   Eigen::Vector2d odom_velocity_{Eigen::Vector2d::Zero()};

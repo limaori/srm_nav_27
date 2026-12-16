@@ -52,6 +52,8 @@ lidar:
   # 【来源：暂沿用老哨兵参数（待实车称重/标定）】STEP 无光学中心或 IMU 基准点，
   # 仿真扫描原点仍沿外壳局部 +Z 30 mm。装机后采静止 IMU 反推 roll/pitch 安装误差。
   scan_offset_z: 0.03
+  # COS 尚无实车随体误差标定，不能套用老哨兵的 ZLIO 补偿。
+  real_pose_body_offset_xyz: [0.0, 0.0, 0.0]
   visual:
     mode: sphere
     radius: 0.014

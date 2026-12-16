@@ -15,6 +15,7 @@
 #ifndef SRM27_NAV_BEHAVIOR_PLUGINS__BT__REMOVE_PASSED_GOALS_BY_ROUTE_HPP_
 #define SRM27_NAV_BEHAVIOR_PLUGINS__BT__REMOVE_PASSED_GOALS_BY_ROUTE_HPP_
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -81,6 +82,7 @@ private:
   std::shared_ptr<tf2_ros::Buffer> tf_;
   bool warned_no_tf_{false};
 
+  std::optional<Goals> last_output_;  // 区分黑板上的自身删点结果与外部新任务
   std::pair<long, long> head_key_{0, 0};   // 当前队首(1 cm 量化坐标)
   bool have_head_key_{false};
   bool approached_{false};                 // 车是否到过"当前队首"附近

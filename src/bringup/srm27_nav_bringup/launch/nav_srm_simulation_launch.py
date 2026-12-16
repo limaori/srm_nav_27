@@ -77,8 +77,9 @@ from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
-from srm27_robot_description import load_geometry, sim_control
-from srm27_robot_description.model_builder import yaw_origin
+from srm27_robot_description import (
+    check_prior_height, load_geometry, model_launch_actions, scan_context_height, sim_control, yaw_origin,
+)
 from srm27_gazebo_simulator.scene import Scene, load_yaml, select_scene
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
@@ -110,6 +111,50 @@ def _as_bool(value):
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _scene_for_robot(scene, geometry):
+    """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
+    config = dict(scene)
+    collision = geometry["collision"]
+    height = collision.get("terrain_vehicle_height", collision["overall_height"])
+    if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
+        config["terrain_vehicle_height"] = height
+    surfaces = config.get("passage_surfaces", [])
+    if any(len(row) >= 2 and row[1] <= height for row in surfaces):
+        config.pop("passage_model", None)
+    return config
+
+
+def _block_low_passages(map_file, passages):
+    """COS 投影图已挖空门洞。只在临时副本上将不适用的门洞截面标为占据。"""
+    import atexit
+    import shutil
+    from PIL import Image, ImageDraw
+
+    data = load_yaml(map_file)
+    ox, oy, yaw = data["origin"]
+    scale = data["resolution"]
+    c, s = math.cos(yaw), math.sin(yaw)
+    with Image.open(Path(map_file).parent / data["image"]) as source:
+        image = source.convert("L")
+    draw = ImageDraw.Draw(image)
+    for ax, ay, bx, by, half_width, _, _, start, end in passages:
+        length = math.hypot(bx - ax, by - ay)
+        dx, dy = (bx - ax) / length, (by - ay) / length
+        corners = []
+        for along, side in ((start, -1), (end, -1), (end, 1), (start, 1)):
+            x = ax + along * dx - side * half_width * dy - ox
+            y = ay + along * dy + side * half_width * dx - oy
+            corners.append(((c*x + s*y) / scale, image.height - 1 - (c*y - s*x) / scale))
+        draw.polygon(corners, fill=255 if int(data.get("negate", 0)) else 0)
+    directory = Path(tempfile.mkdtemp(prefix="srm27_clearance_"))
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    data["image"] = str(directory / "navigation.pgm")
+    image.save(data["image"])
+    target = directory / "navigation.yaml"
+    target.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return str(target)
+
+
 def _resolve_simulation_scene(context):
     share = get_package_share_directory("srm27_gazebo_simulator")
     bringup = get_package_share_directory("srm27_nav_bringup")
@@ -120,7 +165,12 @@ def _resolve_simulation_scene(context):
         config_file=settings["sim_config_file"], require_map=not _as_bool(settings["slam"]))
     values = {"world": selected.world, "map": str(selected.map_file or ""),
               "sim_config_file": str(selected.scene.path)}
-    has_passages = bool(selected.scene.data.get("passage_model"))
+    geometry = load_geometry(model=settings.get("robot_model"))
+    scene = _scene_for_robot(selected.scene.data, geometry)
+    slam = _as_bool(settings["slam"])
+    has_passages = not slam and bool(scene.get("passage_model"))
+    if not slam and not has_passages and selected.scene.data.get("passage_model") and selected.map_file:
+        values["map"] = _block_low_passages(selected.map_file, selected.scene.data["passage_model"])
     if has_passages and not settings["mux_spin_topic"]:
         raise ValueError("狗洞地图需要 rotation_cmd 输入以仲裁底盘航向")
     values["passage_rotation_enabled"] = str(has_passages)
@@ -140,7 +190,6 @@ def _resolve_simulation_scene(context):
         values["prior_pcd_file"] = str(prior if prior.is_file() else legacy_prior)
     lio = _as_bool(settings["use_lio_odometry"])
     gicp = _as_bool(settings["use_pcd_localization"])
-    slam = _as_bool(settings["slam"])
     truth = _as_bool(settings["truth_odom"])
     backend = _as_bool(settings["use_zlocalization_backend"])
     prior = _as_bool(settings["zlocalization_prior_enabled"])
@@ -170,7 +219,7 @@ def _resolve_simulation_scene(context):
         raise ValueError("zlocalization_prior_initialization_only 需要启用先验定位")
     if lio and settings["odometry_frontend"] == "zlio":
         get_package_prefix("frontend")
-        lidar = load_geometry()["lidar"]
+        lidar = geometry["lidar"]
         zlio = load_yaml(settings["zlio_config"])
         zlio["sensor"].update(minimum_range=float(lidar["range_min"]),
                               maximum_range=float(lidar["range_max"]))
@@ -190,9 +239,10 @@ def _resolve_simulation_scene(context):
                     or not (bundle / "sc_descriptors.bin").is_file()
                     or not (bundle / "clouds").is_dir()):
                 raise ValueError(f"先验地图包不完整: {bundle}")
+            if not settings["zlocalization_backend_config"]:
+                check_prior_height(bundle, scan_context_height(geometry))
             values["zlocalization_prior_map"] = str(bundle)
         if not settings["zlocalization_backend_config"]:
-            geometry = load_geometry()
             lidar = geometry["lidar"]
             yaw_xyz = yaw_origin(geometry)
             # 后端 body 使用与雷达刚性连接的云台，外参符号按 BodyTransform 的定义。
@@ -206,7 +256,7 @@ def _resolve_simulation_scene(context):
                         "rotation": dict(zip(("roll_deg", "pitch_deg", "yaw_deg"),
                                              map(math.degrees, lidar["rpy"]))),
                     },
-                    "scan_context": {"lidar_height": float(lidar["xyz"][2])},
+                    "scan_context": {"lidar_height": scan_context_height(geometry)},
                 },
             }
             if automatic:
@@ -226,7 +276,7 @@ def _resolve_simulation_scene(context):
         elif not Path(settings["zlocalization_backend_config"]).is_file():
             raise ValueError(f"定位后端配置不存在: {settings['zlocalization_backend_config']}")
     trajectory_source = settings["trajectory_source"]
-    if selected.paired and not trajectory_source:
+    if not slam and selected.paired and not trajectory_source:
         trajectory_source = selected.scene.data.get("trajectory_source", "")
     use_yastar = settings["use_yastar_planner"] or str(trajectory_source == "topic")
     values["use_yastar_planner"] = use_yastar
@@ -398,10 +448,14 @@ class SimPlannerSmootherParams(RewrittenYaml):
         trajectory_source = LaunchConfiguration("trajectory_source").perform(context)
         scene_file = LaunchConfiguration("sim_config_file", default="").perform(context)
         scene = Scene.load(scene_file) if scene_file else None
-        scene_config = scene.data if scene else {}
         config = load_yaml(path)
 
-        geometry = load_geometry()
+        geometry = load_geometry(model=context.launch_configurations.get("robot_model"))
+        scene_config = _scene_for_robot(scene.data if scene else {}, geometry)
+        if _as_bool(context.launch_configurations.get("slam", "False")):
+            # 建图参数使用底盘系，不装配场地专用的导航控制器和通道插件。
+            scene_config.pop("passage_model", None)
+            trajectory_source = ""
         lidar = geometry["lidar"]
         if "ign_sim_pointcloud_tool" in config:
             scan = config["ign_sim_pointcloud_tool"]["ros__parameters"]
@@ -456,7 +510,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 if name in config:
                     costmap = config[name][name]["ros__parameters"]
                     costmap["robot_radius"] = radius
-                    if geometry.get("cad_visuals", True) and "intensity_voxel_layer" in costmap:
+                    if geometry.get("cad_visuals", False) and "intensity_voxel_layer" in costmap:
                         # CAD 雷达自身已经遮罩了车体区域；若再清除膨胀后的规划足迹，会在刹车后把紧贴车体外的真实障碍擦掉。
                         costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
                     if "inflation_layer" in costmap:
@@ -569,7 +623,7 @@ def generate_launch_description():
     map_to_odom_x = LaunchConfiguration("map_to_odom_x")
     map_to_odom_y = LaunchConfiguration("map_to_odom_y")
     map_to_odom_yaw = LaunchConfiguration("map_to_odom_yaw")
-    # Z-Localization backend 实验模式（默认关闭）：只透传，接线在 localization_launch。
+    # Z-Localization 后端默认随 ZLIO 启动；先验、回环、UWB 独立选择。
     use_zlocalization_backend = LaunchConfiguration("use_zlocalization_backend")
     zlocalization_backend_config = LaunchConfiguration("zlocalization_backend_config")
     zlocalization_prior_enabled = LaunchConfiguration("zlocalization_prior_enabled")
@@ -665,6 +719,7 @@ def generate_launch_description():
         ),
         condition=IfCondition(start_simulation),
         launch_arguments={
+            "robot_model": LaunchConfiguration("robot_model"),
             "gimbal_spin_rate": effective_gimbal_rate,
             # 云台系：vx/vy 按云台系解释（插件按关节角旋到底盘），真值里程计发 odom->gimbal_yaw。
             "velocity_command_frame": "gimbal",
@@ -750,6 +805,7 @@ def generate_launch_description():
             "prior_pcd_file": prior_pcd_file,
             "use_sim_time": use_sim_time,
             "params_file": nav_stack_params,
+            "robot_model": LaunchConfiguration("robot_model"),
             "speed_limits_file": speed_limits_file,
             "autostart": autostart,
             "use_composition": use_composition,
@@ -830,7 +886,7 @@ def generate_launch_description():
         }.items(),
     )
 
-    ld = LaunchDescription()
+    ld = LaunchDescription(model_launch_actions())
     ld.add_action(DeclareLaunchArgument(
         "decision_required", default_value="false",
         description="需要行为树许可时开启。手动发 Nav2 目标默认直接使用 mux 输出。",
@@ -883,7 +939,7 @@ def generate_launch_description():
                 "not any(v.lower() in ('true', '1', 'yes', 'on') for v in ('",
                 LaunchConfiguration("truth_odom"), "', '", slam, "', '", use_pcd_localization, "'))",
             ]),
-            description="使用激光惯性里程计；默认与先验定位后端协同",
+            description="使用激光惯性里程计；默认与 Z-Localization 后端协同",
         )
     )
     ld.add_action(
@@ -1079,8 +1135,8 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument(
-        "zlocalization_prior_enabled", default_value=use_zlocalization_backend,
-        description="启用先验配准，默认随定位后端启用",
+        "zlocalization_prior_enabled", default_value="False",
+        description="启用先验配准，需选择与当前车模匹配的地图包",
     ))
     ld.add_action(DeclareLaunchArgument(
         "zlocalization_prior_initialization_only", default_value="False",

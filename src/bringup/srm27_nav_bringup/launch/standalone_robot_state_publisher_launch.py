@@ -29,6 +29,7 @@ from ament_index_python.packages import (
     get_package_share_directory,
 )
 from launch import LaunchDescription
+from srm27_robot_description import model_launch_actions
 from launch.actions import (
     DeclareLaunchArgument,
     GroupAction,
@@ -108,6 +109,7 @@ def generate_launch_description():
     ]
     return LaunchDescription(
         [
+            *model_launch_actions(),
             *[
                 DeclareLaunchArgument(
                     name, default_value=default, description=description

@@ -26,7 +26,7 @@
 #   ./scripts/bringup/start_sim_slam.sh --view maps/pcd/rmuc_2025.pcd   # 在 RViz 里看这个 PCD
 #
 # 参数:
-#   -w, --world <name>     rmuc_2025 / rmuc_2024 / rmul_2024 / rmul_2025 / srm_empty
+#   -w, --world <name>     rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
 #   --chassis-spin [rad/s] 底盘恒速自转，不给数值时默认 2.0 rad/s（负值=反向）。
 #                          **不加这个参数 = 底盘不转**（默认行为）。
 #                          建图栈里没有 MINCO（rotation_cmd 无人订阅），所以脚本把
@@ -39,7 +39,8 @@
 #                          **不加这个参数 = 云台不转**（默认行为）。
 #                          由仿真器 SrmVelocitySystem 直接施加，雷达跟着转。
 #   --no-gimbal-spin       等价于 --gimbal-spin 0。
-#   --gui / --no-gui       Gazebo 是否带 GUI (默认 no-gui，建图只看 RViz 更流畅)
+#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
+#   --gui / --no-gui       Gazebo 是否带 GUI (默认开启)
 #   --rviz / --no-rviz     是否启动 RViz (默认启动)
 #   --params <路径>        用别的参数文件 (默认 config/simulation/nav2_params_srm.yaml)
 #   --no-clean             跳过启动前的 kill_gzb/kill_nav/kill_rviz
@@ -67,8 +68,8 @@ PCD_DATA_DIR="$DATA_DIR/generated_pcd/point_lio"
 export SRM27_PCD_DIR="$PCD_DATA_DIR"
 mkdir -p "$PCD_DATA_DIR"
 
-WORLD="${WORLD:-}"
-USE_GUI="${USE_GUI:-false}"
+WORLD="${WORLD:-rmuc_2027}"
+USE_GUI="${USE_GUI:-true}"
 USE_RVIZ="${USE_RVIZ:-True}"
 PARAMS_FILE="${PARAMS_FILE:-}"
 ROBOT_NS="${ROBOT_NS:-red_standard_robot1}"
@@ -118,8 +119,10 @@ is_spin_rate() {
   awk -v v="$1" 'BEGIN{ exit !(v == v + 0) }'
 }
 
+ROBOT_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
     -w|--world)   WORLD="${2:?--world 需要世界名}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
     --no-gui)     USE_GUI="false"; shift ;;
@@ -152,6 +155,8 @@ while [ $# -gt 0 ]; do
     *)            die "未知参数: $1（--help 看用法）" ;;
   esac
 done
+source "$SCRIPT_DIR/robot_model.sh"
+select_robot_model "$ROBOT_MODEL" || exit 2
 
 # 没给参数 = 不转；给了但不带数值 = 用默认转速。
 if [ "$CHASSIS_SPIN_GIVEN" = "1" ]; then
@@ -325,10 +330,10 @@ fi
 log ""
 
 # 云台转速必须传给这里：Gazebo 是单独一条命令拉起的，漏了就一直用 launch 默认值。
-GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
+GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
 RVIZ_ARG=""
 [ "$USE_RVIZ" = "False" ] && RVIZ_ARG=" rviz:=false"
-SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
+SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
 
 log "[1/4] Gazebo 世界 + 车 + 传感器桥..."
 open_term "SRM27 建图-Gazebo" "$GAZEBO_CMD"

@@ -53,11 +53,18 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   ASSERT_EQ(map->configure().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
   auto tf = std::make_shared<tf2_ros::Buffer>(parent->get_clock());
   geometry_msgs::msg::TransformStamped link;
-  link.header.frame_id = "map";
+  // b985: 里程计仍在更新，但车体 TF 卡在弯前。静态地图修正包含非零平移和旋转。
+  link.header.frame_id = "odom";
+  link.header.stamp = parent->now() - rclcpp::Duration::from_seconds(3.0);
   link.child_frame_id = "base_link";
   link.transform.rotation.w = 1.0;
-  ASSERT_TRUE(tf->setTransform(link, "fixture", true));
+  ASSERT_TRUE(tf->setTransform(link, "fixture"));
+  link.header.frame_id = "map";
+  link.header.stamp = builtin_interfaces::msg::Time{};
   link.child_frame_id = "odom";
+  link.transform.translation.x = 0.1;
+  link.transform.rotation.z = 0.7071067811865476;
+  link.transform.rotation.w = 0.7071067811865476;
   ASSERT_TRUE(tf->setTransform(link, "fixture", true));
 
   pluginlib::ClassLoader<nav2_core::GlobalPlanner> loader("nav2_core", "nav2_core::GlobalPlanner");
@@ -67,11 +74,13 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   auto odom = peer->create_publisher<nav_msgs::msg::Odometry>("odometry", 10);
   auto request_pub = peer->create_publisher<MincoPathRequest>("test_follow_path", 1);
   std::uint64_t received = 0;
+  MincoTrajectory trajectory;
   auto result = peer->create_subscription<MincoTrajectory>(
     "planning/minco_trajectory", 1,
-    [&received](const MincoTrajectory & msg) {
+    [&received, &trajectory](const MincoTrajectory & msg) {
       if (msg.goal_epoch == 1 && !msg.piece_durations.empty()) {
         received = msg.path_version;
+        trajectory = msg;
       }
     });
   rclcpp::executors::SingleThreadedExecutor executor;
@@ -82,9 +91,10 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   pose.header.frame_id = "odom";
   pose.child_frame_id = "base_link";
   pose.pose.pose.orientation.w = 1.0;
+  pose.pose.pose.position.y = -0.30;
   const auto spin_until = [&](Clock::time_point end, const auto & condition) {
       while (!condition() && Clock::now() < end) {
-        pose.header.stamp = peer->now();
+        pose.header.stamp = peer->now() - rclcpp::Duration::from_seconds(0.10);
         odom->publish(pose);
         executor.spin_some();
         std::this_thread::sleep_for(5ms);
@@ -110,6 +120,10 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   request.path_version = 1;
   request_pub->publish(request);
   ASSERT_TRUE(spin_until(Clock::now() + 2s, [&] {return received == 1;}));
+  ASSERT_FALSE(trajectory.y.empty());
+  EXPECT_NEAR(trajectory.y.front(), -0.30, 1.0e-6);
+  EXPECT_NEAR(trajectory.y.back(), -2.90, 1.0e-6);
+  EXPECT_GE((peer->now() - rclcpp::Time(trajectory.header.stamp)).seconds(), 0.099);
   request.path_version = 2;
   request.path.poses.back().pose.position.y = 0.1;
   const auto updated = Clock::now();
@@ -120,6 +134,17 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
     static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - updated).count()));
   EXPECT_TRUE(completed);
   EXPECT_TRUE(woke_on_request);
+  // 子坐标系不匹配时不可用传感器位置冒充车体，也不能接受停更的车体 TF。
+  pose.child_frame_id = "lidar";
+  spin_until(Clock::now() + 50ms, [] {return false;});
+  request.path_version = 3;
+  request_pub->publish(request);
+  EXPECT_FALSE(spin_until(Clock::now() + 150ms, [&] {return received == 3;}));
+  pose.child_frame_id = "base_link";
+  spin_until(Clock::now() + 50ms, [] {return false;});
+  request.path_version = 4;
+  request_pub->publish(request);
+  EXPECT_TRUE(spin_until(Clock::now() + 500ms, [&] {return received == 4;}));
   planner->deactivate();
   planner->cleanup();
 }

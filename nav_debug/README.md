@@ -10,6 +10,8 @@
 
 打开 `http://127.0.0.1:8765/`。启动调试台不会自动启动车辆或仿真。实时采集需要已构建的 ROS 2 工作空间，保存路径点需要 PyYAML。实车/仿真启动选项、路径点、录制和接口见 [服务端手册](SERVER.md)。
 
+在“启动选项 → 模式与地图”选择**老哨兵**（默认）或 **COS 哨兵**，导航、建图均生效。导航默认开启 ZLIO 前端和 Z-Localization 后端，先验约束需另选匹配的地图包。Gazebo GUI 默认仅在仿真中开启。切换车模请先停止当前实例。
+
 只做离线回放时，直接用浏览器打开 [web/index.html](web/index.html)，不需要 Node、ROS 或 HTTP 服务。拷到其他电脑时请保留整个 `web/` 目录。浏览器需支持 WebAssembly、Web Worker、DecompressionStream。
 
 ## 文件位置

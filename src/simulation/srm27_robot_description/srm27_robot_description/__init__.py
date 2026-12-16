@@ -19,10 +19,16 @@
 
 import math
 import os
+import struct
+from pathlib import Path
 
 import yaml
 
-__all__ = ["get_share_directory", "get_geometry_file", "load_geometry"]
+MODEL_FILES = {
+    "legacy": "srm27_sentry_geometry.yaml",
+    "cos": "srm27_sentry_cos_geometry.yaml",
+}
+DEFAULT_MODEL = "legacy"
 
 
 def get_share_directory():
@@ -35,18 +41,81 @@ def get_share_directory():
         return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def get_geometry_file():
-    """返回几何参数 YAML 的完整路径。"""
-    override = os.getenv("SRM27_SENTRY_GEOMETRY")
-    return override or os.path.join(
-        get_share_directory(), "config", "srm27_sentry_cos_geometry.yaml")
+def default_model():
+    return os.getenv("SRM27_ROBOT_MODEL") or (
+        "custom" if os.getenv("SRM27_SENTRY_GEOMETRY") else DEFAULT_MODEL)
 
 
-def load_geometry(path=None):
-    """读取并返回几何参数字典。"""
-    geometry_file = path or get_geometry_file()
-    with open(geometry_file, "r", encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+def get_geometry_file(model=None):
+    """显式车模优先；保留原先通过环境变量指定自定义 YAML 的入口。"""
+    model = default_model() if model is None else model
+    if model == "custom" and os.getenv("SRM27_SENTRY_GEOMETRY"):
+        return os.path.abspath(os.environ["SRM27_SENTRY_GEOMETRY"])
+    if model not in MODEL_FILES:
+        raise ValueError(f"未知机器人模型: {model!r}，请选择 legacy 或 cos")
+    return os.path.join(get_share_directory(), "config", MODEL_FILES[model])
+
+
+def model_launch_actions():
+    """在展开 TF、参数及子进程之前选定同一套车模（含真值里程计）。"""
+    from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
+    from launch.substitutions import LaunchConfiguration
+
+    choices = list(MODEL_FILES)
+    if os.getenv("SRM27_SENTRY_GEOMETRY"):
+        choices.append("custom")
+    return [
+        DeclareLaunchArgument("robot_model", default_value=default_model(), choices=choices,
+                              description="机器人模型：legacy 老哨兵 / cos COS 哨兵"),
+        SetEnvironmentVariable("SRM27_ROBOT_MODEL", LaunchConfiguration("robot_model")),
+    ]
+
+
+def load_geometry(path=None, *, model=None, real=False):
+    """每次独立加载，禁止实车安装角或临时标定污染仿真。"""
+    with open(path or get_geometry_file(model), encoding="utf-8") as handle:
+        geometry = yaml.safe_load(handle)
+    if real:
+        lidar = geometry["lidar"]
+        for key in ("xyz", "rpy"):
+            if "real_" + key in lidar:
+                lidar[key] = lidar["real_" + key]
+    return geometry
+
+
+def yaw_origin(config):
+    """云台 yaw 轴在底盘坐标系的原点。旧模型用简化底盘顶面。"""
+    chassis = config["chassis"]
+    return (config.get("yaw_envelope") or {}).get("origin_xyz", [
+        0.0, 0.0, float(chassis["center_z"]) + float(chassis["length"]) / 2.0])
+
+
+def scan_context_height(geometry, *, real=False, imu_height=None):
+    """仿真后端使用雷达壳体帧；实车使用 livox_imu，历史地图按建包标定值。"""
+    lidar = geometry["lidar"]
+    if not real:
+        return float(lidar["xyz"][2])
+    if "real_scan_context_height" in lidar:
+        return float(lidar["real_scan_context_height"])
+    if imu_height is None:
+        raise ValueError("未标定 Scan Context 高度，需要传入实车 IMU 安装高度")
+    return float(imu_height)
+
+
+def check_prior_height(bundle, expected):
+    """与后端 scan_context/storage.cpp 的 v1 描述子头、容差一致。"""
+    header = struct.Struct("<4sIIBBiiddd")
+    path = Path(bundle) / "sc_descriptors.bin"
+    with path.open("rb") as stream:
+        data = stream.read(header.size)
+    if len(data) != header.size:
+        raise ValueError(f"先验地图包描述子头不完整: {path}")
+    magic, version, *_, height = header.unpack(data)
+    if magic != b"YXCS" or version != 1:
+        raise ValueError(f"不支持的先验地图包版本: {path}")
+    if not abs(height - expected) < 1e-6:
+        raise ValueError(f"地图包 {bundle} 的 Scan Context 高度 {height:g} m 与当前车模 "
+                         f"{expected:g} m 不符，请选匹配的地图包或关闭先验约束")
 
 
 def sim_control(geometry):

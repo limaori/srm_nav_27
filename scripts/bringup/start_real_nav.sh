@@ -10,12 +10,12 @@
 #   步骤 6: 手柄遥控 (可选, 默认关闭)
 #
 # 定位方式 (五者互斥, 区别只在 map->odom 由谁发布):
-#   --lio     (默认) Point-LIO 只提供里程计, map->odom 用静态 TF —— 实车推荐
+#   --lio     显式选择纯里程计，map->odom 用静态 TF
 #   --reloc   small_gicp 与先验 PCD 做 GICP 配准, 由它发布 map->odom (需要 --prior-pcd)
 #   --slam    slam_toolbox 边跑边建图, 由它发布 map->odom (不需要先验地图)
 #   --static  只加载先验栅格图 + 静态 map->odom, 没有任何里程计来源
 #             (仅当车体模块自己发 odom->base_link 时可用; 直接用本脚本起车不会动)
-#   --zloc-backend  实验模式: srm27_zlocalization_backend 发布 map->odom
+#   --zloc-backend  默认模式: srm27_zlocalization_backend 发布 map->odom
 #             (需要 --lio + --lio-frontend zlio；先验/回环/UWB 默认关，独立选择)
 #
 # 实车速度链路（2026-11-06 起与仿真同构；见 docs/仿真链迁移实车实施记录(ai).md）:
@@ -146,7 +146,7 @@
 #       --map-to-odom X Y YAW   静态 map->odom 初值 (m, m, rad), 即"车现在停的位置
 #                               在地图坐标系里的位姿"; 默认 0 0 0 (车在 map 原点)
 #       --slam / --reloc / --static   其余定位方式（与 --lio/--gicp 同一组互斥开关）
-#       --zloc-backend          Z-Localization backend 实验模式（默认关闭）:
+#       --zloc-backend          Z-Localization backend（ZLIO 导航默认开启）:
 #                               backend_node 统一融合并发布 map->odom；
 #                               需要 --lio + --lio-frontend zlio；三项融合能力独立选择。
 #                               与 --reloc/--slam/--static 互斥（同一时刻只能有一个
@@ -160,7 +160,7 @@
 #                               起始位姿提示（车体 gimbal_yaw 在 map 的位姿，YAW 单位为度）:
 #                               配合先验时 backend 只在该位置附近做几何验证
 #                               (startup_hint.force_until_matched)，不再靠全局 Scan Context
-#                               碰运气；Z 缺省 0.2966（雷达离地高度）。与 --zloc-prior-once
+#                               碰运气；Z 缺省为所选车模的 gimbal_yaw 高度。与 --zloc-prior-once
 #                               一起用就是"在已知起点匹配一次，之后全走 zlio"。
 #                               传感器安装角（云台转角/倾斜）由 backend 取实时 odom 姿态，
 #                               不需要写进提示。
@@ -228,6 +228,7 @@
 #   -n, --check                 只解析并打印将执行的命令 (等同 DRY_RUN=1)
 #       --list-maps             列出可选地图与先验 PCD
 #       --stop                  发零速后结束本链路进程 (不起新节点)
+#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
 #   -h, --help                  显示本帮助
 #
 # 环境变量 (同名参数均可由环境变量给默认值):
@@ -413,7 +414,7 @@ START_SLAM="${START_SLAM:-0}"
 START_RELOC="${START_RELOC:-0}"
 START_LIO="${START_LIO:-0}"
 START_STATIC="${START_STATIC:-0}"
-# Z-Localization backend 实验模式（默认关闭）。它是 map->odom 的第五个候选所有者，
+# Z-Localization backend（ZLIO 导航默认开启）。它是 map->odom 的第五个候选所有者，
 # 与其余四个互斥；backend 只吃 ZLIO 的 FrontendFrame，所以必须 --lio + zlio 前端。
 START_ZLOC="${START_ZLOC:-0}"
 # 三项能力仅由本次 CLI 显式开启，不继承环境变量中的历史开关。
@@ -428,8 +429,8 @@ ZLOC_CONFIG=""
 # 位置与航向，backend 用它做一次局部几何验证，不靠全局 Scan Context 碰运气。
 # 实现上是生成一份 extends 平台 profile 的临时 YAML，再走 --zloc-config 传下去。
 ZLOC_START_HINT=""
-# 传感器（livox_imu）离地高度，提示里的 z 默认取它；与先验地图关键帧的 z 一致（0.2966）。
-ZLOC_START_HINT_Z="${ZLOC_START_HINT_Z:-0.2966}"
+# 提示是 body 位姿，不是雷达或 IMU 的离地高度。
+ZLOC_START_HINT_Z="${ZLOC_START_HINT_Z:-}"
 # 先验地图包目录（必须绝对路径，且必须由 maps/pcd/<site>_mapframe.pcd 生成）。
 ZLOC_MAP="${ZLOC_MAP:-}"
 # 先验地图包的根目录: 没给 --zloc-map 时按"地图名"在这里找
@@ -723,8 +724,10 @@ is_spin_rate() {
   awk -v v="$1" 'BEGIN{ exit !(v == v + 0) }'
 }
 
+ROBOT_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
     -m|--map)
       MAP_NAME="${2:?--map 需要地图名或绝对路径}"
       # 允许直接粘文件名/路径: -m 227_1113pro.yaml == -m 227_1113pro。
@@ -776,7 +779,7 @@ while [ $# -gt 0 ]; do
     --no-reloc)       START_RELOC=0; NO_RELOC=1; MODE_GIVEN=1; shift ;;
     --lio|--lio-only) START_LIO=1; MODE_GIVEN=1; shift ;;
     --static)         START_STATIC=1; MODE_GIVEN=1; shift ;;
-    --zloc-backend|--backend) START_ZLOC=1; MODE_GIVEN=1; shift ;;
+    --zloc-backend|--backend) START_ZLOC=1; START_LIO=1; MODE_GIVEN=1; shift ;;
     --zloc-prior) ZLOC_PRIOR=1; shift ;;
     # 先验只在初始化时匹配一次（隐含 --zloc-prior）：首次匹配建立 map->odom 后锁存，
     # 之后 backend 不再产生先验观测，定位全走前端 zlio 里程计。
@@ -786,7 +789,7 @@ while [ $# -gt 0 ]; do
     --zloc-uwb)   ZLOC_UWB=1; shift ;;
     --zloc-config) ZLOC_CONFIG="${2:?--zloc-config 需要配置文件}"; shift 2 ;;
     # 起始位姿提示: "x y yaw_deg [z]"。x/y 是车体（gimbal_yaw）在地图里的位置，
-    # yaw_deg 是车头在地图里的朝向（RViz 2D Pose Estimate 的读数即可），z 可选（默认 0.2966）。
+    # yaw_deg 是车头在地图里的朝向（RViz 2D Pose Estimate 的读数即可），z 可选（默认按模型的 yaw 原点高度）。
     # 只用来给先验匹配一个初值，匹配一次成功后仍按 --zloc-prior-once 锁存。
     --zloc-start-hint) ZLOC_START_HINT="${2:?--zloc-start-hint 需要 \"x y yaw_deg [z]\"}"; shift 2 ;;
     # 空路径交给启用先验时的自检统一报告，避免未设置 BUNDLE 时难以理解的 bash 错误。
@@ -893,6 +896,8 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
+source "$SCRIPT_DIR/robot_model.sh"
+select_robot_model "$ROBOT_MODEL" || exit 2
 
 if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
   if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
@@ -1094,18 +1099,14 @@ if is_true "$NO_RELOC"; then
   START_RELOC=0
 fi
 
-# 一个模式都没给 (命令行没给、环境变量也没给) -> 默认 --reloc, 实车默认。
-# 前提是这张地图有先验点云 (maps/pcd/<地图名>_mapframe.pcd); 没有的话下面 resolve 会
-# 报错并告诉你缺哪份、怎么生成。想回到"静态 map->odom"用 --no-reloc 或 --lio。
+# 显式 --lio 保留纯里程计；只有未指定定位模式时默认启用 ZLIO 后端。
 if [ $((SLAM_ON + RELOC_ON + LIO_ON + STATIC_ON)) -eq 0 ] && [ "$MODE_GIVEN" = "0" ]; then
   if [ "$LIO_FRONTEND" = "zlio" ]; then
-    # ZLIO 只接在纯 LIO 链上（与 --reloc/--slam 互斥），所以默认方式跟着前端走。
     LIO_ON=1
     START_LIO=1
     NO_RELOC=1
-    echo "[提示] 未指定定位方式, 默认按 --lio 启动 (ZLIO 里程计 + 静态 map->odom)。"
-    echo "[提示] ZLIO 只接纯 LIO 链; 要用 GICP 重定位请: --lio-frontend point_lio --reloc。"
-    echo "[提示] 车必须停在 map 原点, 或用 --map-to-odom X Y YAW 给初值。"
+    ZLOC_ON=1
+    echo "[提示] 默认启用 ZLIO 前端和 Z-Localization 后端；纯里程计请显式指定 --lio。"
   else
     RELOC_ON=1
     START_RELOC=1
@@ -1223,6 +1224,10 @@ if [ "$ZLOC_ON" = "1" ]; then
   # 只覆盖 startup_hint。backend 的 startup_hint 只表达车体位置+航向，
   # 传感器安装角（云台转角/倾斜）由它从实时 odom 姿态取。
   if [ -n "$ZLOC_START_HINT" ]; then
+    if [ -z "$ZLOC_START_HINT_Z" ]; then
+      ZLOC_START_HINT_Z="$(PYTHONPATH="$WS_DIR/src/simulation/srm27_robot_description:${PYTHONPATH:-}" \
+        python3 -c 'from srm27_robot_description import load_geometry, yaw_origin; print(yaw_origin(load_geometry())[2])')" || exit 2
+    fi
     _hint_base="$ZLOC_CONFIG"
     if [ -z "$_hint_base" ]; then
       for _d in "$WS_DIR/install/srm27_zlocalization_backend/share/srm27_zlocalization_backend" \
@@ -1806,7 +1811,7 @@ fi
 if [ "$NO_PASSAGE" = "1" ]; then
   PASSAGE_SOURCE="disabled"
 else
-  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ]; then
+  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ] && [ "$SRM27_ROBOT_MODEL" = cos ]; then
     _auto_passage_profile="$(dirname "$MAP_YAML")/passage_profile.yaml"
     if [ -f "$_auto_passage_profile" ]; then
       if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
@@ -1932,7 +1937,7 @@ fi
 
 # 2) 车体 TF: 提供 base_link / livox_frame / livox_imu / livox_scan。
 #    缺了这些 frame, small_gicp 会在构造时一直等 TF 而卡住整个 launch。
-RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py"
+RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
 RSP_CMD="$RSP_CMD use_sim_time:=False"
 RSP_CMD="$RSP_CMD params_file:=$(q "$PARAMS_FILE")"
 RSP_CMD="$RSP_CMD lidar_config:=$(q "$LIDAR_CONFIG_FILE")"
@@ -1967,7 +1972,7 @@ CHASSIS_CMD="ros2 launch srm27_nav_protocol srm27_nav_protocol.launch.py"
 #   * Omni 旧链 / 非 fakeyaw 的 MINCO：仍走 nav2_stack_launch.py（与迁移前一致）。
 Z_MUX_ARG="$(bool_arg "$USE_CHASSIS_MUX")"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
   NAV_CMD="$NAV_CMD use_yastar_planner:=$(bool_arg "$USE_YASTAR_PLANNER")"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
@@ -1981,27 +1986,6 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     NAV_CMD="$NAV_CMD use_lio_odometry:=False"
   else
     NAV_CMD="$NAV_CMD use_lio_odometry:=True"
-  fi
-  if [ "$ZLOC_ON" = "1" ]; then
-    # 唯一 map->odom 所有者 = backend_node。空的 backend 配置走包内默认 profile
-    # （localization_launch 会按平台选 real/sim 那份）。
-    NAV_CMD="$NAV_CMD use_zlocalization_backend:=True"
-    NAV_CMD="$NAV_CMD zlocalization_prior_enabled:=$ZLOC_PRIOR"
-    # 先验只做一次初始化匹配：backend 锁存首次匹配结果后不再产生先验观测。
-    NAV_CMD="$NAV_CMD zlocalization_prior_initialization_only:=$ZLOC_PRIOR_ONCE"
-    NAV_CMD="$NAV_CMD zlocalization_loop_enabled:=$ZLOC_LOOP"
-    NAV_CMD="$NAV_CMD zlocalization_uwb_enabled:=$ZLOC_UWB"
-    if [ -n "$ZLOC_CONFIG" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_backend_config:=$(q "$ZLOC_CONFIG")"
-    fi
-    if [ -n "$ZLOC_MAP" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_prior_map:=$(q "$ZLOC_MAP")"
-    fi
-    if [ -n "$ZLOC_TRAJECTORY_DIR" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_trajectory_directory:=$(q "$ZLOC_TRAJECTORY_DIR")"
-    fi
-  else
-    NAV_CMD="$NAV_CMD use_zlocalization_backend:=False"
   fi
   NAV_CMD="$NAV_CMD odometry_frontend:=$LIO_FRONTEND"
   NAV_CMD="$NAV_CMD zlio_config:=$(q "$ZLIO_CONFIG")"
@@ -2048,7 +2032,8 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD use_rviz:=False"   # RViz 由第 5 步单独拉（与旧链一致）
   # RViz 不需要两份：本入口的 rviz 由下面第 5 步起。
 else
-  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
+  NAV_CMD+=" zlio_input_type:=livox zlio_lidar_topic:=livox/lidar zlio_imu_acceleration_scale:=9.81 zlio_body_frame:=livox_imu"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
   NAV_CMD="$NAV_CMD use_pcd_localization:=$RELOC_ARG"
@@ -2069,6 +2054,31 @@ else
   NAV_CMD="$NAV_CMD map_to_odom_y:=$MAP_TO_ODOM_Y"
   NAV_CMD="$NAV_CMD map_to_odom_yaw:=$MAP_TO_ODOM_YAW"
   NAV_CMD="$NAV_CMD log_level:=$LOG_LEVEL"
+fi
+
+# 两种控制器必须使用与 robot_state_publisher 相同的实车安装标定和定位链路。
+if [ -n "$LIDAR_XYZ" ]; then NAV_CMD+=" lidar_xyz:=$(q "$LIDAR_XYZ")"; fi
+if [ -n "$LIDAR_RPY" ]; then NAV_CMD+=" lidar_rpy:=$(q "$LIDAR_RPY")"; fi
+if [ "$ZLOC_ON" = "1" ]; then
+  # 唯一 map->odom 所有者 = backend_node。空的 backend 配置走包内默认 profile
+  # （localization_launch 会按平台选 real/sim 那份）。
+  NAV_CMD="$NAV_CMD use_zlocalization_backend:=True"
+  NAV_CMD="$NAV_CMD zlocalization_prior_enabled:=$ZLOC_PRIOR"
+  # 先验只做一次初始化匹配：backend 锁存首次匹配结果后不再产生先验观测。
+  NAV_CMD="$NAV_CMD zlocalization_prior_initialization_only:=$ZLOC_PRIOR_ONCE"
+  NAV_CMD="$NAV_CMD zlocalization_loop_enabled:=$ZLOC_LOOP"
+  NAV_CMD="$NAV_CMD zlocalization_uwb_enabled:=$ZLOC_UWB"
+  if [ -n "$ZLOC_CONFIG" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_backend_config:=$(q "$ZLOC_CONFIG")"
+  fi
+  if [ -n "$ZLOC_MAP" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_prior_map:=$(q "$ZLOC_MAP")"
+  fi
+  if [ -n "$ZLOC_TRAJECTORY_DIR" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_trajectory_directory:=$(q "$ZLOC_TRAJECTORY_DIR")"
+  fi
+else
+  NAV_CMD="$NAV_CMD use_zlocalization_backend:=False"
 fi
 
 # 5) RViz

@@ -34,8 +34,10 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
+from srm27_robot_description import model_launch_actions
 
 _FORWARDED_ARGUMENTS = (
+    "robot_model",
     "namespace",
     "slam",
     "world",
@@ -62,7 +64,7 @@ _FORWARDED_ARGUMENTS = (
 def generate_launch_description():
     bringup_dir = get_package_share_directory("srm27_nav_bringup")
 
-    ld = LaunchDescription()
+    ld = LaunchDescription(model_launch_actions())
     ld.add_action(
         LogInfo(
             msg=(
@@ -97,7 +99,7 @@ def generate_launch_description():
     )
     ld.add_action(DeclareLaunchArgument("use_rviz", default_value="True"))
     ld.add_action(DeclareLaunchArgument("use_pcd_localization", default_value="False"))
-    ld.add_action(DeclareLaunchArgument("use_lio_odometry", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("use_lio_odometry", default_value="True"))
     ld.add_action(DeclareLaunchArgument("odometry_frontend", default_value="zlio"))
     ld.add_action(DeclareLaunchArgument("map_to_odom_x", default_value=""))
     ld.add_action(DeclareLaunchArgument("map_to_odom_y", default_value=""))

@@ -6,23 +6,24 @@
     <RecoveryNode name="NavigateRecovery"
                   number_of_retries="10">
       <PipelineSequence name="NavigateWithReplanning">
+        <!-- 每个 BT 周期按顺序删点；不能等到下一次全局重规划才检查是否经过。
+             过洞锁存只看原始请求，正常删点不是新任务抢占。 -->
+        <RemovePassedGoalsByRoute input_goals="{goals}"
+                                  output_goals="{goals}"
+                                  route_request="{route_request}"
+                                  radius="0.60"
+                                  approach_radius="1.0"
+                                  route_margin="0.30"
+                                  keep_last="true"/>
         <RateController hz="3.0">
           <ReactiveFallback name="PlanUnlessPassageCommitted">
-            <PassageCommitted goals="{goals}" path="{path}"/>
+            <PassageCommitted goals="{route_request}" path="{path}"/>
             <Sequence>
               <RecoveryNode name="ComputePathThroughPoses"
                             number_of_retries="3">
-                <ReactiveSequence>
-                  <RemovePassedGoalsByRoute input_goals="{goals}"
-                                            output_goals="{goals}"
-                                            radius="0.60"
-                                            approach_radius="1.0"
-                                            route_margin="0.30"
-                                            keep_last="true"/>
-                  <ComputePathThroughPoses goals="{goals}"
-                                           path="{candidate_path}"
-                                           planner_id="GridBased"/>
-                </ReactiveSequence>
+                <ComputePathThroughPoses goals="{goals}"
+                                         path="{candidate_path}"
+                                         planner_id="GridBased"/>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context"
                                     service_name="global_costmap/clear_entirely_global_costmap"/>
               </RecoveryNode>

@@ -36,10 +36,12 @@ def parse_args(argv=None):
         required=True,
         help="生成格式",
     )
-    parser.add_argument(
+    select = parser.add_mutually_exclusive_group()
+    select.add_argument("--robot-model", choices=("legacy", "cos"))
+    select.add_argument(
         "--geometry",
         default=None,
-        help="几何 YAML 路径，默认读取 SRM27_SENTRY_GEOMETRY 或包内 cos 哨兵配置",
+        help="几何 YAML 路径，默认读取 SRM27_SENTRY_GEOMETRY 或包内老哨兵配置",
     )
     parser.add_argument("--output", default=None, help="输出文件，缺省打印到标准输出")
     parser.add_argument(
@@ -66,7 +68,7 @@ def main(argv=None):
 
     from srm27_robot_description import load_geometry
 
-    geometry = load_geometry(args.geometry)
+    geometry = load_geometry(args.geometry, model=args.robot_model)
     if args.format == "urdf":
         text = build_urdf(geometry)
     else:

@@ -44,7 +44,7 @@ from launch.substitutions import LaunchConfiguration, TextSubstitution
 from launch_ros.actions import Node
 from nav2_common.launch import ReplaceString
 
-from srm27_robot_description import load_geometry
+from srm27_robot_description import load_geometry, model_launch_actions
 from srm27_robot_description.model_builder import WHEEL_MOUNTING, build_sdf, build_urdf
 import numpy as np
 from srm27_gazebo_simulator.scene import legacy_world_sdf, select_scene
@@ -119,7 +119,7 @@ def _launch_setup(context):
     else:
         gimbal_note = "云台锁定（转速 0）：不会自转，只跟随底盘"
     launch_note = LogInfo(msg=f"[云台] {gimbal_note}")
-    geometry = load_geometry()
+    geometry = load_geometry(model=context.launch_configurations.get("robot_model"))
     robot_sdf = build_sdf(
         geometry=geometry,
         velocity_topic=velocity["gz_command_topic"],
@@ -280,6 +280,7 @@ def _launch_setup(context):
 def generate_launch_description():
     return LaunchDescription(
         [
+            *model_launch_actions(),
             DeclareLaunchArgument(
                 "config_file",
                 default_value="",

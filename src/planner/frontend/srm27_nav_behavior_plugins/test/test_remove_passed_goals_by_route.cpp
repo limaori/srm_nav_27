@@ -143,6 +143,53 @@ protected:
   BT::Tree tree_;
 };
 
+TEST_F(RemovePassedGoalsByRouteTest, SlalomProgressBetweenGlobalPlans)
+{
+  // b985: 两次规划之间车已通过三个点，不能只在 0.2 Hz 下检查队首。
+  factory_.registerFromPlugin("libnav2_pipeline_sequence_bt_node.so");
+  factory_.registerFromPlugin("libnav2_rate_controller_bt_node.so");
+  int plans = 0;
+  factory_.registerSimpleAction("Plan", [&plans](BT::TreeNode &) {
+      ++plans;
+      return BT::NodeStatus::SUCCESS;
+    });
+  auto pipeline = factory_.createTreeFromText(R"(
+    <root main_tree_to_execute="MainTree"><BehaviorTree ID="MainTree">
+      <PipelineSequence>
+        <RemovePassedGoalsByRoute input_goals="{goals}" output_goals="{goals}"
+                                  route_request="{route_request}"/>
+        <RateController hz="0.2"><Plan/></RateController>
+        <KeepRunningUntilFailure><AlwaysSuccess/></KeepRunningUntilFailure>
+      </PipelineSequence>
+    </BehaviorTree></root>)", blackboard_);
+  const XY route = {{8.02, 1.39}, {8.68, 2.02}, {8.00, 2.60}, {2.03, 2.39},
+    {1.36, 3.00}, {2.01, 3.62}, {8.02, 3.40}, {8.66, 3.98}, {8.00, 4.64},
+    {2.02, 4.43}, {1.39, 4.98}, {2.00, 5.62}, {8.01, 5.54}};
+  blackboard_->set("goals", makeGoals(route));
+  const auto advance = [&](double x, double y) {
+      setRobot(x, y);
+      EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+    };
+  advance(2.23, 1.64);
+  for (const auto & point : XY{{8.11, 1.30}, {8.68, 2.08}, {7.87, 2.83}, {3.93, 2.34}}) {
+    advance(point.first, point.second);
+  }
+  EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 3));
+  for (const auto & point : XY{{2.13, 2.16}, {1.27, 3.12}, {2.19, 3.85}, {7.00, 3.22}}) {
+    advance(point.first, point.second);
+  }
+  EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 6));
+  for (const auto & point : XY{{8.10, 3.25}, {8.74, 4.00}, {8.04, 4.81}, {3.48, 4.21}}) {
+    advance(point.first, point.second);
+  }
+  EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 9));
+  EXPECT_EQ(blackboard_->get<Goals>("route_request"), makeGoals(route));
+  EXPECT_EQ(plans, 1);
+  blackboard_->set("goals", makeGoals(kLineRoute));
+  advance(0.0, 0.0);
+  EXPECT_EQ(blackboard_->get<Goals>("route_request"), makeGoals(kLineRoute));
+}
+
 // ============================================================================
 // 判据 1 / 2 本身(直线路线 (2,0)-(3.2,0)-(4.4,0))
 // ============================================================================

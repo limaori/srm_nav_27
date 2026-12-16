@@ -43,6 +43,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from srm27_robot_description import model_launch_actions
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -66,6 +67,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "namespace": namespace,
+            "robot_model": LaunchConfiguration("robot_model"),
             "world": world,
             "params_file": params_file,
             "slam": "True",
@@ -88,6 +90,7 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            *model_launch_actions(),
             DeclareLaunchArgument(
                 "namespace", default_value="red_standard_robot1", description="机器人命名空间"
             ),

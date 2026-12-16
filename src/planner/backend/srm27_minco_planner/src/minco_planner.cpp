@@ -22,8 +22,11 @@
 
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "srm27_minco_core/kinematics.hpp"
 #include "tf2/exceptions.h"
 #include "tf2/time.h"
+#include "tf2/utils.h"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 namespace srm27_minco_planner
 {
@@ -304,6 +307,9 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
   if (!(opt_frequency_ > 0.0) || !std::isfinite(opt_frequency_)) {
     return fail("opt_frequency must be positive");
   }
+  if (!(state_timeout_ > 0.0) || !std::isfinite(state_timeout_)) {
+    return fail("state_timeout must be positive");
+  }
   if (!(planning_horizon_ > 0.0) || !std::isfinite(planning_horizon_)) {
     return fail("planning_horizon must be positive");
   }
@@ -416,6 +422,8 @@ void MincoPlanner::deactivate()
   esdf_.reset();
   has_goal_ = false;
   has_odom_ = false;
+  last_odom_stamp_ = 0.0;
+  odom_velocity_.setZero();
   has_warm_start_ = false;
 }
 
@@ -492,88 +500,103 @@ std::vector<Eigen::Vector2d> MincoPlanner::selectInputPath(std::uint64_t & _path
   return pathToPoints(latest_plan_);
 }
 
-bool MincoPlanner::updateOdometryVelocity()
-{
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!has_odom_) {
-    return false;
-  }
-  const double stamp = rclcpp::Time(last_odom_.header.stamp).seconds();
-  const double age = clock_->now().seconds() - stamp;
-  if (stamp <= 0.0 || age < 0.0 || age > state_timeout_) {
-    last_odom_stamp_ = 0.0;
-    odom_velocity_.setZero();
-    return false;
-  }
-  const Eigen::Vector2d position(
-    last_odom_.pose.pose.position.x, last_odom_.pose.pose.position.y);
-  if (last_odom_stamp_ > 0.0 && stamp > last_odom_stamp_) {
-    const double dt = stamp - last_odom_stamp_;
-    Eigen::Vector2d velocity = (position - previous_odom_position_) / dt;
-    // 里程计速度在 odom 系，旋到 map 系（map->odom 只有旋转影响方向）。
-    try {
-      const auto tf_map_odom = tf_->lookupTransform(
-        map_frame_, output_frame_, tf2::TimePointZero, tf2::durationFromSec(0.1));
-      const double yaw = std::atan2(
-        2.0 * (tf_map_odom.transform.rotation.w * tf_map_odom.transform.rotation.z +
-               tf_map_odom.transform.rotation.x * tf_map_odom.transform.rotation.y),
-        1.0 - 2.0 * (tf_map_odom.transform.rotation.y * tf_map_odom.transform.rotation.y +
-                     tf_map_odom.transform.rotation.z * tf_map_odom.transform.rotation.z));
-      const Eigen::Vector2d rotated(
-        std::cos(yaw) * velocity.x() - std::sin(yaw) * velocity.y(),
-        std::sin(yaw) * velocity.x() + std::cos(yaw) * velocity.y());
-      odom_velocity_ = rotated;
-    } catch (const tf2::TransformException &) {
-      return false;
-    }
-  }
-  previous_odom_position_ = position;
-  last_odom_stamp_ = stamp;
-  return true;
-}
-
-bool MincoPlanner::currentState(srm27_minco_core::State2D & _state, std::string * _reason)
+bool MincoPlanner::currentState(
+  srm27_minco_core::State2D & _state, Eigen::Isometry2d & _map_from_odom,
+  std::string * _reason)
 {
   const auto fail = [&_reason](const std::string & _message) {
-    if (_reason != nullptr) {
-      *_reason = _message;
+      if (_reason != nullptr) {
+        *_reason = _message;
+      }
+      return false;
+    };
+  nav_msgs::msg::Odometry odom;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!has_odom_) {
+      return fail("no odometry received");
     }
-    return false;
-  };
-  geometry_msgs::msg::TransformStamped map_base;
+    odom = last_odom_;
+  }
+  const double stamp = rclcpp::Time(odom.header.stamp).seconds();
+  const double now = clock_->now().seconds();
+  if (stamp <= 0.0 || stamp > now || now - stamp > state_timeout_) {
+    last_odom_stamp_ = 0.0;
+    return fail("invalid or stale odometry stamp");
+  }
+  if (odom.header.frame_id != output_frame_) {
+    return fail("unexpected odometry frame: " + odom.header.frame_id);
+  }
+
+  // 与控制器使用同一里程计。不要取 map->base 的最新公共时间，再把旧位置
+  // 与新速度拼成一帧：TF 停更时会连续从已经走过的弯前生成轨迹。
+  const auto & pose = odom.pose.pose;
+  const Eigen::Vector2d position(pose.position.x, pose.position.y);
+  if (!position.allFinite()) {
+    return fail("non-finite odometry position");
+  }
+  Eigen::Vector2d base_position = position;
+  double yaw = tf2::getYaw(pose.orientation);
+  double sample_stamp = stamp;
+  double correction_yaw = 0.0;
   try {
-    map_base = tf_->lookupTransform(
-      map_frame_, base_frame_, tf2::TimePointZero,
-      tf2::durationFromSec(std::max(0.05, state_timeout_)));
+    const auto correction = tf_->lookupTransform(map_frame_, output_frame_, tf2::TimePointZero);
+    const double correction_stamp = rclcpp::Time(correction.header.stamp).seconds();
+    // 仿真真值的 map->odom 是静态变换（时间戳为零）。动态定位不可无限沿用。
+    if (correction_stamp != 0.0 && std::abs(now - correction_stamp) > state_timeout_) {
+      return fail("stale map-to-odometry transform");
+    }
+    const auto & offset = correction.transform.translation;
+    correction_yaw = tf2::getYaw(correction.transform.rotation);
+    _map_from_odom.setIdentity();
+    _map_from_odom.linear() = Eigen::Rotation2Dd(correction_yaw).toRotationMatrix();
+    _map_from_odom.translation() = Eigen::Vector2d(offset.x, offset.y);
+    if (odom.child_frame_id != base_frame_) {
+      // 非同一参考点时不能把传感器位置当成车体位置，只接受新鲜的车体 TF。
+      const auto base = tf_->lookupTransform(output_frame_, base_frame_, tf2::TimePointZero);
+      const double tf_stamp = rclcpp::Time(base.header.stamp).seconds();
+      if (tf_stamp <= 0.0 || tf_stamp > now || now - tf_stamp > state_timeout_) {
+        return fail("invalid or stale base transform");
+      }
+      sample_stamp = std::min(stamp, tf_stamp);
+      base_position = {base.transform.translation.x, base.transform.translation.y};
+      yaw = tf2::getYaw(base.transform.rotation);
+    }
   } catch (const tf2::TransformException & exception) {
     return fail(std::string("tf ") + exception.what());
   }
-
-  const auto & q = map_base.transform.rotation;
-  const double yaw = std::atan2(
-    2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-
-  if (!updateOdometryVelocity()) {
-    return fail("odometry is not available");
+  if (!std::isfinite(yaw) || !base_position.allFinite() || !_map_from_odom.matrix().allFinite()) {
+    return fail("non-finite planning pose");
   }
 
+  // 在 odom 系做差分，定位修正的跳变不应产生虚假车速。缓存仅由规划线程写。
+  const double dt = stamp - last_odom_stamp_;
+  if (last_odom_stamp_ <= 0.0 || dt < 0.0 || dt > state_timeout_) {
+    odom_velocity_.setZero();
+  } else if (dt > 0.0) {
+    odom_velocity_ = (position - previous_odom_position_) / dt;
+  }
+  previous_odom_position_ = position;
+  last_odom_stamp_ = stamp;
+
+  const Eigen::Vector2d map_position = _map_from_odom * base_position;
   _state.valid = true;
-  _state.x = map_base.transform.translation.x;
-  _state.y = map_base.transform.translation.y;
-  _state.velocity = odom_velocity_;
-  _state.yaw = yaw;
+  _state.x = map_position.x();
+  _state.y = map_position.y();
+  _state.velocity = _map_from_odom.linear() * odom_velocity_;
+  _state.yaw = srm27_minco_core::normalizeAngle(yaw + correction_yaw);
   _state.omega = 0.0;
   _state.acceleration_valid = false;
-  _state.sample_stamp = clock_->now().seconds();
+  _state.sample_stamp = sample_stamp;
   _state.received_stamp = steadyNow();
-  _state.source = "tf+odom";
+  _state.source = odom.child_frame_id == base_frame_ ? "odom+map_tf" : "tf+odom";
   return true;
 }
 
 void MincoPlanner::publishTrajectory(
   const srm27_minco_core::Trajectory2D & _trajectory,
   const srm27_minco_core::VersionSet & _versions, double _stamp, double _terminal_speed,
-  const std::string & _terminal_reason)
+  const std::string & _terminal_reason, const Eigen::Isometry2d & _map_from_odom)
 {
   // 1) 采样（规划系 = map）。
   std::vector<double> times;
@@ -589,24 +612,10 @@ void MincoPlanner::publishTrajectory(
   positions.push_back(_trajectory.endPosition());
   velocities.push_back(_trajectory.endVelocity());
 
-  // 2) map -> odom（控制器只认 odom 系的轨迹，契约不变）。
-  Eigen::Vector2d translation = Eigen::Vector2d::Zero();
-  double yaw = 0.0;
-  try {
-    const auto tf_out = tf_->lookupTransform(output_frame_, map_frame_, tf2::TimePointZero);
-    const auto & q = tf_out.transform.rotation;
-    yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-    translation = Eigen::Vector2d(tf_out.transform.translation.x, tf_out.transform.translation.y);
-  } catch (const tf2::TransformException & exception) {
-    RCLCPP_WARN_THROTTLE(
-      node_.lock()->get_logger(), *clock_, 2000,
-      "MincoPlanner: 拿不到 %s->%s，轨迹不发布: %s", map_frame_.c_str(), output_frame_.c_str(),
-      exception.what());
-    return;
-  }
-  const double c = std::cos(yaw);
-  const double s = std::sin(yaw);
-  const Eigen::Matrix2d rotation = (Eigen::Matrix2d() << c, -s, s, c).finished();
+  // 2) 用本次取状态时的同一份定位修正反变换，避免优化期间 TF 更新平移整条轨迹。
+  const Eigen::Isometry2d odom_from_map = _map_from_odom.inverse();
+  const Eigen::Matrix2d rotation = odom_from_map.linear();
+  const Eigen::Vector2d translation = odom_from_map.translation();
 
   srm27_minco_interfaces::msg::MincoTrajectory message;
   message.header.stamp = rclcpp::Time(static_cast<int64_t>(_stamp * 1e9), clock_->get_clock_type());
@@ -726,7 +735,8 @@ void MincoPlanner::tick()
   const double begin = steadyNow();
   std::string reason;
   srm27_minco_core::State2D state;
-  if (!currentState(state, &reason)) {
+  Eigen::Isometry2d map_from_odom;
+  if (!currentState(state, map_from_odom, &reason)) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000, "MincoPlanner: 状态不可用: %s", reason.c_str());
     return;
@@ -817,7 +827,7 @@ void MincoPlanner::tick()
     if (result.success) {
       publishTrajectory(
         result.trajectory, versions, state.sample_stamp, result.terminal_speed,
-        result.terminal_reason);
+        result.terminal_reason, map_from_odom);
       if (use_warm_start_) {
         const int pieces = result.trajectory.pieceCount();
         warm_inner_points_.clear();
