@@ -108,6 +108,9 @@ private:
   std::string plugin_name_;
 
   /// 复用既有 YAstar 插件做全局搜索（它自己的参数在 `GridBased:` 段里）。
+  /// 注意：这里按值内嵌 YAstarGlobalPlanner；改动其成员/class layout 后必须重建
+  /// srm27_minco_planner，否则只剩 srm27_nav_planner 更新会造成 ABI 不一致，
+  /// planner_server 会在 configure 阶段访问越界并崩溃。
   srm27_nav_planner::YAstarGlobalPlanner yastar_;
   /// 内部 YAstar 实例的参数前缀（`planner_server.<yastar_plugin_name>.*`）。
   std::string yastar_plugin_name_{"yastar"};

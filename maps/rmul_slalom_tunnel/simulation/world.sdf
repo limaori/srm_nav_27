@@ -1537,7 +1537,7 @@
           <pose>5.000000 3.070000 0.125000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.06 0.25</size>
+              <size>0.35 0.06 0.25</size>
             </box>
           </geometry>
         </collision>
@@ -1545,7 +1545,7 @@
           <pose>5.000000 3.070000 0.125000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.06 0.25</size>
+              <size>0.35 0.06 0.25</size>
             </box>
           </geometry>
           <material>
@@ -1557,7 +1557,7 @@
           <pose>5.000000 3.930000 0.125000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.06 0.25</size>
+              <size>0.35 0.06 0.25</size>
             </box>
           </geometry>
         </collision>
@@ -1565,7 +1565,7 @@
           <pose>5.000000 3.930000 0.125000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.06 0.25</size>
+              <size>0.35 0.06 0.25</size>
             </box>
           </geometry>
           <material>
@@ -1577,7 +1577,7 @@
           <pose>5.000000 3.500000 0.275000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.92 0.05</size>
+              <size>0.35 0.92 0.05</size>
             </box>
           </geometry>
         </collision>
@@ -1585,7 +1585,7 @@
           <pose>5.000000 3.500000 0.275000 0 0 0.000000</pose>
           <geometry>
             <box>
-              <size>1.5 0.92 0.05</size>
+              <size>0.35 0.92 0.05</size>
             </box>
           </geometry>
           <material>

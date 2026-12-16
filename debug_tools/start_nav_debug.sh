@@ -1,0 +1,1 @@
+../nav_debug/start_nav_debug.sh

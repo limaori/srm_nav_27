@@ -1,0 +1,1400 @@
+#!/usr/bin/env python3
+"""Local control plane for the SRM27 navigation debug dashboard.
+
+Run from the workspace: ./nav_debug/start_nav_debug.sh
+Then open http://127.0.0.1:8765/.
+Only a typed, allow-listed configuration is accepted; the browser never sends a shell command.
+"""
+from __future__ import annotations
+import atexit, json, math, os, re, shlex, signal, subprocess, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+try:
+    import yaml
+except ImportError:  # pragma: no cover - 运行环境没有 PyYAML 时退化为文本计数
+    yaml = None
+
+APP_DIR = Path(__file__).resolve().parent
+ROOT = APP_DIR.parent
+VERSION = (APP_DIR / 'VERSION').read_text(encoding='utf-8').strip()
+HOST, PORT = os.environ.get("NAV_DEBUG_HOST", "127.0.0.1"), int(os.environ.get("NAV_DEBUG_PORT", "8765"))
+SCRIPT = ROOT / "scripts" / "bringup"
+STATIC = APP_DIR / 'web'
+COLLECTOR = APP_DIR / 'nav_debug_live.py'
+MISSION_DIR = ROOT / "missions"
+WAYPOINT_LOG = ROOT / ".nav_debug" / "waypoints.log"
+LOG = ROOT / ".nav_debug" / "launch.log"
+LOG.parent.mkdir(parents=True, exist_ok=True)
+LOG_GROUPS = (
+    ("launcher", "启动器", LOG),
+    ("waypoint", "航点任务", WAYPOINT_LOG),
+    ("sim", "仿真", ROOT / ".sim_run" / "logs"),
+    ("real", "实车导航", ROOT / ".real_run" / "logs"),
+    ("real_mapping", "实车建图", ROOT / ".real_mapping_run" / "logs"),
+)
+live_dir = ROOT / ".nav_debug"
+LIVE_JSON = live_dir / "live.json"
+LIVE_MAP = live_dir / "live-map.json"
+LIVE_LOG = live_dir / "live.log"
+RECORD_ROOT = live_dir / "recordings"
+RECORD_PENDING = RECORD_ROOT / "pending"
+RECORD_SAVED = RECORD_ROOT / "saved"
+RECORD_CONTROL = live_dir / "record-control.json"
+RECORD_STATUS = live_dir / "record-status.json"
+RECORD_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
+MAX_LOG_BYTES = 256 * 1024
+TAIL_LOG_BYTES = 64 * 1024
+live_lock = threading.Lock()
+live_proc = None
+live_started_at = 0.0
+live_error = None
+record_lock = threading.Lock()
+
+lock = threading.Lock()
+proc = None
+proc_started = 0.0
+proc_exit_code = None
+last_config = None
+last_command = []
+last_result = ""
+
+waypoint_lock = threading.Lock()
+waypoint_proc = None
+waypoint_started_at = 0.0
+waypoint_exit_code = None
+waypoint_result = ""
+waypoint_file = ""
+waypoint_pass_through = False
+waypoint_command = []
+
+MAP_ROOT = ROOT / "maps"
+MAP_PKG_INSTALL = ROOT / "install/srm27_nav_bringup/share/srm27_nav_bringup/map"
+MAP_PKG_SRC = ROOT / "src/bringup/srm27_nav_bringup/map"
+SIM_MAP_SRC = ROOT / "src/bringup/srm27_nav_bringup/map/simulation"
+SIM_MAP_INSTALL = ROOT / "install/srm27_nav_bringup/share/srm27_nav_bringup/map/simulation"
+SIMULATOR_SRC = ROOT / "src/simulation/srm27_gazebo_simulator"
+SIMULATOR_INSTALL = ROOT / "install/srm27_gazebo_simulator/share/srm27_gazebo_simulator"
+PCD_DIR = MAP_ROOT / "pcd"
+BUNDLE_DIR = PCD_DIR / "map_bundles"
+PCD_PKG_REAL_DIRS = (
+    ROOT / "install/srm27_nav_bringup/share/srm27_nav_bringup/pcd/real",
+    ROOT / "src/bringup/srm27_nav_bringup/pcd/real",
+)
+FRONTENDS = {"zlio", "point_lio"}
+BACKENDS = {"none", "small_gicp", "zloc_backend"}
+PLANNERS = {"theta_star", "yastar"}
+SMOOTHERS = {"none", "minimum_snap"}
+OPTIMIZATIONS = {"none", "prior", "loop", "uwb", "prior_loop"}
+CONTROLLERS = {"minco_mpc", "pid_pursuit"}
+
+def clean(v, default=""):
+    return v if isinstance(v, str) else default
+
+def _maps_in_workspace():
+    names = set()
+    if MAP_ROOT.is_dir():
+        for p in MAP_ROOT.glob("*/*.yaml"):
+            if p.parent.name == p.stem:
+                names.add(p.stem)
+        for p in MAP_ROOT.glob("*.yaml"):
+            names.add(p.stem)
+    return names
+
+def _real_package_map_dir():
+    if MAP_PKG_INSTALL.is_dir():
+        return MAP_PKG_INSTALL
+    return MAP_PKG_SRC if MAP_PKG_SRC.is_dir() else None
+
+def _sim_package_map_dir():
+    if SIM_MAP_SRC.is_dir():
+        return SIM_MAP_SRC
+    return SIM_MAP_INSTALL if SIM_MAP_INSTALL.is_dir() else None
+
+def available_maps(mode=None):
+    names = _maps_in_workspace()
+    if mode in (None, "sim"):
+        sim_dir = _sim_package_map_dir()
+        if sim_dir is not None:
+            names.update(p.stem for p in sim_dir.glob("*.yaml"))
+    if mode in (None, "real"):
+        base = _real_package_map_dir()
+        if base is not None:
+            for sub in ("real", "simulation"):
+                d = base / sub
+                if d.is_dir():
+                    names.update(p.stem for p in d.glob("*.yaml"))
+    return names
+
+def available_worlds():
+    names = {"srm_empty"}
+    if MAP_ROOT.is_dir():
+        for sim_yaml in MAP_ROOT.glob("*/simulation/sim.yaml"):
+            names.add(sim_yaml.parent.parent.name)
+            try:
+                text = sim_yaml.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = re.search(r"^world:\s*([^\s#]+)", text, re.M)
+            if m:
+                names.add(m.group(1).strip("'\""))
+    for base in (SIMULATOR_SRC, SIMULATOR_INSTALL):
+        if not base.is_dir():
+            continue
+        wdir = base / "worlds"
+        if wdir.is_dir():
+            names.update(p.stem for p in wdir.glob("*.sdf"))
+        rdir = base / "resource" / "worlds"
+        if rdir.is_dir():
+            for p in rdir.glob("*_world.sdf"):
+                stem = p.stem[:-6]
+                if stem != "empty":
+                    names.add(stem)
+    return names
+
+def _rel_asset(path):
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+def _resolve_local_path(value):
+    text = clean(value).strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = ROOT / path
+    try:
+        return path.resolve()
+    except OSError:
+        return None
+
+def resolve_prior_pcd(value):
+    path = _resolve_local_path(value)
+    if path is None or not path.is_file() or path.suffix.lower() != ".pcd":
+        return None
+    return path
+
+def resolve_zloc_map(value):
+    path = _resolve_local_path(value)
+    if path is None or not path.is_dir():
+        return None
+    if not (path / "keyframes.txt").is_file():
+        return None
+    if not (path / "clouds").is_dir() or not (path / "sc_descriptors.bin").is_file():
+        return None
+    return path
+
+def _gicp_pcd_paths():
+    paths = {}
+    for folder in (PCD_DIR, MAP_ROOT, *PCD_PKG_REAL_DIRS):
+        if not folder.is_dir():
+            continue
+        for path in folder.glob("*.pcd"):
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved.is_file():
+                paths[_rel_asset(resolved)] = resolved
+    return paths
+
+def _zloc_bundle_paths():
+    bundles = {}
+    if not BUNDLE_DIR.is_dir():
+        return bundles
+    for path in BUNDLE_DIR.iterdir():
+        if not path.is_dir():
+            continue
+        if not (path / "keyframes.txt").is_file():
+            continue
+        if not (path / "clouds").is_dir() or not (path / "sc_descriptors.bin").is_file():
+            continue
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        bundles[_rel_asset(resolved)] = resolved
+    return bundles
+
+def _scene_zloc_bundle(map_name):
+    sim_yaml = MAP_ROOT / map_name / "simulation" / "sim.yaml"
+    if not sim_yaml.is_file():
+        return ""
+    try:
+        text = sim_yaml.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    match = re.search(r"^zloc_bundle:\s*([^\s#]+)", text, re.M)
+    return match.group(1).strip("'\"") if match else ""
+
+def _default_map_pcd(map_name):
+    if not map_name:
+        return ""
+    pcds = _gicp_pcd_paths()
+    candidates = [
+        PCD_DIR / f"{map_name}_mapframe.pcd",
+        PCD_DIR / f"{map_name}.pcd",
+        MAP_ROOT / f"{map_name}_mapframe.pcd",
+        MAP_ROOT / f"{map_name}.pcd",
+    ]
+    for folder in PCD_PKG_REAL_DIRS:
+        candidates.append(folder / f"{map_name}.pcd")
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            rel = _rel_asset(path.resolve())
+        except OSError:
+            continue
+        if rel in pcds:
+            return rel
+    return ""
+
+def _default_zloc_map(map_name):
+    if not map_name:
+        return ""
+    bundles = _zloc_bundle_paths()
+    candidates = [map_name]
+    scene_bundle = _scene_zloc_bundle(map_name)
+    if scene_bundle and scene_bundle not in candidates:
+        candidates.append(scene_bundle)
+    for name in candidates:
+        try:
+            rel = _rel_asset((BUNDLE_DIR / name).resolve())
+        except OSError:
+            continue
+        if rel in bundles:
+            return rel
+    return ""
+
+def _pcd_labels(values):
+    basenames = {}
+    for value in values:
+        basenames[Path(value).name] = basenames.get(Path(value).name, 0) + 1
+    return {value: (Path(value).name if basenames[Path(value).name] == 1 else value) for value in values}
+
+def pcd_options():
+    pcd_paths = _gicp_pcd_paths()
+    pcd_values = sorted(pcd_paths)
+    zloc_paths = _zloc_bundle_paths()
+    zloc_values = sorted(zloc_paths)
+    maps = sorted(available_maps())
+    return {
+        "pcds": pcd_values,
+        "pcd_labels": _pcd_labels(pcd_values),
+        "pcd_defaults": {name: _default_map_pcd(name) for name in maps},
+        "zloc_maps": zloc_values,
+        "zloc_labels": {value: f"{zloc_paths[value].name}（map.pcd）" for value in zloc_values},
+        "zloc_defaults": {name: _default_zloc_map(name) for name in maps},
+    }
+
+def _mission_meta(path):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    data = None
+    if yaml is not None:
+        try:
+            data = yaml.safe_load(text)
+        except Exception:
+            data = None
+    if isinstance(data, dict):
+        waypoints = data.get("waypoints")
+        count = len(waypoints) if isinstance(waypoints, list) else 0
+        frame = clean(data.get("frame_id"), "map").strip() or "map"
+    else:
+        count = len(re.findall(r"^\s*-\s*(?:\{[^}]*\bx\s*:|\bx\s*:)", text, re.M))
+        match = re.search(r"^frame_id:\s*([^\s#]+)", text, re.M)
+        frame = match.group(1).strip("'\"") if match else "map"
+    return count, frame
+
+def waypoint_missions():
+    entries = []
+    if MISSION_DIR.is_dir():
+        for path in sorted(list(MISSION_DIR.glob("*.yaml")) + list(MISSION_DIR.glob("*.yml"))):
+            if not path.is_file():
+                continue
+            try:
+                count, frame = _mission_meta(path)
+            except OSError:
+                continue
+            if count <= 0:
+                continue
+            entries.append({
+                "file": path.name,
+                "name": path.stem,
+                "count": count,
+                "frame_id": frame,
+            })
+    return entries
+
+def _recommend_mission(entries, map_name):
+    if not map_name or not entries:
+        return ""
+    files = {entry["file"] for entry in entries}
+    for suffix in ("waypoints.yaml", "waypoints.yml", "waypoint1.yaml", "waypoint1.yml",
+                   "waypoint.yaml", "waypoint.yml"):
+        candidate = f"{map_name}_{suffix}"
+        if candidate in files:
+            return candidate
+    return ""
+
+def _refresh_waypoint_locked():
+    global waypoint_proc, waypoint_exit_code, waypoint_result
+    if waypoint_proc is None:
+        return
+    rc = waypoint_proc.poll()
+    if rc is None:
+        return
+    waypoint_exit_code = rc
+    if waypoint_result in {"stopping", "stopped"}:
+        waypoint_result = "stopped"
+    elif rc == 0:
+        waypoint_result = "completed"
+    else:
+        waypoint_result = "error"
+    waypoint_proc = None
+
+def _waypoint_payload_locked():
+    _refresh_waypoint_locked()
+    alive = waypoint_proc is not None and waypoint_proc.poll() is None
+    if alive:
+        state = "stopping" if waypoint_result == "stopping" else "running"
+    else:
+        state = waypoint_result or "idle"
+    error = None
+    if state == "error":
+        error = (f"航点任务退出（退出码 {waypoint_exit_code}），请查看航点日志"
+                 if waypoint_exit_code is not None else "航点任务失败，请查看航点日志")
+    return {
+        "state": state,
+        "pid": waypoint_proc.pid if alive else None,
+        "file": waypoint_file,
+        "pass_through": waypoint_pass_through,
+        "started_at": waypoint_started_at if waypoint_started_at else None,
+        "command": shell_display(waypoint_command) if waypoint_command else "",
+        "exit_code": waypoint_exit_code,
+        "error": error,
+        "log_tail": _tail_text(WAYPOINT_LOG, 8000),
+    }
+
+def waypoint_status():
+    with waypoint_lock:
+        return _waypoint_payload_locked()
+
+def waypoint_options():
+    entries = waypoint_missions()
+    with lock:
+        map_name = clean((last_config or {}).get("map"))
+    with waypoint_lock:
+        _refresh_waypoint_locked()
+        running_file = waypoint_file if waypoint_proc is not None else ""
+    default = running_file if running_file in {entry["file"] for entry in entries} else ""
+    if not default:
+        default = _recommend_mission(entries, map_name)
+    return {"missions": entries, "default": default, "map": map_name, "running": running_file,
+            "maps": {name: next_mission_file(name) for name in sorted(available_maps())}}
+
+
+def next_mission_file(name):
+    for i in range(10000):
+        stem = f'{name}_waypoint{i or "s"}'
+        if not any(os.path.lexists(MISSION_DIR / (stem + suffix)) for suffix in ('.yaml', '.yml')):
+            return stem + '.yaml'
+    raise ValueError('该地图的路径点文件编号已用完')
+
+
+def save_waypoints(c):
+    name = clean(c.get('map'))
+    if not name or Path(name).name != name or name not in available_maps():
+        raise ValueError('请指定已存在的地图')
+    rows = c.get('points')
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
+        raise ValueError('请录制 1–2000 个路径点')
+    points = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in row):
+            raise ValueError('每个路径点必须包含有限的 x、y、yaw')
+        points.append(dict(zip(('x', 'y', 'yaw'), (round(v, 6) for v in row))))
+    if yaml is None:
+        raise ValueError('保存路径点需要安装 PyYAML')
+    text = yaml.safe_dump({'frame_id': 'map', 'waypoints': points}, sort_keys=False)
+    MISSION_DIR.mkdir(exist_ok=True)
+    # 只发布完整文件；并发保存或同名符号链接都不能覆盖已有任务。
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf8', dir=MISSION_DIR) as tmp:
+        tmp.write(text)
+        tmp.flush()
+        with waypoint_lock:
+            file = next_mission_file(name)
+            os.link(tmp.name, MISSION_DIR / file)
+    return {'file': file, 'count': len(points)}
+
+
+def waypoint_capture(action='poll'):
+    # 开始时排除旧点；停止前等到下一次快照，避免最后一次点选还没刷盘。
+    requested = int(time.time() * 1000)
+    data = live_snapshot()
+    if action in ('start', 'stop'):
+        deadline = time.monotonic() + (3 if action == 'start' else 1.5)
+        while data.get('updated', 0) < requested or not data.get('pick_source'):
+            if time.monotonic() >= deadline:
+                raise ValueError(data.get('error') or '未收到新的教点快照，请检查采集器并核对最后一个点')
+            time.sleep(0.1)
+            data = live_snapshot()
+    if not data.get('pick_source') or time.time() * 1000 - data.get('updated', 0) > 2000:
+        raise ValueError(data.get('error') or '等待实时采集器就绪')
+    result = {'source': data['pick_source'], 'picks': data['picks'], 'pose': None}
+    # 教点取车体导航里程计，不取雷达原点或 Gazebo 世界坐标。
+    if not data['active'] or not data.get('odom'):
+        return result
+    if data.get('launch', {}).get('localization_backend') == 'zloc_backend' and not data.get('loc'):
+        return result
+    stamp, x, y, yaw, frame = data['odom'][-1][:5]
+    age = time.time() * 1000 - data['updated']
+    if data['end'] - stamp + age > 800:
+        return result
+    if frame.lstrip('/') == 'odom' and data.get('correction'):
+        if not data.get('tf_static') and (data['tf_age_ms'] is None or data['tf_age_ms'] + age > 1000):
+            return result
+        _, tx, ty, a = data['correction'][-1][:4]
+        x, y = tx + x * math.cos(a) - y * math.sin(a), ty + x * math.sin(a) + y * math.cos(a)
+        yaw += a
+    elif frame.lstrip('/') != 'map':
+        return result
+    if data.get('loc'):
+        loc = data['loc'][-1]
+        if data['end'] - loc[0] + age > 1200 or loc[2] != 'true' or loc[5] == 'true':
+            return result
+    result['pose'] = [x, y, math.atan2(math.sin(yaw), math.cos(yaw))]
+    return result
+
+def start_waypoint_mission(c):
+    global waypoint_proc, waypoint_started_at, waypoint_exit_code, waypoint_result
+    global waypoint_file, waypoint_pass_through, waypoint_command
+    if not isinstance(c, dict):
+        raise ValueError("配置必须是 JSON 对象")
+    wanted = clean(c.get("file")).strip()
+    entries = waypoint_missions()
+    match = next((entry for entry in entries if entry["file"] == wanted), None)
+    if match is None:
+        raise ValueError("路径点文件不存在或不在 missions/ 中")
+    pass_through = bool(c.get("pass_through", False))
+    script = SCRIPT / "start_waypoints.sh"
+    if not script.is_file():
+        raise ValueError("找不到 start_waypoints.sh")
+    target = MISSION_DIR / match["file"]
+    argv = [str(script), "--file", str(target)]
+    if pass_through:
+        argv.append("--pass-through")
+    with waypoint_lock:
+        _refresh_waypoint_locked()
+        if waypoint_proc is not None:
+            raise ValueError("已有航点任务在运行，请先停止或等它结束")
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        WAYPOINT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with WAYPOINT_LOG.open("a") as out:
+                out.write(f"[{time.strftime('%F %T')}] WAYPOINT START {shell_display(argv)}\n")
+                out.flush()
+                waypoint_proc = subprocess.Popen(
+                    argv, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT,
+                    start_new_session=True)
+        except Exception:
+            waypoint_result = "error"
+            waypoint_exit_code = None
+            raise
+        waypoint_started_at = time.time()
+        waypoint_exit_code = None
+        waypoint_result = ""
+        waypoint_file = match["file"]
+        waypoint_pass_through = pass_through
+        waypoint_command = argv
+    return waypoint_status()
+
+def stop_waypoint_mission():
+    global waypoint_proc, waypoint_result
+    with waypoint_lock:
+        _refresh_waypoint_locked()
+        proc_ = waypoint_proc
+        if proc_ is None:
+            return _waypoint_payload_locked()
+        waypoint_result = "stopping"
+    for sig, wait_seconds in ((signal.SIGINT, 5), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+        try:
+            os.killpg(proc_.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc_.wait(timeout=wait_seconds)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    with waypoint_lock:
+        _refresh_waypoint_locked()
+        if waypoint_proc is not None:
+            waypoint_result = "error"
+    return waypoint_status()
+
+def _stop_waypoint_on_exit():
+    try:
+        stop_waypoint_mission()
+    except Exception:
+        pass
+
+atexit.register(_stop_waypoint_on_exit)
+
+def behavior_trees():
+    names = set()
+    for d in (
+        ROOT / "install/srm27_behavior/share/srm27_behavior/decision_trees",
+        ROOT / "src/decision/backend/srm27_behavior/decision_trees",
+    ):
+        if d.is_dir():
+            names.update(p.stem for p in d.glob("*.xml") if p.stem != "models")
+    return sorted(names)
+
+def validate(c):
+    if not isinstance(c, dict): raise ValueError("配置必须是 JSON 对象")
+    mode, task = clean(c.get("mode")), clean(c.get("task"))
+    if mode not in {"sim", "real"}: raise ValueError("mode 只能是 sim 或 real")
+    if task not in {"mapping", "navigation"}: raise ValueError("task 只能是 mapping 或 navigation")
+    map_name = clean(c.get("map"))
+    frontend = clean(c.get("localization_frontend"), "zlio")
+    if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
+    mapping_frontend = clean(c.get("mapping_frontend"), frontend)
+    if mapping_frontend not in FRONTENDS: raise ValueError("建图点云前端不支持")
+    if task == "mapping":
+        if mode == "real":
+            name = clean(c.get("mapping_name"), map_name).strip()
+            if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+                raise ValueError("建图会话名只能包含字母/数字/下划线/点/短横线")
+        else:
+            world = clean(c.get("world"), map_name)
+            if world not in available_worlds():
+                raise ValueError(f"仿真世界不在允许列表: {world}")
+        return c
+    if map_name not in available_maps(mode):
+        raise ValueError(f"地图不在允许列表: {map_name or '(空)'}")
+    locmode = clean(c.get("localization_mode"), "lio")
+    if locmode not in {"ground_truth", "lio"}: raise ValueError("定位模式不支持")
+    backend_enabled = bool(c.get("backend_enabled", True))
+    backend = clean(c.get("localization_backend"), "none") if backend_enabled else "none"
+    if backend not in BACKENDS: raise ValueError("定位后端不支持")
+    optimization = clean(c.get("backend_optimization"), "none")
+    if optimization not in OPTIMIZATIONS: raise ValueError("后端优化选项不支持")
+    if backend != "zloc_backend" and optimization != "none":
+        raise ValueError("只有 Z-Localization backend 支持这些后端优化选项")
+    if locmode == "ground_truth":
+        if mode == "real": raise ValueError("真值定位只适用于仿真")
+        if backend != "none": raise ValueError("Gazebo 真值定位不能同时启用定位后端")
+    elif backend == "small_gicp":
+        if frontend != "point_lio":
+            raise ValueError("small_gicp 需要 Point-LIO 前端，请切换定位前端")
+        if resolve_prior_pcd(c.get("prior_pcd")) is None:
+            raise ValueError("small_gicp 需要选择一个存在的先验 PCD")
+    elif backend == "zloc_backend":
+        if frontend != "zlio":
+            raise ValueError("Z-Localization backend 当前要求 ZLIO 前端")
+        if optimization in {"prior", "prior_loop"} and resolve_zloc_map(c.get("zloc_prior_map")) is None:
+            raise ValueError(
+                "Z-Localization 先验约束需要选择有效的先验地图包"
+                "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
+    planner = clean(c.get("planner_frontend"), "yastar")
+    if planner not in PLANNERS: raise ValueError("规划前端不支持")
+    if clean(c.get("planner_backend"), "minimum_snap") not in SMOOTHERS: raise ValueError("规划后端不支持")
+    if mode == "real" and clean(c.get("planner_backend"), "minimum_snap") == "none":
+        raise ValueError("实车参数文件固定使用 Minimum Snap，不能关闭路径平滑器")
+    controller = clean(c.get("controller"), "minco_mpc")
+    if controller not in CONTROLLERS: raise ValueError("控制器不支持")
+    if mode == "sim" and controller == "pid_pursuit":
+        raise ValueError("当前仿真入口没有 PID Pursuit 控制器，请改用 MINCO + MPC")
+    if mode == "real" and controller == "pid_pursuit" and planner == "yastar":
+        raise ValueError("实车 PID Pursuit（Omni 旧链）不支持 YAstar，请把规划前端改为 Theta*")
+    if c.get("behavior", False):
+        tree = clean(c.get("behavior_tree"), map_name)
+        if tree not in behavior_trees():
+            raise ValueError(f"地图 {map_name} 没有可用的决策行为树，请取消“决策 / 行为树”")
+    return c
+
+def build_command(c):
+    validate(c)
+    mode, task = c["mode"], c["task"]
+    if task == "mapping":
+        name = clean(c.get("mapping_name"), clean(c.get("map"), "mapping"))
+        if mode == "sim":
+            world = clean(c.get("world"), clean(c.get("map"), "rmul_2027"))
+            # 仿真建图固定使用 Point-LIO，脚本没有 --lio-frontend 参数。
+            argv = [str(SCRIPT / "start_sim_slam.sh"), "-w", world]
+            if not c.get("gazebo_gui", False): argv.append("--no-gui")
+            if not c.get("rviz", True): argv.append("--no-rviz")
+        else:
+            argv = [str(SCRIPT / "start_real_slam.sh"), "--lio-frontend",
+                    clean(c.get("mapping_frontend"), c.get("localization_frontend", "zlio")), "--name", name]
+            if not c.get("rviz", True): argv.append("--no-rviz")
+            if not c.get("start_chassis", False): argv.append("--no-chassis")
+            if c.get("record_bag"): argv += ["--record-bag"]
+            if c.get("save_pcd"): argv += ["--save-pcd"]
+        return argv
+    sim = mode == "sim"
+    argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
+    locmode = c.get("localization_mode", "lio")
+    frontend = c.get("localization_frontend", "zlio")
+    backend = c.get("localization_backend", "none") if c.get("backend_enabled", True) else "none"
+    optimization = c.get("backend_optimization", "none")
+    if locmode == "ground_truth":
+        # 真值模式不启动 LIO，也不能带 --lio-frontend（start_sim_nav.sh 直接拒绝）。
+        argv += ["--ground-truth"]
+    elif backend == "small_gicp":
+        prior_pcd = resolve_prior_pcd(c.get("prior_pcd"))
+        if prior_pcd is None:
+            raise ValueError("small_gicp 需要选择一个存在的先验 PCD")
+        argv += ["--prior-pcd", str(prior_pcd)]
+        if sim:
+            # --gicp 与 --lio/--lio-frontend 互斥，脚本会按 gicp 回退到 Point-LIO。
+            argv += ["--gicp"]
+        else:
+            # 实车脚本默认定位于 zlio，--reloc 必须显式配 Point-LIO。
+            argv += ["--reloc", "--lio-frontend", "point_lio"]
+    elif backend == "zloc_backend":
+        argv += ["--lio", "--lio-frontend", "zlio", "--zloc-backend"]
+        if optimization in {"prior", "prior_loop"}:
+            zloc_map = resolve_zloc_map(c.get("zloc_prior_map"))
+            if zloc_map is None:
+                raise ValueError(
+                    "Z-Localization 先验约束需要选择有效的先验地图包"
+                    "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
+            argv += ["--zloc-prior", "--zloc-map", str(zloc_map)]
+        if optimization in {"loop", "prior_loop"}: argv += ["--zloc-loop"]
+        if optimization == "uwb": argv += ["--zloc-uwb"]
+    else:
+        argv += ["--lio", "--lio-frontend", frontend]
+    if not sim:
+        argv += ["--controller", "omni" if c.get("controller") == "pid_pursuit" else "minco"]
+    argv += ["--yastar-planner" if c.get("planner_frontend", "yastar") == "yastar" else "--no-yastar-planner"]
+    argv += ["--minisnap-smoother" if c.get("planner_backend", "minimum_snap") == "minimum_snap" else "--no-minisnap-smoother"]
+    if not c.get("behavior", False):
+        argv += ["--no-behavior"]
+    else:
+        argv += ["--behavior", clean(c.get("behavior_tree"), c["map"])]
+    if not c.get("rviz", True): argv += ["--no-rviz"]
+    if sim:
+        if not c.get("gazebo_gui", False): argv += ["--no-gui"]
+    else:
+        if not c.get("start_chassis", False): argv += ["--no-chassis"]
+        if not c.get("joy", False): argv += ["--no-joy"]
+    return argv
+
+def shell_display(argv): return " ".join(shlex.quote(x) for x in argv)
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+def _running_locked():
+    return proc is not None and _group_alive(proc.pid)
+
+def _refresh_locked():
+    """回收启动脚本进程；direct 模式下脚本可能先退出而把节点留在同一进程组里。"""
+    global proc, proc_exit_code, last_result
+    if proc is None: return
+    rc = proc.poll()
+    if rc is not None:
+        proc_exit_code = rc
+        if not _group_alive(proc.pid):
+            proc = None
+            if rc != 0 and last_result not in {"stopped", "stopping"}:
+                last_result = "error"
+
+def _tail_text(path, max_bytes=12000):
+    if not path.is_file(): return ""
+    try:
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", errors="replace")
+
+def status():
+    with lock:
+        _refresh_locked()
+        alive = _running_locked()
+        if last_result == "stopping":
+            state = "stopping"
+        elif alive:
+            state = "error" if (proc_exit_code not in (None, 0) and last_result != "stopped") else "running"
+        elif last_result == "error":
+            state = "error"
+        else:
+            state = "stopped"
+        error = None
+        if state == "error":
+            error = f"启动失败（退出码 {proc_exit_code}），请查看终端日志" if proc_exit_code is not None else "启动失败，请查看终端日志"
+        return {"state": state, "pid": proc.pid if alive else None,
+                "started_at": proc_started if alive else None, "command": shell_display(last_command),
+                "config": last_config, "log_tail": _tail_text(LOG), "error": error,
+                "exit_code": proc_exit_code}
+
+def start(c, dry_run=False):
+    global proc, proc_started, proc_exit_code, last_config, last_command, last_result
+    argv = build_command(c)
+    with lock:
+        _refresh_locked()
+        if _running_locked(): raise ValueError("已有一套启动实例在运行，请先停止")
+        last_config, last_command, last_result, proc_exit_code = c, argv, "", None
+        proc_started = 0.0
+        if dry_run:
+            return {"state": "validated", "command": shell_display(argv), "config": c}
+        # 新起一套栈前，先停掉上一套栈遗留的航点任务，避免旧任务连到新导航栈。
+        stop_waypoint_mission()
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy(); env.update({"OPEN_MODE": "direct", "DRY_RUN": "0", "PREKILL": "1", "PYTHONUNBUFFERED": "1"})
+        # Real scripts historically opened terminals. The server passes direct; patched scripts honor it.
+        try:
+            with LOG.open("a") as out:
+                out.write(f"[{time.strftime('%F %T')}] START {shell_display(argv)}\n")
+                out.flush()
+                proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        except Exception:
+            last_result = "error"
+            raise
+        proc_started = time.time()
+    # 开始启栈时同时准备实时采集器，这样进入“实时”视图时能接上运行中的栈。
+    ensure_live_collector()
+    return status()
+
+def _run_stop_script(name, args=(), timeout=60):
+    target = SCRIPT / name
+    if not target.exists(): return
+    with LOG.open("a") as out:
+        out.write(f"[{time.strftime('%F %T')}] STOP {name} {' '.join(args)}\n")
+        out.flush()
+        try:
+            subprocess.run([str(target), *args], cwd=ROOT, env={**os.environ, "OPEN_MODE": "direct", "DRY_RUN": "0"},
+                           stdout=out, stderr=subprocess.STDOUT, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            out.write(f"[错误] 停止脚本超时: {name} {' '.join(args)}\n")
+
+def _terminate_group(pgid):
+    for sig, wait_s in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            with lock:
+                _refresh_locked()
+                alive = _running_locked()
+            if not alive: return
+            time.sleep(0.2)
+        with lock:
+            _refresh_locked()
+            alive = _running_locked()
+        if not alive: return
+
+def stop():
+    global proc, last_result
+    try:
+        stop_waypoint_mission()
+    except Exception:
+        pass
+    with lock:
+        _refresh_locked()
+        snapshot = dict(last_config or {})
+        last_result = "stopping"
+    mode, task = clean(snapshot.get("mode")), clean(snapshot.get("task"))
+    try:
+        if mode == "real":
+            # 实车必须先走项目停止入口发零速，再清理进程组；顺序反了会在节点停掉后
+            # 才补发零速。
+            _run_stop_script("start_real_nav.sh" if task == "navigation" else "start_real_slam.sh", ("--stop",))
+        with lock:
+            _refresh_locked()
+            pgid = proc.pid if proc is not None else None
+        if pgid is not None:
+            _terminate_group(pgid)
+        if mode == "sim":
+            for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
+                _run_stop_script(name, timeout=30)
+    finally:
+        with lock:
+            _refresh_locked()
+            if proc is not None and not _group_alive(proc.pid):
+                proc = None
+            last_result = "stopped"
+    return status()
+
+def cleanup():
+    """一次性清理 Gazebo / RViz / Nav2 栈；如果调试服务托管的实例在跑，先按安全顺序停掉。"""
+    global proc, last_result
+    try:
+        stop_waypoint_mission()
+    except Exception:
+        pass
+    with lock:
+        _refresh_locked()
+        active = _running_locked()
+        mode = clean((last_config or {}).get("mode"))
+        if not active:
+            last_result = "cleaning"
+    if active:
+        stop()
+    try:
+        # stop() 对仿真已经执行过三个 kill 脚本；实车 stop 走项目停止入口，仍再补一遍
+        # 保证残留的 gzb / rviz / nav2 也被清掉。
+        if not active or mode != "sim":
+            for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
+                _run_stop_script(name, timeout=30)
+    finally:
+        with lock:
+            _refresh_locked()
+            if proc is not None and not _group_alive(proc.pid):
+                proc = None
+            last_result = "stopped"
+    return status()
+
+def _ros_setup_path():
+    candidates = []
+    distro = os.environ.get("ROS_DISTRO")
+    if distro:
+        candidates.append(Path("/opt/ros") / distro / "setup.bash")
+    ros_root = Path("/opt/ros")
+    if ros_root.is_dir():
+        candidates.extend(sorted(ros_root.glob("*/setup.bash")))
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+def ensure_live_collector():
+    """按需拉起 ROS 实时采集器；采集器由独立子进程运行，主服务不需要 source ROS。"""
+    global live_proc, live_started_at, live_error
+    with live_lock:
+        now = time.time()
+        if live_proc is not None:
+            rc = live_proc.poll()
+            if rc is None:
+                return True
+            tail = _tail_text(LIVE_LOG, 4000).strip().splitlines()
+            live_error = tail[-1] if tail else f"实时采集器已退出（退出码 {rc}）"
+            live_proc = None
+            live_started_at = now
+        if LIVE_JSON.is_file():
+            try:
+                if now - LIVE_JSON.stat().st_mtime < 2.0:
+                    return True
+            except OSError:
+                pass
+        if now - live_started_at < 3.0:
+            return False
+        setup = _ros_setup_path()
+        ws_setup = ROOT / "install" / "setup.bash"
+        if setup is None or not ws_setup.is_file():
+            live_error = "找不到 ROS 工作空间环境：请先构建并 source install/setup.bash"
+            live_started_at = now
+            return False
+        command = (
+            f"cd {shlex.quote(str(ROOT))} && source {shlex.quote(str(setup))} && "
+            f"source {shlex.quote(str(ws_setup))} && exec python3 {shlex.quote(str(COLLECTOR))}"
+        )
+        try:
+            LIVE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            ros_log_dir = LIVE_LOG.parent / "roslog"
+            ros_log_dir.mkdir(parents=True, exist_ok=True)
+            out = LIVE_LOG.open("a")
+            try:
+                live_proc = subprocess.Popen(
+                    ["bash", "-lc", command], cwd=ROOT,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1", "ROS_LOG_DIR": str(ros_log_dir)},
+                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            finally:
+                out.close()
+            live_started_at = now
+            live_error = None
+            return True
+        except Exception as e:
+            live_error = f"启动实时采集器失败: {e}"
+            live_started_at = now
+            return False
+
+def live_snapshot():
+    ensure_live_collector()
+    data = None
+    read_error = None
+    try:
+        if LIVE_JSON.is_file():
+            data = json.loads(LIVE_JSON.read_text(encoding="utf-8"))
+    except Exception as e:
+        read_error = f"实时数据读取失败: {e}"
+    fresh = False
+    try:
+        fresh = LIVE_JSON.is_file() and time.time() - LIVE_JSON.stat().st_mtime < 3.0
+    except OSError:
+        pass
+    with live_lock:
+        running = live_proc is not None and live_proc.poll() is None
+        live_error_snapshot = live_error
+    if data is None:
+        data = {"active": False, "end": 0, "events": [], "topics": [], "mode": "real",
+                "format": "ROS 实时", "name": "实时栈", "map_version": 0}
+    data["active"] = bool(data.get("active")) and fresh
+    data['snapshot_age_ms'] = max(0, int(time.time() * 1000) - data.get('updated', 0))
+    if not fresh:
+        data['host'] = None
+    with lock:
+        if _running_locked() and last_config:
+            data['mode'] = last_config['mode']
+            data['launch'] = {key: last_config.get(key) for key in (
+                'task', 'localization_mode', 'localization_frontend', 'localization_backend',
+                'backend_enabled', 'start_chassis')}
+            if last_config.get('task') == 'mapping':
+                data['launch']['localization_frontend'] = ('point_lio' if data['mode'] == 'sim'
+                                                            else last_config.get('mapping_frontend'))
+    data["error"] = read_error or live_error_snapshot
+    data["collector"] = {"running": running or fresh}
+    return data
+
+def _stop_live_collector():
+    global live_proc
+    with live_lock:
+        p = live_proc
+        live_proc = None
+    if p is not None and p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+atexit.register(_stop_live_collector)
+
+def _atomic_write_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+def _read_json_file(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+def _valid_record_id(rid):
+    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid))
+
+def _live_collector_running():
+    with live_lock:
+        p = live_proc
+        if p is not None and p.poll() is None:
+            return True
+    try:
+        return LIVE_JSON.is_file() and time.time() - LIVE_JSON.stat().st_mtime < 3.0
+    except OSError:
+        return False
+
+def _write_record_control(payload):
+    old = _read_json_file(RECORD_CONTROL) or {}
+    status = _read_json_file(RECORD_STATUS) or {}
+    try:
+        old_seq = max(int(old.get("seq") or 0), int(status.get("seq") or 0))
+    except (TypeError, ValueError):
+        old_seq = 0
+    seq = max(int(time.time() * 1000), old_seq + 1)
+    control = dict(payload)
+    control["seq"] = seq
+    control["at"] = time.time()
+    _atomic_write_json(RECORD_CONTROL, control)
+    return seq
+
+def _new_record_id():
+    while True:
+        rid = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex()
+        if not _find_recording(rid):
+            return rid
+
+def _find_recording(rid):
+    if not _valid_record_id(rid):
+        return None
+    for folder, saved in ((RECORD_SAVED, True), (RECORD_PENDING, False)):
+        package = folder / f"{rid}.json"
+        meta_path = folder / f"{rid}.meta.json"
+        if package.is_file() and meta_path.is_file():
+            return package, meta_path, saved
+    return None
+
+def recording_status():
+    status = _read_json_file(RECORD_STATUS)
+    if not isinstance(status, dict):
+        status = {"state": "idle", "id": None}
+    if status.get("state") in {"recording", "starting", "stopping"} and not _live_collector_running():
+        status = dict(status)
+        status["state"] = "error"
+        status["error"] = "实时采集器已退出，录制可能中断"
+    return status
+
+def _wait_record_status(predicate, timeout):
+    deadline = time.monotonic() + timeout
+    status = recording_status()
+    while True:
+        if predicate(status) or time.monotonic() >= deadline:
+            return status
+        time.sleep(0.1)
+        status = recording_status()
+
+def record_start():
+    with record_lock:
+        current = recording_status()
+        if current.get("state") in {"recording", "starting", "stopping"} and _live_collector_running():
+            raise ValueError("已有实时录制在运行")
+        if not ensure_live_collector():
+            raise ValueError(live_error or "实时采集器未启动")
+        rid = _new_record_id()
+        title = "实时录制 " + time.strftime("%Y-%m-%d %H:%M:%S")
+        _write_record_control({
+            "action": "start", "id": rid, "title": title, "started_at": time.time(),
+        })
+        status = _wait_record_status(
+            lambda s: s.get("id") == rid and s.get("state") in {"recording", "error"},
+            12.0,
+        )
+        if status.get("id") == rid and status.get("state") == "recording":
+            return status
+        error = status.get("error")
+        if status.get("id") != rid:
+            error = error or "实时采集器未响应录制命令"
+        raise ValueError(error or "启动实时录制失败")
+
+def record_stop():
+    with record_lock:
+        status = recording_status()
+        if status.get("state") not in {"recording", "starting", "stopping"}:
+            raise ValueError("当前没有正在运行的实时录制")
+        rid = clean(status.get("id")).strip()
+        if not _valid_record_id(rid):
+            raise ValueError("当前录制缺少有效 id")
+        _write_record_control({"action": "stop", "id": rid})
+        final = _wait_record_status(
+            lambda s: s.get("id") == rid and s.get("state") in {"stopped", "error"},
+            60.0,
+        )
+        if final.get("state") != "stopped":
+            raise ValueError(final.get("error") or "停止实时录制超时")
+        meta = _read_json_file(RECORD_PENDING / f"{rid}.meta.json")
+        if not isinstance(meta, dict):
+            raise ValueError("录制结束但没有生成回放包")
+        if not meta.get("rows"):
+            for path in (RECORD_PENDING / f"{rid}.json", RECORD_PENDING / f"{rid}.meta.json"):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise ValueError("没有录制到实时数据")
+        return meta
+
+def recording_list():
+    recordings = []
+    for folder, saved in ((RECORD_PENDING, False), (RECORD_SAVED, True)):
+        if not folder.is_dir():
+            continue
+        for meta_path in folder.glob("*.meta.json"):
+            meta = _read_json_file(meta_path)
+            if not isinstance(meta, dict):
+                continue
+            rid = clean(meta.get("id")).strip()
+            if not _find_recording(rid):
+                continue
+            package = folder / f"{rid}.json"
+            meta = dict(meta)
+            meta["saved"] = saved
+            meta.setdefault("file", package.name)
+            recordings.append(meta)
+    recordings.sort(key=lambda item: item.get("ended_at") or 0, reverse=True)
+    return recordings
+
+def recording_save(rid):
+    if not _valid_record_id(rid):
+        raise ValueError("无效的录制 id")
+    with record_lock:
+        found = _find_recording(rid)
+        if found is None:
+            raise ValueError("找不到这个录制")
+        package, meta_path, saved = found
+        meta = _read_json_file(meta_path)
+        if not isinstance(meta, dict):
+            raise ValueError("录制元数据损坏")
+        if saved:
+            return meta
+        saved_package = RECORD_SAVED / f"{rid}.json"
+        saved_meta = RECORD_SAVED / f"{rid}.meta.json"
+        meta = dict(meta)
+        meta["saved"] = True
+        meta["saved_at"] = time.time()
+        _atomic_write_json(saved_meta, meta)
+        try:
+            os.replace(package, saved_package)
+        except OSError:
+            try:
+                saved_meta.unlink()
+            except FileNotFoundError:
+                pass
+            raise
+        try:
+            meta_path.unlink()
+        except FileNotFoundError:
+            pass
+        return meta
+
+def recording_discard(rid):
+    if not _valid_record_id(rid):
+        raise ValueError("无效的录制 id")
+    with record_lock:
+        found = _find_recording(rid)
+        if found is None:
+            raise ValueError("找不到这个录制")
+        package, meta_path, saved = found
+        if saved:
+            raise ValueError("已保存的录制不能在待保存列表里丢弃")
+        current = recording_status()
+        if current.get("id") == rid and current.get("state") in {"recording", "starting", "stopping"}:
+            raise ValueError("录制仍在进行，不能丢弃")
+        for path in (package, meta_path):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        return {"ok": True, "id": rid}
+
+def _stop_recording_on_exit():
+    try:
+        status = recording_status()
+        if status.get("state") not in {"recording", "starting", "stopping"}:
+            return
+        rid = clean(status.get("id")).strip()
+        if not _valid_record_id(rid):
+            return
+        _write_record_control({"action": "stop", "id": rid})
+        _wait_record_status(
+            lambda s: s.get("id") == rid and s.get("state") in {"stopped", "error"},
+            5.0,
+        )
+    except Exception:
+        pass
+
+def _resolve_log(file_id):
+    if not isinstance(file_id, str) or not file_id: return None
+    try:
+        target = (ROOT / file_id).resolve()
+    except OSError:
+        return None
+    for _, _, base in LOG_GROUPS:
+        base = base.resolve()
+        if base.is_file():
+            if target == base: return target
+        else:
+            try:
+                if target.is_relative_to(base) and target.is_file() and target.suffix == ".log":
+                    return target
+            except OSError:
+                return None
+    return None
+
+def list_logs():
+    # 脚本在启动器日志里打印了 "[direct] 标题 -> 日志路径"；用它把文件名换回中文步骤名。
+    titles = {}
+    for line in _tail_text(LOG, 512 * 1024).splitlines():
+        m = re.match(r"^\[direct\] (.+) -> (.+)$", line)
+        if not m:
+            continue
+        try:
+            titles[str(Path(m.group(2)).resolve())] = m.group(1)
+        except OSError:
+            continue
+    entries = []
+    for group_id, group_name, base in LOG_GROUPS:
+        targets = [base] if base.is_file() else (sorted(base.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True) if base.is_dir() else [])
+        for target in targets:
+            try:
+                st = target.stat()
+            except OSError:
+                continue
+            entries.append({
+                "id": target.relative_to(ROOT).as_posix(),
+                "name": "启动器" if group_id == "launcher" else titles.get(str(target.resolve()), target.name),
+                "group": group_id, "group_name": group_name,
+                "size": st.st_size, "mtime": st.st_mtime,
+            })
+    return entries
+
+def read_log(file_id, offset=0, tail=False):
+    target = _resolve_log(file_id)
+    if target is None or not target.is_file(): raise ValueError("日志不存在或不在允许目录")
+    size = target.stat().st_size
+    start = max(0, offset)
+    reset = False
+    if tail:
+        start = max(0, size - TAIL_LOG_BYTES)
+    if start > size:
+        start, reset = 0, True
+    with target.open("rb") as f:
+        f.seek(start)
+        data = f.read(MAX_LOG_BYTES)
+        if start + len(data) < size:
+            cut = data.rfind(b"\n")
+            if cut >= 0: data = data[:cut + 1]
+    return {"file": file_id, "content": data.decode("utf-8", errors="replace"),
+            "offset": start + len(data), "size": size, "reset": reset, "eof": start + len(data) >= size}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def send_json(self, obj, code=200):
+        data = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json; charset=utf-8"); self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path, query = parsed.path, parse_qs(parsed.query)
+        if path == "/api/launch/status": return self.send_json(status())
+        if path == "/api/waypoints/options": return self.send_json(waypoint_options())
+        if path == '/api/waypoints/capture':
+            try:
+                return self.send_json(waypoint_capture(query.get('action', ['poll'])[0]))
+            except ValueError as e:
+                return self.send_json({'error': str(e)}, 400)
+        if path == "/api/waypoints/status": return self.send_json(waypoint_status())
+        if path == "/api/record/status": return self.send_json(recording_status())
+        if path == "/api/recordings": return self.send_json({"recordings": recording_list()})
+        if path in {"/api/recordings/data", "/api/recordings/download"}:
+            rid = (query.get("id") or [""])[0]
+            found = _find_recording(rid)
+            if found is None:
+                return self.send_error(404)
+            package, _, saved = found
+            if path.endswith("/download") and not saved:
+                return self.send_error(409, "录制尚未保存")
+            data = package.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if path.endswith("/download"):
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="srm27_nav_debug_{rid}.json"',
+                )
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/api/live": return self.send_json(live_snapshot())
+        if path == "/api/live/map":
+            if not LIVE_MAP.is_file(): return self.send_error(404)
+            data = LIVE_MAP.read_bytes()
+            self.send_response(200); self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+        if path == "/api/launch/logs": return self.send_json({"logs": list_logs()})
+        if path == "/api/launch/log":
+            file_id = (query.get("file") or [""])[0]
+            if not file_id: return self.send_json({"log": status()["log_tail"]})
+            target = _resolve_log(file_id)
+            if target is None or not target.is_file(): return self.send_error(404)
+            if (query.get("download") or ["0"])[0] in {"1", "true"}:
+                data = target.read_bytes()
+                self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+                self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+            try: offset = int((query.get("offset") or ["0"])[0])
+            except ValueError: offset = 0
+            try:
+                payload = read_log(file_id, offset, (query.get("tail") or ["0"])[0] in {"1", "true"})
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 404)
+            return self.send_json(payload)
+        if path == "/api/launch/options":
+            payload = {
+                "maps": sorted(available_maps()),
+                "maps_by_mode": {
+                    "sim": sorted(available_maps("sim")),
+                    "real": sorted(available_maps("real")),
+                },
+                "worlds": sorted(available_worlds()),
+                "frontends": sorted(FRONTENDS),
+                "backends": sorted(BACKENDS),
+                "planners": sorted(PLANNERS),
+                "smoothers": sorted(SMOOTHERS),
+                "controllers": sorted(CONTROLLERS),
+                "optimizations": sorted(OPTIMIZATIONS),
+                "behavior_trees": behavior_trees(),
+            }
+            payload.update(pcd_options())
+            return self.send_json(payload)
+        if path == '/api/version':
+            return self.send_json({'name': 'nav_debug', 'version': VERSION})
+        if path == '/nav_debug/web/index.html':
+            # 兼容迁移前已打开的旧服务页面，回到新的静态资源根目录。
+            self.send_response(302)
+            self.send_header('Location', '/')
+            self.end_headers()
+            return
+        if path in ('/', '/nav-debug.html'):
+            path = '/index.html'
+        target = (STATIC / path.lstrip('/')).resolve()
+        if not target.is_relative_to(STATIC) or not target.is_file():
+            return self.send_error(404)
+        types = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+                 '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8'}
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', types.get(target.suffix, 'application/octet-stream'))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_POST(self):
+        path=urlparse(self.path).path
+        try:
+            n=int(self.headers.get("Content-Length", "0")); c=json.loads(self.rfile.read(n) or b"{}")
+            if path == "/api/launch/validate": return self.send_json({"valid": True, "command": shell_display(build_command(c))})
+            if path == "/api/launch/start": return self.send_json(start(c, bool(c.get("dry_run"))), 200)
+            if path == "/api/launch/stop": return self.send_json(stop())
+            if path == "/api/launch/cleanup": return self.send_json(cleanup())
+            if path == "/api/waypoints/start": return self.send_json(start_waypoint_mission(c), 200)
+            if path == '/api/waypoints/save': return self.send_json(save_waypoints(c))
+            if path == "/api/waypoints/stop": return self.send_json(stop_waypoint_mission())
+            if path == "/api/record/start": return self.send_json(record_start())
+            if path == "/api/record/stop": return self.send_json(record_stop())
+            if path == "/api/recordings/save":
+                return self.send_json(recording_save(clean(c.get("id")).strip()))
+            if path == "/api/recordings/discard":
+                return self.send_json(recording_discard(clean(c.get("id")).strip()))
+            self.send_error(404)
+        except Exception as e: self.send_json({"valid":False, "error":str(e)}, 400)
+
+if __name__ == "__main__":
+    # 先绑定端口；重复启动失败时不要碰已有采集器的录制控制文件。
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    RECORD_PENDING.mkdir(parents=True, exist_ok=True)
+    RECORD_SAVED.mkdir(parents=True, exist_ok=True)
+    try:
+        RECORD_CONTROL.unlink()
+    except FileNotFoundError:
+        pass
+    atexit.register(_stop_recording_on_exit)
+    print(f"SRM27 Nav Debug v{VERSION} 正式版: http://{HOST}:{PORT}/", flush=True)
+    with server:
+        server.serve_forever()

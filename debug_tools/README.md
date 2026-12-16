@@ -1,5 +1,7 @@
 # debug_tools —— 现场排查用的小工具
 
+网页调试台已独立到 [nav_debug/](../nav_debug/README.md)，请从仓库根目录运行 `./nav_debug/start_nav_debug.sh`。
+
 这里放的是**调试期**用的一次性脚本：不参与 `colcon build`，没有 `package.xml`，
 不改导航链路，不往 `/cmd_vel_*` 上写任何东西。每个工具都尽量做成
 "读完能自己判断故障在哪一层"，而不是只把数字打出来。

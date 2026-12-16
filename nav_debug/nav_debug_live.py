@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+"""Live ROS 2 telemetry collector for the SRM27 navigation debug dashboard.
+
+The debug HTTP server starts this helper on demand inside the sourced ROS workspace.
+It subscribes to the navigation stack's public topics and periodically writes:
+  .nav_debug/live.json      rolling live data used by the dashboard's 实时 view
+  .nav_debug/live-map.json  latest OccupancyGrid (values packed as base64)
+"""
+from __future__ import annotations
+import base64, copy, hashlib, importlib, json, math, os, re, sys, time
+from pathlib import Path
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy, qos_profile_sensor_data
+
+ROOT = Path(__file__).resolve().parents[1]
+LIVE_DIR = ROOT / ".nav_debug"
+LIVE_JSON = LIVE_DIR / "live.json"
+LIVE_MAP = LIVE_DIR / "live-map.json"
+RECORD_DIR = LIVE_DIR / "recordings"
+RECORD_PENDING = RECORD_DIR / "pending"
+RECORD_CONTROL = LIVE_DIR / "record-control.json"
+RECORD_STATUS = LIVE_DIR / "record-status.json"
+MAX_RECORD_ROWS = 350000
+MAX_RECORD_PATH_POINTS = 600000
+MAX_RECORD_GRID_BYTES = 12000000
+COSTMAP_RECORD_INTERVAL = 1.0
+IDLE_RESET_S = 5.0
+ACTIVE_WINDOW_S = 3.0
+
+TWIST_TYPES = {"geometry_msgs/msg/Twist", "geometry_msgs/msg/TwistStamped"}
+ROUTES = {
+    "FollowPath/minco_trajectory": ("local", {"nav_msgs/msg/Path"}, "path", "reliable"),
+    "FollowPath/planning_input_path": ("input", {"nav_msgs/msg/Path"}, "path", "reliable"),
+    "FollowPath/mpc_prediction": ("prediction", {"nav_msgs/msg/Path"}, "path", "reliable"),
+    "planning/minco_trajectory": ("trajectory", {"srm27_minco_interfaces/msg/MincoTrajectory"}, "minco", "reliable"),
+    "plan_smoothed": ("smooth", {"nav_msgs/msg/Path"}, "path", "reliable"),
+    "plan": ("plan", {"nav_msgs/msg/Path"}, "path", "reliable"),
+    "cmd_vel_nav_fake": ("fake", TWIST_TYPES, "twist", "sensor"),
+    "cmd_vel_nav_body": ("body", TWIST_TYPES, "twist", "sensor"),
+    "cmd_vel_controller": ("controller", TWIST_TYPES, "twist", "sensor"),
+    "cmd_vel_chassis": ("chassis", TWIST_TYPES, "twist", "sensor"),
+    "cmd_vel_sim": ("sim", TWIST_TYPES, "twist", "sensor"),
+    "chassis_speed": ("feedback", TWIST_TYPES, "twist", "sensor"),
+    "FollowPath/diagnostics": ("mpc", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
+    "planning/diagnostics": ("planner", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
+    "fake_vel_transform/diagnostics": ("transform", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
+    "zlio_bridge/events": ("bridge", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
+    "odometry": ("odom", {"nav_msgs/msg/Odometry"}, "odometry", "sensor"),
+    "chassis_odometry_gt": ("truth", {"nav_msgs/msg/Odometry"}, "odometry", "sensor"),
+    "lidar_odometry": ("lidar", {"nav_msgs/msg/Odometry"}, "odometry", "sensor"),
+    "backend_node/localization_state": ("loc", {"std_msgs/msg/String"}, "loc", "reliable"),
+    "zlio_bridge/matches": ("matches", {"std_msgs/msg/UInt32"}, "u32", "sensor"),
+    "navigate_to_pose/_action/status": ("nav", {"action_msgs/msg/GoalStatusArray"}, "nav", "reliable"),
+    "map": ("grid", {"nav_msgs/msg/OccupancyGrid"}, "map", "map"),
+    "local_costmap/costmap": ("costmap", {"nav_msgs/msg/OccupancyGrid"}, "costmap", "costmap"),
+    "global_costmap/costmap": ("globalGrid", {"nav_msgs/msg/OccupancyGrid"}, "costmap", "costmap"),
+    "livox/imu": ("imu", {"sensor_msgs/msg/Imu"}, "imu", "sensor"),
+    "gimbal_joint_angle": ("joint", {"std_msgs/msg/Float32"}, "float", "sensor"),
+    "tf_static": ("tf_static", {"tf2_msgs/msg/TFMessage"}, "tf", "tf_static"),
+    "tf": ("tf", {"tf2_msgs/msg/TFMessage"}, "tf", "reliable"),
+    "chassis_to_gimbal_yaw_deg": ("offset", {"std_msgs/msg/Float32"}, "float", "sensor"),
+}
+SUFFIXES = sorted(ROUTES, key=len, reverse=True)
+LIMITS = {"odom": 1200, "odomVel": 300, "truth": 300, "truthVel": 300,
+          "resources": 120, "lidar": 200, "mpc": 100, "planner": 100,
+          "transform": 100, "bridge": 100, "loc": 100, "nav": 100, "matches": 100,
+          "terrain": 50, "registered": 50, "imu": 100, "joint": 100, "offset": 100,
+          "fake": 200, "body": 200, "controller": 200, "chassis": 200, "sim": 200, "feedback": 200,
+          "correction": 100}
+ACTIONS = ["未知", "已接收", "执行中", "取消中", "成功", "已取消", "中止"]
+KV_KEY = re.compile(r"^[A-Za-z][\w.]{0,80}$")
+TYPE_CACHE = {}
+
+
+def norm_type(value):
+    parts = str(value).split("/")
+    if len(parts) == 3:
+        return str(value)
+    if len(parts) == 2:
+        return f"{parts[0]}/msg/{parts[1]}"
+    return str(value)
+
+
+def message_class(type_name):
+    type_name = norm_type(type_name)
+    if type_name not in TYPE_CACHE:
+        parts = type_name.split("/")
+        module = importlib.import_module(f"{parts[0]}.msg")
+        TYPE_CACHE[type_name] = getattr(module, parts[-1])
+    return TYPE_CACHE[type_name]
+
+
+def yaw_from_quat(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def host_usage(previous):
+    # /proc/stat 的 guest 已计入 user/nice。首帧没有时间差，不能当成 0%。
+    with open('/proc/stat') as f:
+        ticks = list(map(int, f.readline().split()[1:9]))
+    total, idle = sum(ticks), sum(ticks[3:5])
+    cpu = None
+    if previous and total > previous[0]:
+        cpu = max(0, min(100, 100 * (1 - (idle - previous[1]) / (total - previous[0]))))
+    with open('/proc/meminfo') as f:
+        mem = {line.split(':')[0]: int(line.split()[1]) for line in f if line.startswith(('MemTotal:', 'MemAvailable:'))}
+    return (total, idle), [cpu, 100 * (1 - mem['MemAvailable'] / mem['MemTotal']),
+                           (mem['MemTotal'] - mem['MemAvailable']) / 1048576, mem['MemTotal'] / 1048576]
+
+
+def write_json_atomic(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Recording:
+    """把实时采集器已经解码的同一套数据写成调试台可回放的包。"""
+
+    def __init__(self, rid, title, started_at):
+        self.id = rid
+        self.title = title
+        self.started_at = started_at
+        self.t0 = time.monotonic()
+        self.samples = {}
+        self.paths = {}
+        self.events = []
+        self.grids = []
+        self.grid_samples = {}
+        self.rows = 0
+        self.path_rows = 0
+        self.path_points = 0
+        self.grid_bytes = 0
+        self.truncated = False
+        self.end = 0
+
+    def now_ms(self):
+        return max(0, int((time.monotonic() - self.t0) * 1000.0))
+
+    def _take_row(self, at=None):
+        if self.rows >= MAX_RECORD_ROWS:
+            self.truncated = True
+            return None
+        self.rows += 1
+        self.end = max(self.end, self.now_ms() if at is None else at)
+        return self.now_ms() if at is None else at
+
+    def seed(self, samples, paths, map_payload, costmaps=None):
+        # 录制开始时先保留当前画面上下文，避免回放开头没有地图/路径/位姿。
+        for key, rows in samples.items():
+            if not rows:
+                continue
+            row = copy.deepcopy(rows[-1])
+            row[0] = 0
+            at = self._take_row(0)
+            if at is None:
+                break
+            self.samples.setdefault(key, []).append(row)
+        for key, row in paths.items():
+            if not row:
+                continue
+            points = copy.deepcopy(row[1])
+            if self.path_points + len(points) > MAX_RECORD_PATH_POINTS:
+                self.truncated = True
+                continue
+            at = self._take_row(0)
+            if at is None:
+                break
+            self.paths.setdefault(key, []).append([0, points, row[2]])
+            self.path_rows += 1
+            self.path_points += len(points)
+        if map_payload:
+            size = int(map_payload.get("w", 0)) * int(map_payload.get("h", 0))
+            if self.grid_bytes + size > MAX_RECORD_GRID_BYTES:
+                self.truncated = True
+            elif size > 0:
+                at = self._take_row(0)
+                if at is not None:
+                    self.grids.append([0, copy.deepcopy(map_payload)])
+                    self.grid_bytes += size
+        for key, payload in (costmaps or {}).items():
+            self._add_grid_sample(key, payload, 0)
+
+    def add_sample(self, key, values):
+        at = self._take_row()
+        if at is None:
+            return
+        self.samples.setdefault(key, []).append([at, *values])
+
+    def add_event(self, title, note, cl):
+        at = self._take_row()
+        if at is None:
+            return
+        self.events.append([at, str(title), str(note), cl])
+
+    def add_path(self, key, points, frame):
+        if self.path_points + len(points) > MAX_RECORD_PATH_POINTS:
+            self.truncated = True
+            return
+        at = self._take_row()
+        if at is None:
+            return
+        self.paths.setdefault(key, []).append([at, points, frame])
+        self.path_rows += 1
+        self.path_points += len(points)
+
+    def add_grid(self, payload):
+        size = int(payload.get("w", 0)) * int(payload.get("h", 0))
+        if self.grid_bytes + size > MAX_RECORD_GRID_BYTES:
+            self.truncated = True
+            return
+        at = self._take_row()
+        if at is None:
+            return
+        self.grids.append([at, payload])
+        self.grid_bytes += size
+
+    def _add_grid_sample(self, key, payload, at=None):
+        size = int(payload.get("w", 0)) * int(payload.get("h", 0))
+        if self.grid_bytes + size > MAX_RECORD_GRID_BYTES:
+            self.truncated = True
+            return False
+        at = self._take_row(at)
+        if at is None:
+            return False
+        self.grid_samples.setdefault(key, []).append([at, payload])
+        self.grid_bytes += size
+        return True
+
+    def add_grid_sample(self, key, payload):
+        return self._add_grid_sample(key, payload)
+
+    def finish(self, mode, topic_counts, topic_types, static_tf=False):
+        ended_at = time.time()
+        duration_ms = max(1, self.now_ms())
+        end_ms = max(1, duration_ms)
+        data = {
+            "kind": "srm27_nav_debug_recording",
+            "version": 1,
+            "name": "实时录制",
+            "staticTF": static_tf,
+            "title": self.title,
+            "format": "调试台录制",
+            "mode": mode,
+            "started_at": self.started_at,
+            "ended_at": ended_at,
+            "duration_ms": duration_ms,
+            "end": end_ms,
+            "truncated": self.truncated,
+            "topics": [
+                [name, topic_types.get(name, ""), count]
+                for name, count in sorted(topic_counts.items())
+            ],
+            "events": sorted(self.events, key=lambda row: row[0]),
+        }
+        for key, rows in self.samples.items():
+            data[key] = sorted(rows, key=lambda row: row[0])
+        for key, rows in self.paths.items():
+            data[key] = sorted(rows, key=lambda row: row[0])
+        for key, rows in self.grid_samples.items():
+            data[key] = sorted(rows, key=lambda row: row[0])
+        if self.grids:
+            data["grid"] = sorted(self.grids, key=lambda row: row[0])
+        package = RECORD_PENDING / f"{self.id}.json"
+        meta_path = RECORD_PENDING / f"{self.id}.meta.json"
+        write_json_atomic(package, data)
+        try:
+            size = package.stat().st_size
+        except OSError:
+            size = 0
+        meta = {
+            "id": self.id,
+            "title": self.title,
+            "format": "调试台录制",
+            "mode": mode,
+            "saved": False,
+            "started_at": self.started_at,
+            "ended_at": ended_at,
+            "end": end_ms,
+            "duration_ms": duration_ms,
+            "size": size,
+            "rows": self.rows,
+            "path_rows": self.path_rows,
+            "path_points": self.path_points,
+            "grid_bytes": self.grid_bytes,
+            "truncated": self.truncated,
+            "file": f"{self.id}.json",
+        }
+        write_json_atomic(meta_path, meta)
+        return meta
+
+
+class LiveCollector(Node):
+    def __init__(self):
+        super().__init__("srm27_nav_debug_live")
+        self.parent_pid = os.getppid()
+        self.origin = None
+        self.session_wall = None
+        self.last_data = 0.0
+        self.last_write = 0.0
+        self.dirty = False
+        self.samples = {}
+        self.paths = {}
+        self.events = []
+        self.topic_counts = {}
+        self.topic_types = {}
+        self.subs = {}
+        self.selected_prefix = None
+        self.map_version = 0
+        self.last_map_sig = None
+        self.last_emit = {}
+        self.diag_levels = {}
+        self.prev_stop_reason = None
+        self.prev_nav = None
+        self.prev_loc = None
+        self.seen_smooth = False
+        self.seen_local = False
+        self.last_plan_sig = None
+        self.last_correction = None
+        self.transforms = {}
+        self.tf_received = None
+        self.tf_static = False
+        self.cpu_ticks = self.usage = None
+        self.pick_seq = 0
+        self.picks = []
+        # 项目 RViz 两个教点工具用绝对话题，不参与机器人命名空间投票。
+        from geometry_msgs.msg import PointStamped, PoseStamped
+        self.create_subscription(PointStamped, '/clicked_point', self.capture_pick, 10)
+        self.create_subscription(PoseStamped, '/goal_pose', self.capture_pick, 10)
+        self.map_payload = None
+        self.costmap_msgs = {}
+        self.last_costmap_sig = {}
+        self.last_costmap_record = {}
+        self.recorder = None
+        self.record_state = "idle"
+        self.record_seq = 0
+        self.record_meta = None
+        self.record_error = None
+        self.boot_wall = time.time()
+        self.last_record_status = 0.0
+        self.init_record_state()
+        self.create_timer(1.0, self.discover)
+        self.create_timer(0.25, self.flush)
+        self.create_timer(1.0, self.sample_host)
+        self.create_timer(0.1, self.update_tf)
+        self.create_timer(2.0, self.guard_parent)
+        self.create_timer(0.2, self.record_tick)
+        self.discover()
+
+    # ---------- session / time ----------
+    def now_ms(self):
+        return int((time.monotonic() - self.origin) * 1000.0) if self.origin else 0
+
+    def sample_host(self):
+        try:
+            self.cpu_ticks, self.usage = host_usage(self.cpu_ticks)
+        except (OSError, KeyError, ValueError, ZeroDivisionError):
+            self.usage = None
+            return
+        # 系统采样不能延长 ROS 会话，也不能让空录制看起来有导航数据。
+        if self.origin is not None and time.monotonic() - self.last_data < ACTIVE_WINDOW_S:
+            self.add_sample('resources', self.usage)
+
+    def capture_pick(self, msg):
+        point = msg.pose.position if hasattr(msg, 'pose') else msg.point
+        yaw = yaw_from_quat(msg.pose.orientation) if hasattr(msg, 'pose') else None
+        if not all(math.isfinite(v) for v in (point.x, point.y, yaw or 0)):
+            return
+        self.pick_seq += 1
+        self.picks.append([self.pick_seq, msg.header.frame_id.lstrip('/'), point.x, point.y, yaw])
+        del self.picks[:-128]
+        self.dirty = True
+
+    def clear_data(self):
+        self.samples.clear()
+        self.paths.clear()
+        self.events.clear()
+        self.topic_counts.clear()
+        self.last_emit.clear()
+        self.diag_levels.clear()
+        self.prev_stop_reason = None
+        self.prev_nav = None
+        self.prev_loc = None
+        self.seen_smooth = False
+        self.seen_local = False
+        self.last_plan_sig = None
+        self.last_correction = None
+        self.last_map_sig = None
+        self.costmap_msgs.clear()
+        self.last_costmap_sig.clear()
+        self.last_costmap_record.clear()
+        self.dirty = True
+
+    def reset_session(self, now):
+        self.origin = now
+        self.session_wall = int(time.time() * 1000)
+        self.clear_data()
+
+    def touch(self):
+        now = time.monotonic()
+        if self.origin is None:
+            self.origin = now
+            self.session_wall = int(time.time() * 1000)
+        elif self.last_data and now - self.last_data > IDLE_RESET_S:
+            self.reset_session(now)
+        self.last_data = now
+        return int((now - self.origin) * 1000.0)
+
+    # ---------- sample helpers ----------
+    def add_sample(self, key, values, limit=None):
+        row = [self.now_ms(), *values]
+        rows = self.samples.setdefault(key, [])
+        rows.append(row)
+        cap = limit or LIMITS.get(key, 100)
+        if len(rows) > cap:
+            del rows[:len(rows) - cap]
+        self.record_hook("add_sample", key, values)
+        self.dirty = True
+
+    def add_event(self, title, note, cl="info"):
+        event = [self.now_ms(), str(title), str(note), cl]
+        if self.events and self.events[-1][1:] == event[1:] and event[0] - self.events[-1][0] < 1500:
+            return
+        self.events.append(event)
+        if len(self.events) > 200:
+            del self.events[:-200]
+        self.record_hook("add_event", title, note, cl)
+        self.dirty = True
+
+    def throttle(self, key, hz):
+        now = time.monotonic()
+        last = self.last_emit.get(key, 0.0)
+        if now - last < 1.0 / hz:
+            return False
+        self.last_emit[key] = now
+        return True
+
+    # ---------- discovery ----------
+    def route_for(self, topic, types):
+        name = topic.lstrip("/")
+        for suffix in SUFFIXES:
+            if name == suffix or name.endswith("/" + suffix):
+                key, allowed, category, qos = ROUTES[suffix]
+                prefix = topic[:len(topic) - len(suffix)].rstrip("/")
+                if prefix and prefix.count("/") > 1:
+                    return None
+                actual = next((t for t in types if norm_type(t) in {norm_type(a) for a in allowed}), None)
+                if actual is None:
+                    return None
+                return key, category, qos, prefix, actual
+        return None
+
+    def discover(self):
+        try:
+            topics = self.get_topic_names_and_types()
+        except Exception:
+            return
+        matches = []
+        for name, types in topics:
+            route = self.route_for(name, types)
+            # 切换栈后采集器自己的订阅仍在图中，不能让它参与命名空间投票。
+            if route and (name not in self.subs or self.count_publishers(name)):
+                matches.append((name, route))
+        if not matches:
+            return
+        prefixes = {}
+        for name, (_, _, _, prefix, _) in matches:
+            prefixes[prefix] = prefixes.get(prefix, 0) + 1
+        best_count = max(prefixes.values())
+        leaders = [prefix for prefix, count in prefixes.items() if count == best_count]
+        if self.selected_prefix in leaders:
+            selected = self.selected_prefix
+        else:
+            selected = max(leaders, key=lambda p: (p == "/red_standard_robot1", p == ""))
+        if self.selected_prefix is not None and selected != self.selected_prefix:
+            # 换了一套栈（仿真命名空间 <-> 实车根命名空间）时不要混入上一套的数据。
+            self.clear_data()
+            self.transforms.clear()
+            self.tf_received = None
+            self.tf_static = False
+            self.map_payload = None
+            self.map_version = 0
+            self.origin = None
+            self.session_wall = None
+            self.last_data = 0.0
+        self.selected_prefix = selected
+        for name, (key, category, qos, prefix, actual_type) in matches:
+            if prefix != selected or name in self.subs:
+                continue
+            try:
+                cls = message_class(actual_type)
+                if qos == "sensor":
+                    qos_profile = qos_profile_sensor_data
+                elif qos in {"map", "costmap", "tf_static"}:
+                    qos_profile = QoSProfile(depth=50 if qos == 'tf_static' else 1,
+                                             reliability=QoSReliabilityPolicy.RELIABLE,
+                                             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+                else:
+                    qos_profile = QoSProfile(depth=10, reliability=QoSReliabilityPolicy.RELIABLE)
+                sub = self.create_subscription(
+                    cls, name,
+                    lambda msg, k=key, c=category, t=name, p=prefix: self.on_message(k, c, t, p, msg),
+                    qos_profile,
+                )
+                self.subs[name] = sub
+                self.topic_types[name] = actual_type
+            except Exception as exc:
+                print(f"[live] 跳过话题 {name} ({actual_type}): {exc}", file=sys.stderr, flush=True)
+
+    # ---------- message conversion ----------
+    def on_message(self, key, category, topic, prefix, msg):
+        try:
+            if prefix != self.selected_prefix:
+                return
+            self.topic_counts[topic] = self.topic_counts.get(topic, 0) + 1
+            if category == "tf":
+                self.handle_tf(msg, key == 'tf_static')
+                return
+            if category == "costmap":
+                self.handle_costmap(key, msg)
+                return
+            ms = self.touch()
+            if category == "path":
+                self.handle_path(key, msg)
+            elif category == "minco":
+                self.handle_minco(key, msg)
+            elif category == "twist":
+                self.handle_twist(key, msg)
+            elif category == "odometry":
+                self.handle_odometry(key, msg)
+            elif category == "diagnostics":
+                self.handle_diagnostics(key, msg)
+            elif category == "nav":
+                self.handle_nav(key, msg)
+            elif category == "loc":
+                self.handle_loc(msg)
+            elif category == "u32":
+                if self.throttle("matches", 5):
+                    self.add_sample("matches", [int(msg.data), None, None])
+            elif category == "map":
+                self.handle_map(msg, ms)
+            elif category == "imu":
+                if self.throttle("imu", 5):
+                    self.add_sample("imu", [float(msg.angular_velocity.z)])
+            elif category == "float":
+                if self.throttle("float:" + key, 5):
+                    self.add_sample(key, [float(msg.data)])
+        except Exception as exc:
+            print(f"[live] 处理 {topic} 失败: {exc}", file=sys.stderr, flush=True)
+
+    def handle_path(self, key, msg):
+        frame = getattr(msg.header, "frame_id", "") or ""
+        points = [[float(p.pose.position.x), float(p.pose.position.y)] for p in msg.poses]
+        if not points:
+            return
+        self.paths[key] = [self.now_ms(), points, frame]
+        self.record_hook("add_path", key, points, frame)
+        self.dirty = True
+        if key == "plan":
+            sig = (len(points), round(points[0][0], 3), round(points[0][1], 3),
+                   round(points[-1][0], 3), round(points[-1][1], 3))
+            if sig != self.last_plan_sig:
+                self.add_event("全局路径更新" if self.last_plan_sig else "收到全局路径",
+                               f"{len(points)} 个路径点", "info")
+                self.last_plan_sig = sig
+        elif key == "smooth" and not self.seen_smooth:
+            self.add_event("收到平滑路径", "plan_smoothed", "info")
+            self.seen_smooth = True
+        elif key in {"local", "trajectory"} and not self.seen_local:
+            self.add_event("收到 MINCO 轨迹", "FollowPath/minco_trajectory", "ok")
+            self.seen_local = True
+
+    def handle_minco(self, key, msg):
+        frame = getattr(msg.header, "frame_id", "") or ""
+        xs, ys = list(msg.x), list(msg.y)
+        if not xs or len(xs) != len(ys):
+            return
+        points = [[float(x), float(y)] for x, y in zip(xs, ys)]
+        self.paths[key] = [self.now_ms(), points, frame]
+        self.record_hook("add_path", key, points, frame)
+        self.dirty = True
+        if key in {"local", "trajectory"} and not self.seen_local:
+            self.add_event("收到 MINCO 轨迹", "planning/minco_trajectory", "ok")
+            self.seen_local = True
+
+    def handle_twist(self, key, msg):
+        twist = msg.twist if hasattr(msg, "twist") else msg
+        if not hasattr(twist, "linear"):
+            return
+        if self.throttle("twist:" + key, 15):
+            self.add_sample(key, [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
+                                  None, getattr(getattr(msg, 'header', None), 'frame_id', '')])
+
+    def handle_odometry(self, key, msg):
+        pose = msg.pose.pose
+        q = pose.orientation
+        if self.throttle(key, 20):
+            self.add_sample(key, [float(pose.position.x), float(pose.position.y), yaw_from_quat(q),
+                                  (getattr(msg.header, "frame_id", "") or "odom").lstrip('/'),
+                                  [float(q.x), float(q.y), float(q.z), float(q.w)], float(pose.position.z)])
+        twist = msg.twist.twist
+        if self.throttle(key + "Vel", 10):
+            self.add_sample(key + "Vel", [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
+                                          None, msg.child_frame_id])
+
+    def handle_diagnostics(self, key, msg):
+        for status in msg.status:
+            raw_level = status.level
+            level = raw_level[0] if isinstance(raw_level, (bytes, bytearray)) and raw_level else int(raw_level)
+            label = status.name or ""
+            kv = {"level": level, "label": label, "msg": status.message}
+            for pair in status.values:
+                if KV_KEY.match(pair.key or ""):
+                    kv[pair.key] = (pair.value or "")[:256]
+            prev = self.diag_levels.get(label)
+            if level >= 1 and (prev is None or prev < 1):
+                self.add_event(label, status.message, "bad" if level > 1 else "warn")
+            self.diag_levels[label] = level
+            if key == "mpc":
+                reason = kv.get("stop_reason")
+                if reason is not None:
+                    if reason != self.prev_stop_reason and reason not in {"none", ""}:
+                        self.add_event("控制状态", reason, "warn")
+                    self.prev_stop_reason = reason
+            if self.throttle("diag:" + key, 5):
+                self.add_sample(key, [kv])
+
+    def handle_nav(self, key, msg):
+        newest = -1.0
+        state = None
+        for status in msg.status_list:
+            stamp = status.goal_info.stamp
+            seconds = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+            if seconds >= newest:
+                newest = seconds
+                state = int(status.status)
+        if state is None:
+            return
+        if state != self.prev_nav:
+            label = ACTIONS[state] if 0 <= state < len(ACTIONS) else str(state)
+            self.add_event("导航动作", label, "warn" if state > 4 else "info")
+            self.prev_nav = state
+            self.add_sample(key, [state])
+        elif self.throttle("nav:" + key, 2):
+            self.add_sample(key, [state])
+
+    def handle_loc(self, msg):
+        rec = {}
+        for part in str(msg.data).split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                rec[k.strip()] = v.strip()
+        status = rec.get("status", "UNKNOWN")
+        if self.prev_loc is None:
+            self.add_event("定位状态", status, "ok" if status == "NORMAL" else "warn")
+            self.prev_loc = status
+        elif status != self.prev_loc:
+            self.add_event("定位状态变化", status, "ok" if status == "NORMAL" else "warn")
+            self.prev_loc = status
+        if self.throttle("loc", 10):
+            self.add_sample("loc", [status, rec.get("pose_trusted", "false"), rec.get("epoch"),
+                                    rec.get("reason"), rec.get("tf_frozen"), rec.get("generation"),
+                                    rec.get("pose_revision"), rec.get("estimator_failure_count")])
+
+    def grid_geometry(self, msg):
+        info = msg.info
+        return {'frame': (msg.header.frame_id or 'map').lstrip('/'), 'res': float(info.resolution),
+                'w': int(info.width), 'h': int(info.height),
+                'a': [float(info.origin.position.x), float(info.origin.position.y), yaw_from_quat(info.origin.orientation)]}
+
+    def grid_payload(self, msg):
+        info = msg.info
+        width, height = int(info.width), int(info.height)
+        values = msg.data
+        if width <= 0 or height <= 0 or len(values) != width * height:
+            return None
+        packed = bytes((int(v) & 0xFF) for v in values)
+        return {
+            **self.grid_geometry(msg),
+            "values_b64": base64.b64encode(packed).decode("ascii"),
+        }
+
+    def grid_signature(self, payload):
+        return (
+            payload["frame"], payload["w"], payload["h"], round(payload["res"], 6), tuple(payload['a']),
+            hashlib.sha1(payload["values_b64"].encode("ascii")).hexdigest(),
+        )
+
+    def handle_map(self, msg, ms):
+        payload = self.grid_payload(msg)
+        if payload is None:
+            return
+        version = int(time.time() * 1000)
+        payload["version"] = version
+        payload["ms"] = ms
+        write_json_atomic(LIVE_MAP, payload)
+        self.map_version = version
+        self.map_payload = payload
+        self.record_hook("add_grid", payload)
+        sig = (payload["frame"], payload["w"], payload["h"], round(payload["res"], 6))
+        if sig != self.last_map_sig:
+            self.add_event("地图已就绪", f"{payload['w']}×{payload['h']} @ {payload['res']:.3f} m", "info")
+            self.last_map_sig = sig
+        self.dirty = True
+
+    def handle_costmap(self, key, msg):
+        # 无论是否录制都保留最新消息，供录制开始时作为膨胀层初始画面；
+        # 未录制时不做整张栅格的编码，避免实时视图额外变慢。
+        self.costmap_msgs[key] = msg
+        if self.recorder is None:
+            return
+        if key == 'costmap' and self.throttle('localBounds', 5):
+            self.record_hook('add_sample', 'localBounds', [self.grid_geometry(msg)])
+        now = time.monotonic()
+        if now - self.last_costmap_record.get(key, -COSTMAP_RECORD_INTERVAL) < COSTMAP_RECORD_INTERVAL:
+            return
+        payload = self.grid_payload(msg)
+        if payload is None:
+            return
+        self.last_costmap_record[key] = now
+        sig = self.grid_signature(payload)
+        if sig == self.last_costmap_sig.get(key):
+            return
+        self.last_costmap_sig[key] = sig
+        self.record_hook("add_grid_sample", key, payload)
+
+    # ---------- TF map->odom ----------
+    def handle_tf(self, msg, static=False):
+        for tr in msg.transforms:
+            parent = (tr.header.frame_id or "").lstrip("/")
+            child = (tr.child_frame_id or "").lstrip("/")
+            if parent != "map" or child != "odom":
+                continue
+            t, q = tr.transform.translation, tr.transform.rotation
+            self.tf_received = time.monotonic()
+            self.tf_static = static
+            self.transforms[(parent, child)] = (
+                float(t.x), float(t.y), float(t.z),
+                float(q.x), float(q.y), float(q.z), float(q.w),
+            )
+
+    def update_tf(self):
+        if self.origin is None or not self.last_data:
+            return
+        if time.monotonic() - self.last_data > ACTIVE_WINDOW_S:
+            return
+        if not self.throttle("tf", 5):
+            return
+        value = self.transforms.get(("map", "odom"))
+        if value is None:
+            return
+        x, y, z, qx, qy, qz, qw = value
+        key = (round(x, 4), round(y, 4), round(z, 4), round(qx, 4), round(qy, 4), round(qz, 4), round(qw, 4))
+        if not self.tf_static and time.monotonic() - self.tf_received > 1:
+            return
+        if self.tf_static and key == self.last_correction:
+            return
+        self.last_correction = key
+        yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+        self.add_sample("correction", [x, y, yaw, "map", [qx, qy, qz, qw], z])
+
+    # ---------- output ----------
+    def current_mode(self):
+        # 仿真和实车都会发 chassis_speed，不能拿它当实车证据；cmd_vel_sim 才是仿真的专用出口。
+        if any(t.endswith("/cmd_vel_sim") or t.endswith("/chassis_odometry_gt") for t in self.topic_counts):
+            return "sim"
+        if any(t.endswith("/cmd_vel_chassis") for t in self.topic_counts):
+            return "real"
+        return "sim" if self.selected_prefix == "/red_standard_robot1" else "real"
+
+    def snapshot(self):
+        now = time.monotonic()
+        active = bool(self.origin is not None and self.last_data and now - self.last_data < ACTIVE_WINDOW_S)
+        payload = {
+            "name": "实时栈", "format": "ROS 实时", "updated": int(time.time() * 1000),
+            "active": active, "session": self.session_wall,
+            "end": self.now_ms() if self.origin is not None else 0,
+            "mode": self.current_mode(),
+            "host": self.usage, "tf_static": self.tf_static,
+            "tf_age_ms": int((now - self.tf_received) * 1000) if self.tf_received is not None else None,
+            "pick_source": self.boot_wall, "picks": self.picks,
+            "events": self.events, "topics": [
+                [name, self.topic_types.get(name, ""), count]
+                for name, count in sorted(self.topic_counts.items())
+            ],
+            "map_version": self.map_version,
+        }
+        payload.update(self.samples)
+        for key, row in self.paths.items():
+            payload[key] = [row]
+        return payload
+
+    # ---------- recording ----------
+    def init_record_state(self):
+        try:
+            if RECORD_STATUS.is_file():
+                status = json.loads(RECORD_STATUS.read_text(encoding="utf-8"))
+                self.record_seq = int(status.get("seq") or 0)
+        except Exception:
+            self.record_seq = 0
+        self.recorder = None
+        self.record_state = "idle"
+        self.record_meta = None
+        self.record_error = None
+        self.write_record_status()
+
+    def write_record_status(self):
+        if self.recorder is not None:
+            rec = self.recorder
+            status = {
+                "state": self.record_state,
+                "id": rec.id,
+                "title": rec.title,
+                "format": "调试台录制",
+                "started_at": rec.started_at,
+                "duration_ms": rec.now_ms(),
+                "end": rec.now_ms(),
+                "rows": rec.rows,
+                "path_rows": rec.path_rows,
+                "path_points": rec.path_points,
+                "grid_bytes": rec.grid_bytes,
+                "truncated": rec.truncated,
+                "mode": self.current_mode(),
+            }
+        elif self.record_meta is not None:
+            status = dict(self.record_meta)
+            status["state"] = self.record_state
+        else:
+            status = {
+                "state": self.record_state,
+                "id": None,
+                "title": "",
+                "format": "调试台录制",
+            }
+        if self.record_error:
+            status["error"] = self.record_error
+        else:
+            status.pop("error", None)
+        status["seq"] = self.record_seq
+        status["boot"] = self.boot_wall
+        status["updated_at"] = time.time()
+        try:
+            write_json_atomic(RECORD_STATUS, status)
+        except Exception as exc:
+            print(f"[live] 写录制状态失败: {exc}", file=sys.stderr, flush=True)
+        self.last_record_status = time.time()
+
+    def record_hook(self, name, *args):
+        rec = self.recorder
+        if rec is None:
+            return
+        try:
+            getattr(rec, name)(*args)
+        except Exception as exc:
+            if self.record_error is None:
+                self.record_error = f"录制追加失败: {exc}"
+                print(f"[live] {self.record_error}", file=sys.stderr, flush=True)
+
+    def start_recording(self, control):
+        rid = str(control.get("id") or "").strip()
+        if not rid:
+            self.record_state = "error"
+            self.record_error = "录制控制缺少 id"
+            self.write_record_status()
+            return
+        try:
+            started_at = float(control.get("started_at") or time.time())
+        except (TypeError, ValueError):
+            started_at = time.time()
+        title = str(control.get("title") or "实时录制")
+        try:
+            costmaps = {}
+            signatures = {}
+            for key, msg in self.costmap_msgs.items():
+                payload = self.grid_payload(msg)
+                if payload is None:
+                    continue
+                costmaps[key] = payload
+                signatures[key] = self.grid_signature(payload)
+            recorder = Recording(rid, title, started_at)
+            recorder.seed(self.samples, self.paths, self.map_payload, costmaps)
+            if 'costmap' in costmaps:
+                recorder.add_sample('localBounds', [self.grid_geometry(self.costmap_msgs['costmap'])])
+            self.last_costmap_sig = signatures
+            self.last_costmap_record = {key: time.monotonic() for key in costmaps}
+        except Exception as exc:
+            self.record_state = "error"
+            self.record_error = f"初始化录制失败: {exc}"
+            print(f"[live] {self.record_error}", file=sys.stderr, flush=True)
+            self.write_record_status()
+            return
+        self.recorder = recorder
+        self.record_state = "recording"
+        self.record_meta = None
+        self.record_error = None
+        print(f"[live] 开始实时录制: {rid}", flush=True)
+        self.write_record_status()
+
+    def finish_recording(self):
+        rec = self.recorder
+        if rec is None:
+            return
+        self.record_state = "stopping"
+        self.write_record_status()
+        try:
+            meta = rec.finish(self.current_mode(), self.topic_counts, self.topic_types, self.tf_static)
+        except Exception as exc:
+            self.record_state = "error"
+            self.record_error = f"写回放包失败: {exc}"
+            self.record_meta = {
+                "id": rec.id,
+                "title": rec.title,
+                "format": "调试台录制",
+                "mode": self.current_mode(),
+                "saved": False,
+                "started_at": rec.started_at,
+                "ended_at": time.time(),
+                "end": max(1, rec.now_ms()),
+                "duration_ms": max(1, rec.now_ms()),
+                "rows": rec.rows,
+                "truncated": rec.truncated,
+            }
+            self.recorder = None
+            print(f"[live] {self.record_error}", file=sys.stderr, flush=True)
+            self.write_record_status()
+            return
+        self.record_meta = meta
+        self.recorder = None
+        self.record_state = "stopped"
+        self.record_error = None
+        print(
+            f"[live] 实时录制完成: {rec.id} ({meta.get('size', 0)} bytes, {meta.get('rows', 0)} rows)",
+            flush=True,
+        )
+        self.write_record_status()
+
+    def check_record_control(self):
+        try:
+            control = json.loads(RECORD_CONTROL.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        try:
+            seq = int(control.get("seq") or 0)
+        except (TypeError, ValueError):
+            return
+        if seq <= self.record_seq:
+            return
+        self.record_seq = seq
+        action = control.get("action")
+        if action == "start":
+            if self.recorder is not None:
+                print("[live] 已有实时录制在运行，忽略新的开始命令", file=sys.stderr, flush=True)
+                self.write_record_status()
+                return
+            self.start_recording(control)
+        elif action == "stop":
+            if self.recorder is not None:
+                self.finish_recording()
+            else:
+                self.write_record_status()
+
+    def record_tick(self):
+        self.check_record_control()
+        if self.recorder is not None and time.time() - self.last_record_status >= 1.0:
+            self.write_record_status()
+
+    def flush(self):
+        try:
+            if self.origin is None:
+                if self.dirty or time.time() - self.last_write >= 1.0:
+                    write_json_atomic(LIVE_JSON, self.snapshot())
+                    self.last_write = time.time()
+                    self.dirty = False
+                return
+            if self.dirty or time.time() - self.last_write >= 0.25:
+                write_json_atomic(LIVE_JSON, self.snapshot())
+                self.last_write = time.time()
+                self.dirty = False
+        except Exception as exc:
+            print(f"[live] 写实时数据失败: {exc}", file=sys.stderr, flush=True)
+
+    def guard_parent(self):
+        if os.getppid() != self.parent_pid:
+            print("[live] 调试服务已退出，结束实时采集。", flush=True)
+            if self.recorder is not None:
+                try:
+                    self.finish_recording()
+                except Exception as exc:
+                    print(f"[live] 退出前完成录制失败: {exc}", file=sys.stderr, flush=True)
+            os._exit(0)
+
+
+def main():
+    rclpy.init()
+    node = LiveCollector()
+    print("[live] 实时采集器已启动", flush=True)
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node.recorder is not None:
+            try:
+                node.finish_recording()
+            except Exception as exc:
+                print(f"[live] 退出前完成录制失败: {exc}", file=sys.stderr, flush=True)
+        node.destroy_node()
+        try:
+            rclpy.shutdown()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

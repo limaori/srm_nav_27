@@ -475,6 +475,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
             configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
                                float(scene_config.get("passage_static_half_width", 0.0)))
+            # PassageLayer 必须在两份 costmap 中保留：0.8 m 宽的洞在 robot_radius=0.458 m
+            # 的膨胀后会整段变成 253（INSCRIBED），YAstar 的 252 阈值会把它当成障碍，
+            # 于是全局搜索只能绕洞。该层按真实矩形车体轮廓把通道中心格降回 252，
+            # 既保留侧壁碰撞约束，又让 YAstar 的通道中心线候选能通过 pathIsFree 校验。
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
@@ -492,24 +496,26 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 if ground_slope is not None:
                     terrain["maxGroundSlopeDeg"] = ground_slope
 
-        if use_yastar:
+        # 带 passage_model 的场地强制使用 YAstar；不能依赖 launch 参数的
+        # 早期求值顺序，否则 sim.yaml 的 trajectory_source=topic 尚未注入时会
+        # 把 fakeyaw 参数文件里的 MincoPlanner 原样留下。
+        if use_yastar or scene_config.get("passage_model"):
+            use_yastar = True
             planner = config.get("planner_server", {}).get("ros__parameters", {})
             if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
                 raise RuntimeError(
                     "use_yastar_planner requires planner_server with a single "
                     "GridBased planner")
             existing = planner.get("GridBased") or {}
-            if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
-                pass  # 保留已选中的 MincoPlanner 包装器及其嵌套的 YAstar 配置。
-            elif existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
-                # 参数文件本身就是 YAstar（例如 maps/<图>/simulation/nav2_params_yastar.yaml）：
-                # 那份文件是调参现场，只补它没写的键，不用硬编码整段覆盖。
-                merged = dict(YASTAR_PLANNER_OVERRIDE)
+            # 该开关的语义必须是“真正加载 YAstarGlobalPlanner”。旧逻辑在
+            # fakeyaw/minco 参数文件下保留 MincoPlanner，结果带 passage_model 时
+            # Minco 在 configure/activate 阶段直接 SIGFPE，随后所有导航 action 都被拒绝。
+            # 因此只合并 YAstar 自己的参数，绝不保留其它插件的 plugin 字段。
+            merged = dict(YASTAR_PLANNER_OVERRIDE)
+            if existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
                 merged.update(existing)
-                planner["GridBased"] = merged
-            else:
-                # 从 ThetaStar 等其它插件切过来：整段替换，避免把别的插件的键带进来。
-                planner["GridBased"] = dict(YASTAR_PLANNER_OVERRIDE)
+            merged["plugin"] = YASTAR_PLANNER_OVERRIDE["plugin"]
+            planner["GridBased"] = merged
 
         if use_minisnap:
             smoother = config.get("smoother_server", {}).get("ros__parameters", {})

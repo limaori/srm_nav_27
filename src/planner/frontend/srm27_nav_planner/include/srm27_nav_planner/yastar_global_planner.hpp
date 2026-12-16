@@ -66,6 +66,10 @@ private:
 
   /// Nav2 代价图 → 地图快照。阈值与未知策略在 configure 时确定。
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
+  /// 通道中心线候选的第二份快照：只把 254 当障碍。
+  /// 常规搜索仍用 252 阈值；通道内 253 是本车圆半径膨胀产生的不可进入带，
+  /// 是否可穿行已由 PassageLayer 的矩形足迹检查和控制器实时扫掠负责。
+  srm27_map_adapter::CostmapAdapter passage_costmap_adapter_;
   int occupancy_threshold_{252};
   bool treat_unknown_as_obstacle_{true};
   /// 上游 main.cpp: `setMaskNumLayers(4)`；本仓库不接动态 Mask，多层只是空层。

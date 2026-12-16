@@ -812,7 +812,7 @@ if [ "$DRY_RUN" != "1" ]; then
   done
 fi
 
-if [ "$DRY_RUN" != "1" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+if [ "$DRY_RUN" != "1" ] && [ "$OPEN_MODE" != "direct" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
   echo "[错误] 未找到终端程序: $TERMINAL" >&2
   echo "[提示] 可用 TERMINAL=konsole 或 TERMINAL=xfce4-terminal 指定。" >&2
   exit 1
@@ -1055,6 +1055,16 @@ open_term() {
   if [ "$DRY_RUN" = "1" ]; then
     echo "--- [dry-run] 标签页: $title"
     echo "$full_cmd"
+    return 0
+  fi
+
+  if [ "$OPEN_MODE" = "direct" ]; then
+    # 本地调试台/无桌面环境：不弹终端，将每个启动步骤托管到日志文件。
+    local direct_log_dir="$WS_DIR/.real_mapping_run/logs"
+    mkdir -p "$direct_log_dir"
+    local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
+    echo "[direct] $title -> $direct_log_file"
+    bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
     return 0
   fi
 

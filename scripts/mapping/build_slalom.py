@@ -89,9 +89,9 @@ def build(tunnel):
                   map_to_odom=dict(x=2., y=1.5, yaw=0.), terrain_vehicle_height=.246)
     if tunnel:
         for side in (-1, 1):
-            shape(f'side{side}',5,3.5+side*.43,.125,(1.5,.06,.25),'0.1 0.32 0.55')
-        shape('roof',5,3.5,.275,(1.5,.92,.05),'0.95 0.55 0.08')
-        config.update(passage_model=[[3.5,3.5,6.5,3.5,.35,.75,2.25,.75,2.25]],
+            shape(f'side{side}',5,3.5+side*.43,.125,(.35,.06,.25),'0.1 0.32 0.55')
+        shape('roof',5,3.5,.275,(.35,.92,.05),'0.95 0.55 0.08')
+        config.update(passage_model=[[4.5,3.5,5.5,3.5,.50,0.0,1.0,.325,.675]],
                       passage_static_half_width=.4, passage_surfaces=[[0.,.25]])
     ET.indent(tree)
     tree.write(sim/'world.sdf', encoding='utf-8', xml_declaration=True)

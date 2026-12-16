@@ -55,6 +55,7 @@
 #   PREKILL=0              等价于 --no-clean
 #   DRY_RUN=1              只打印命令
 #   TERMINAL               终端程序 (默认 gnome-terminal)
+#   OPEN_MODE              tab|window|direct；direct 不弹终端，各步骤日志写 .sim_run/logs/
 # =============================================================
 
 set -u
@@ -72,6 +73,7 @@ USE_RVIZ="${USE_RVIZ:-True}"
 PARAMS_FILE="${PARAMS_FILE:-}"
 ROBOT_NS="${ROBOT_NS:-red_standard_robot1}"
 TERMINAL="${TERMINAL:-gnome-terminal}"
+OPEN_MODE="${OPEN_MODE:-tab}"
 DRY_RUN="${DRY_RUN:-0}"
 PREKILL="${PREKILL:-1}"
 OUT_DIR="${OUT_DIR:-$WS_DIR/maps/pcd}"
@@ -235,7 +237,7 @@ fi
 [ -n "$PARAMS_FILE" ] || PARAMS_FILE="$WS_DIR/src/bringup/srm27_nav_bringup/config/simulation/nav2_params_srm.yaml"
 [ -f "$PARAMS_FILE" ] || die "参数文件不存在: $PARAMS_FILE"
 
-if [ "$DRY_RUN" != "1" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+if [ "$DRY_RUN" != "1" ] && [ "$OPEN_MODE" != "direct" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
   die "未找到终端程序: $TERMINAL（可用 TERMINAL=konsole 等指定）"
 fi
 
@@ -245,6 +247,15 @@ open_term() {
   if [ "$DRY_RUN" = "1" ]; then
     log "--- [dry-run] 标签页: $title"
     log "$full_cmd"
+    return 0
+  fi
+  if [ "$OPEN_MODE" = "direct" ]; then
+    # 本地调试台/无桌面环境：不弹终端，各步骤输出落到独立日志文件。
+    local direct_log_dir="$WS_DIR/.sim_run/logs"
+    mkdir -p "$direct_log_dir"
+    local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
+    echo "[direct] $title -> $direct_log_file"
+    bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
     return 0
   fi
   "$TERMINAL" --tab --title="$title" -- bash -c "$full_cmd"
@@ -404,3 +415,9 @@ log ""
 log "点云地图怎么在 RViz 里看:"
 log "  ./scripts/bringup/start_sim_slam.sh --view maps/pcd/rmuc_2025.pcd"
 log "  再开一个 RViz，Fixed Frame 设 map，加 PointCloud2，Topic 选 /cloud_pcd"
+
+# ---------- direct 模式：脚本作为宿主托管全部子进程 ----------
+if [ "$OPEN_MODE" = "direct" ] && [ "$DRY_RUN" != "1" ]; then
+  echo "[direct] 宿主模式：本脚本保持运行以托管子进程；结束建图 = 结束本脚本（或其进程组）。"
+  wait
+fi

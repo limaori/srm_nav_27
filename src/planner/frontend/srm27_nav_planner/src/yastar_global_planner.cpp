@@ -105,6 +105,13 @@ void YAstarGlobalPlanner::configure(
     throw nav2_core::PlannerException(
             "YAstarGlobalPlanner: costmap adapter: " + costmap_reason);
   }
+  srm27_map_adapter::CostmapConfig passage_costmap_config;
+  passage_costmap_config.occupied_cost_threshold = 253;  // >253 才阻挡（仅致命格）
+  if (!passage_costmap_adapter_.configure(
+      costmap_ros_, passage_costmap_config, &costmap_reason)) {
+    throw nav2_core::PlannerException(
+            "YAstarGlobalPlanner: passage costmap adapter: " + costmap_reason);
+  }
 
   if (mask_num_layers_ < 1) {
     throw nav2_core::PlannerException("YAstarGlobalPlanner: mask_num_layers must be >= 1");
@@ -131,6 +138,7 @@ void YAstarGlobalPlanner::cleanup()
 {
   stable_goal_.reset();
   costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
+  passage_costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
   costmap_ros_.reset();
   tf_.reset();
   node_.reset();
@@ -248,30 +256,79 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
     throw nav2_core::PlannerException(
             "YAstarGlobalPlanner: simplification returned a degenerate path");
   }
-  // 搜索势场会对整段窄通道累加靠墙代价。起终点就在洞两侧时比较可停车的直接通路。
-  const auto length = [](const auto & points) {
-    float sum = 0.0f;
-    for (size_t i = 1; i < points.size(); ++i) {sum += (points[i] - points[i - 1]).norm();}
-    return sum;
-  };
+  // 搜索势场会对整段窄通道累加靠墙代价。只要起终点确实位于洞口两侧，
+  // 就优先使用通道中心线；起终点可以离墙段很远，不能把绝对距离限制在
+  // wall_[begin,end] 附近，否则“车在洞前、目标在洞后”的正常用法永远不会触发。
   if (costmap_ros_->getGlobalFrameID() == "map") {
+    srm27_map_core::GridSnapshot passage_snap;
+    bool passage_snapshot_attempted = false;
+    bool passage_snapshot_ready = false;
     for (const auto & lane : passages_) {
+      // passage_model 是导航安全模型，不能让它参与 YAstar 的栅格搜索；这里只在
+      // 搜索完成后把穿越该通道的路线钉到中心线上。所有几何量先做有限值检查，
+      // 避免坏参数/边界值把 planner_server 带进未定义行为。
       const auto a = lane.project(s.cast<double>()), b = lane.project(g.cast<double>());
-      const bool forward = b.x() > a.x();
+      if (!a.allFinite() || !b.allFinite() || !lane.origin.allFinite() ||
+        !lane.axis.allFinite() || !std::isfinite(lane.length) || lane.length < 0.1 ||
+        !std::isfinite(lane.half_width) || lane.half_width <= 0.0 ||
+        !std::isfinite(lane.wall_begin) || !std::isfinite(lane.wall_end) ||
+        !std::isfinite(lane.portal_begin) || !std::isfinite(lane.portal_end) ||
+        lane.wall_begin > lane.portal_begin || lane.portal_begin < 0.0 ||
+        lane.portal_begin >= lane.portal_end || lane.portal_end > lane.wall_end ||
+        lane.portal_end > lane.length) {
+        RCLCPP_WARN(node->get_logger(), "YAstar: 忽略非法 passage_model 几何");
+        continue;
+      }
+      const bool forward = b.x() >= a.x();
       const auto from = forward ? a : b, to = forward ? b : a;
-      // 远距离全场选路仍由图搜索决定。
-      if (from.x() > lane.portal_begin || to.x() < lane.portal_end ||
-        from.x() < lane.wall_begin - 2.0 || to.x() > lane.wall_end + 2.0 ||
-        std::max(std::abs(from.y()), std::abs(to.y())) > 2.0 * lane.half_width) {continue;}
-      const double pad = costmap_ros_->getRobotRadius();
-      const auto entry = lane.point(std::max(from.x(), lane.wall_begin - pad)).cast<float>().eval();
-      const auto exit = lane.point(std::min(to.x(), lane.wall_end + pad)).cast<float>().eval();
-      std::vector<Eigen::Vector2f> candidate{s, forward ? entry : exit, forward ? exit : entry, g};
+      // 起点必须在入口前，终点必须在出口后。不要用 wall_begin/wall_end
+      // 限制起终点距离：它们描述的是通道自身的侧壁范围，不是目标点的
+      // 有效范围；例如本场景的目标通常在 x=8 m，而洞的 wall_end 只有 1 m。
+      // 横向仍保留“明显不在该通道附近”过滤，避免任意跨场景目标被强制
+      // 拉到这条通道。
+      if (from.x() >= lane.portal_begin || to.x() <= lane.portal_end ||
+        std::max(std::abs(from.y()), std::abs(to.y())) > 2.0 * lane.half_width) {
+        continue;
+      }
+      const double entry_s = lane.portal_begin;
+      const double exit_s = lane.portal_end;
+      if (!std::isfinite(entry_s) || !std::isfinite(exit_s) || exit_s <= entry_s) {
+        continue;
+      }
+      const auto entry_d = lane.point(entry_s);
+      const auto exit_d = lane.point(exit_s);
+      if (!entry_d.allFinite() || !exit_d.allFinite()) {
+        continue;
+      }
+      // 通道中心线检查使用只把致命格当障碍的快照。通行层已经用真实矩形
+      // 车体足迹核算过通道；若仍用常规 252 阈值，车辆圆半径膨胀出来的 253
+      // 会把整条通道判成障碍，洞前刚看到侧壁/洞顶时就会退回绕行。
+      if (!passage_snapshot_attempted) {
+        passage_snapshot_attempted = true;
+        std::uint64_t passage_version = 0;
+        std::string passage_reason;
+        passage_snapshot_ready = passage_costmap_adapter_.snapshot(
+          node->now().seconds(), passage_snap, passage_version, &passage_reason);
+        if (!passage_snapshot_ready) {
+          RCLCPP_WARN_THROTTLE(
+            node->get_logger(), *node->get_clock(), 5000,
+            "YAstar: 通道中心线宽松快照失败，退回常规地图: %s", passage_reason.c_str());
+        }
+      }
+      std::vector<Eigen::Vector2f> candidate{
+        s, (forward ? entry_d : exit_d).cast<float>(),
+        (forward ? exit_d : entry_d).cast<float>(), g};
       candidate.erase(std::unique(candidate.begin(), candidate.end(), [](const auto & x, const auto & y) {
-        return (x - y).squaredNorm() < 1e-10f;
+        return x.allFinite() && y.allFinite() && (x - y).squaredNorm() < 1e-10f;
       }), candidate.end());
-      if (length(candidate) < length(path) && srm27_map_core::pathIsFree(snap, candidate, true)) {
+      // passage_model 的目的就是保证穿洞，不再用“候选路径必须更短”把 YAstar
+      // 的绕行路线选回来；仍以栅格碰撞检查作为最后一道保险。通道中心线
+      // 只需避开致命格，253 的圆半径膨胀带交给控制器/PassageExecutor 复核。
+      const auto & passage_check = passage_snapshot_ready ? passage_snap : snap;
+      if (candidate.size() >= 2 && srm27_map_core::pathIsFree(passage_check, candidate, true)) {
         path = std::move(candidate);
+        RCLCPP_DEBUG(node->get_logger(), "YAstar: passage 路径已锁定到中心线");
+        break;
       }
     }
   }
