@@ -1,0 +1,445 @@
+# STEP-derived geometry. Masses and joint bounds are preview estimates.
+# Two pitch joints and small yaw remain independently movable.
+robot:
+  name: srm27_sentry_dong
+  base_link: base_link
+coordinate_convention:
+  cad_to_ros:
+  - - 0.0
+    - 0.0
+    - -1.0
+  - - 1.0
+    - 0.0
+    - 0.0
+  - - 0.0
+    - -1.0
+    - 0.0
+  ground_shift_m:
+  - 0.0
+  - 0.0
+  - 0.011993949
+  units: m, rad, kg
+  joint_zero: STEP assembled pose; encoder offsets uncalibrated
+links:
+  base_link:
+    visuals:
+    - mesh: sentry/dong/base_link_metal.stl
+      rgba: &id001
+      - 0.7
+      - 0.73
+      - 0.76
+      - 1.0
+    - mesh: sentry/dong/base_link_carbon.stl
+      rgba: &id002
+      - 0.16
+      - 0.19
+      - 0.22
+      - 1.0
+    - mesh: sentry/dong/base_link_plastic.stl
+      rgba: &id003
+      - 0.42
+      - 0.46
+      - 0.5
+      - 1.0
+    - mesh: sentry/dong/base_link_armor.stl
+      rgba:
+      - 0.64
+      - 0.18
+      - 0.15
+      - 1.0
+    collision_mesh: sentry/dong/base_link_collision.stl
+    bounds:
+    - - -0.298419734
+      - -0.298429901
+      - 0.024048381
+    - - 0.298456375
+      - 0.298446208
+      - 0.176033
+    mass_estimate_kg: 8.7
+  gimbal_yaw:
+    visuals:
+    - mesh: sentry/dong/gimbal_yaw_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/gimbal_yaw_carbon.stl
+      rgba: *id002
+    - mesh: sentry/dong/gimbal_yaw_plastic.stl
+      rgba: *id003
+    collision_mesh: sentry/dong/gimbal_yaw_collision.stl
+    bounds:
+    - - -0.229663
+      - -0.258619
+      - -0.032
+    - - 0.173828
+      - 0.217903
+      - 0.159684451
+    mass_estimate_kg: 2.0
+  small_yaw:
+    visuals:
+    - mesh: sentry/dong/small_yaw_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/small_yaw_carbon.stl
+      rgba: *id002
+    - mesh: sentry/dong/small_yaw_plastic.stl
+      rgba: *id003
+    collision_mesh: sentry/dong/small_yaw_collision.stl
+    bounds:
+    - - -0.036289523
+      - -0.085932
+      - -0.014746182
+    - - 0.035934567
+      - 0.035823625
+      - 0.059558
+    mass_estimate_kg: 0.4
+  big_pitch:
+    visuals:
+    - mesh: sentry/dong/big_pitch_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/big_pitch_carbon.stl
+      rgba: *id002
+    collision_mesh: sentry/dong/big_pitch_collision.stl
+    bounds:
+    - - -0.02669264
+      - -0.093932
+      - -0.026642444
+    - - 0.164604493
+      - 0.081368482
+      - 0.085392
+    mass_estimate_kg: 0.5
+  small_pitch:
+    visuals:
+    - mesh: sentry/dong/small_pitch_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/small_pitch_plastic.stl
+      rgba: *id003
+    - mesh: sentry/dong/small_pitch_carbon.stl
+      rgba: *id002
+    collision_mesh: sentry/dong/small_pitch_collision.stl
+    bounds:
+    - - -0.074773
+      - -0.090805591
+      - -0.056368
+    - - 0.232165
+      - 0.098244949
+      - 0.04160405
+    mass_estimate_kg: 0.8
+  livox_frame:
+    visuals:
+    - mesh: sentry/dong/livox_frame_sensor.stl
+      rgba: &id004
+      - 0.3
+      - 0.48
+      - 0.65
+      - 1.0
+    collision_mesh: sentry/dong/livox_frame_collision.stl
+    bounds:
+    - - -0.032437
+      - -0.032889195
+      - -0.02594787
+    - - 0.032437
+      - 0.04083355
+      - 0.034929364
+    mass_estimate_kg: 0.25
+  camera_link:
+    visuals:
+    - mesh: sentry/dong/camera_link_sensor.stl
+      rgba: *id004
+    collision_mesh: sentry/dong/camera_link_collision.stl
+    bounds:
+    - - -0.092
+      - -0.019
+      - -0.019
+    - - 0.0
+      - 0.019
+      - 0.019
+    mass_estimate_kg: 0.1
+  camera_aux_left_link:
+    visuals:
+    - mesh: sentry/dong/camera_aux_left_link_sensor.stl
+      rgba: *id004
+    collision_mesh: sentry/dong/camera_aux_left_link_collision.stl
+    bounds:
+    - - -0.092
+      - -0.019
+      - -0.019
+    - - 0.0
+      - 0.019
+      - 0.019
+    mass_estimate_kg: 0.1
+  camera_aux_right_link:
+    visuals:
+    - mesh: sentry/dong/camera_aux_right_link_sensor.stl
+      rgba: *id004
+    collision_mesh: sentry/dong/camera_aux_right_link_collision.stl
+    bounds:
+    - - -0.092
+      - -0.019
+      - -0.019
+    - - 0.0
+      - 0.019
+      - 0.019
+    mass_estimate_kg: 0.1
+  wheel_front_left:
+    visuals:
+    - mesh: sentry/dong/wheel_front_left_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/wheel_front_left_rubber.stl
+      rgba: &id005
+      - 0.1
+      - 0.11
+      - 0.12
+      - 1.0
+    collision_mesh: sentry/dong/wheel_front_left_collision.stl
+    bounds:
+    - - -0.070068068
+      - -0.070044681
+      - -0.076656775
+    - - 0.062946049
+      - 0.062701294
+      - 0.076689314
+    mass_estimate_kg: 0.26
+  wheel_rear_left:
+    visuals:
+    - mesh: sentry/dong/wheel_rear_left_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/wheel_rear_left_rubber.stl
+      rgba: *id005
+    collision_mesh: sentry/dong/wheel_rear_left_collision.stl
+    bounds:
+    - - -0.062701294
+      - -0.070068068
+      - -0.076656775
+    - - 0.070044681
+      - 0.062946049
+      - 0.076689314
+    mass_estimate_kg: 0.26
+  wheel_rear_right:
+    visuals:
+    - mesh: sentry/dong/wheel_rear_right_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/wheel_rear_right_rubber.stl
+      rgba: *id005
+    collision_mesh: sentry/dong/wheel_rear_right_collision.stl
+    bounds:
+    - - -0.062946049
+      - -0.062701294
+      - -0.076656775
+    - - 0.070068068
+      - 0.070044681
+      - 0.076689314
+    mass_estimate_kg: 0.26
+  wheel_front_right:
+    visuals:
+    - mesh: sentry/dong/wheel_front_right_metal.stl
+      rgba: *id001
+    - mesh: sentry/dong/wheel_front_right_rubber.stl
+      rgba: *id005
+    collision_mesh: sentry/dong/wheel_front_right_collision.stl
+    bounds:
+    - - -0.070044681
+      - -0.062946049
+      - -0.076656775
+    - - 0.062701294
+      - 0.070068068
+      - 0.076689314
+    mass_estimate_kg: 0.26
+joints:
+  gimbal_yaw:
+    parent: base_link
+    child: gimbal_yaw
+    xyz:
+    - 1.832e-05
+    - 8.154e-06
+    - 0.084998949
+    rpy:
+    - 0.0
+    - 0.0
+    - 1.041488299
+    type: continuous
+    axis:
+    - 0.0
+    - 0.0
+    - 1.0
+    preview_lower: -3.141592653589793
+    preview_upper: 3.141592653589793
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  small_yaw:
+    parent: gimbal_yaw
+    child: small_yaw
+    xyz:
+    - 0.115
+    - 0.0
+    - 0.054
+    rpy:
+    - 0.0
+    - 0.0
+    - -0.0
+    type: revolute
+    axis:
+    - 0.0
+    - 0.0
+    - 1.0
+    preview_lower: -3.141592653589793
+    preview_upper: 3.141592653589793
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  big_pitch:
+    parent: small_yaw
+    child: big_pitch
+    xyz:
+    - 0.000225036
+    - -0.0
+    - 0.0311
+    rpy:
+    - 0.0
+    - 0.0
+    - -0.0
+    type: revolute
+    axis:
+    - 0.0
+    - 1.0
+    - 0.0
+    preview_lower: -1.5707963267948966
+    preview_upper: 1.5707963267948966
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  small_pitch:
+    parent: big_pitch
+    child: small_pitch
+    xyz:
+    - 0.136083629
+    - -0.0
+    - 0.056898998
+    rpy:
+    - 0.0
+    - 0.0
+    - -0.0
+    type: revolute
+    axis:
+    - 0.0
+    - 1.0
+    - 0.0
+    preview_lower: -1.5707963267948966
+    preview_upper: 1.5707963267948966
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  livox_frame:
+    parent: gimbal_yaw
+    child: livox_frame
+    xyz:
+    - 0.052193519
+    - 0.171624743
+    - 0.1171789
+    rpy:
+    - -0.0
+    - 0.392699082
+    - 1.570796327
+    type: fixed
+  camera_link:
+    parent: small_pitch
+    child: camera_link
+    xyz:
+    - 0.209413283
+    - -0.056323997
+    - 0.010102988
+    rpy:
+    - -0.0
+    - -0.009523365
+    - 0.0
+    type: fixed
+  camera_aux_left_link:
+    parent: gimbal_yaw
+    child: camera_aux_left_link
+    xyz:
+    - -0.181183235
+    - 0.188094134
+    - 0.125
+    rpy:
+    - -0.0
+    - 0.0
+    - 2.397247037
+    type: fixed
+  camera_aux_right_link:
+    parent: gimbal_yaw
+    child: camera_aux_right_link
+    xyz:
+    - -0.181702296
+    - -0.187595513
+    - 0.125
+    rpy:
+    - -0.0
+    - 0.0
+    - -2.400010276
+    type: fixed
+  wheel_front_left:
+    parent: base_link
+    child: wheel_front_left
+    xyz:
+    - 0.210828906
+    - 0.210902168
+    - 0.076688416
+    rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+    type: continuous
+    axis:
+    - 0.706859018
+    - 0.707354457
+    - 0.0
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  wheel_rear_left:
+    parent: base_link
+    child: wheel_rear_left
+    xyz:
+    - -0.210902168
+    - 0.210828906
+    - 0.076688416
+    rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+    type: continuous
+    axis:
+    - -0.707354457
+    - 0.706859018
+    - 0.0
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  wheel_rear_right:
+    parent: base_link
+    child: wheel_rear_right
+    xyz:
+    - -0.210828906
+    - -0.210902168
+    - 0.076688416
+    rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+    type: continuous
+    axis:
+    - -0.706859018
+    - -0.707354457
+    - 0.0
+    effort_estimate: 1.0
+    velocity_estimate: 1.0
+  wheel_front_right:
+    parent: base_link
+    child: wheel_front_right
+    xyz:
+    - 0.210902168
+    - -0.210828906
+    - 0.076688416
+    rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+    type: continuous
+    axis:
+    - 0.707354457
+    - -0.706859018
+    - 0.0
+    effort_estimate: 1.0
+    velocity_estimate: 1.0

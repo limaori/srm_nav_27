@@ -1,0 +1,99 @@
+<?xml version="1.0"?>
+<!--
+  STEP-derived dongshao articulated preview. Joint zero is the supplied CAD pose.
+  Masses, inertias, efforts, velocities and slider bounds are estimates for preview.
+  They must be calibrated before physics simulation or hardware control.
+  This model does not replace the existing legacy/COS navigation TF publisher.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="srm27_sentry_dong">
+  <xacro:arg name="geometry_file" default="$(find srm27_robot_description)/config/srm27_sentry_dong_geometry.yaml"/>
+  <xacro:arg name="wheel_joint_type" default="fixed"/>
+  <!-- Passage bounds are supplied by the preview once measured. -->
+  <xacro:arg name="big_yaw_joint_type" default="continuous"/>
+  <xacro:arg name="big_yaw_lower" default="${-pi}"/>
+  <xacro:arg name="big_yaw_upper" default="${pi}"/>
+  <xacro:arg name="include_estimated_inertials" default="false"/>
+  <xacro:property name="geometry" value="${xacro.load_yaml('$(arg geometry_file)')}"/>
+  <xacro:property name="mesh_prefix" value="package://srm27_robot_description/meshes/"/>
+
+  <xacro:macro name="visuals" params="items">
+    <xacro:if value="${len(items) > 0}">
+      <xacro:property name="visual" value="${items[0]}"/>
+      <visual>
+        <geometry><mesh filename="${mesh_prefix + visual['mesh']}"/></geometry>
+        <material name="${visual['mesh']}">
+          <color rgba="${' '.join(str(v) for v in visual['rgba'])}"/>
+        </material>
+      </visual>
+      <xacro:visuals items="${items[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+
+  <xacro:macro name="links" params="names">
+    <xacro:if value="${len(names) > 0}">
+      <xacro:property name="name" value="${names[0]}"/>
+      <xacro:property name="data" value="${geometry['links'][name]}"/>
+      <link name="${name}">
+        <xacro:visuals items="${data['visuals']}"/>
+        <!-- One convex hull per rigid group, for approximate geometry checks. -->
+        <collision>
+          <geometry><mesh filename="${mesh_prefix + data['collision_mesh']}"/></geometry>
+        </collision>
+        <xacro:if value="$(arg include_estimated_inertials)">
+          <xacro:property name="lo" value="${data['bounds'][0]}"/>
+          <xacro:property name="hi" value="${data['bounds'][1]}"/>
+          <xacro:property name="mass" value="${data['mass_estimate_kg']}"/>
+          <xacro:property name="dx" value="${max(hi[0] - lo[0], 0.001)}"/>
+          <xacro:property name="dy" value="${max(hi[1] - lo[1], 0.001)}"/>
+          <xacro:property name="dz" value="${max(hi[2] - lo[2], 0.001)}"/>
+          <inertial>
+            <origin xyz="${(hi[0]+lo[0])/2} ${(hi[1]+lo[1])/2} ${(hi[2]+lo[2])/2}"/>
+            <mass value="${mass}"/>
+            <inertia ixx="${mass*(dy*dy+dz*dz)/12}" iyy="${mass*(dx*dx+dz*dz)/12}"
+                     izz="${mass*(dx*dx+dy*dy)/12}" ixy="0" ixz="0" iyz="0"/>
+          </inertial>
+        </xacro:if>
+      </link>
+      <xacro:links names="${names[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+
+  <xacro:macro name="joints" params="names">
+    <xacro:if value="${len(names) > 0}">
+      <xacro:property name="name" value="${names[0]}"/>
+      <xacro:property name="data" value="${geometry['joints'][name]}"/>
+      <xacro:property name="kind" value="${'$(arg wheel_joint_type)' if name.startswith('wheel_') else ('$(arg big_yaw_joint_type)' if name == 'gimbal_yaw' else data['type'])}"/>
+      <joint name="${'gimbal_yaw_joint' if name == 'gimbal_yaw' else name + '_joint'}" type="${kind}">
+        <parent link="${data['parent']}"/>
+        <child link="${data['child']}"/>
+        <origin xyz="${' '.join(str(v) for v in data['xyz'])}" rpy="${' '.join(str(v) for v in data['rpy'])}"/>
+        <xacro:unless value="${kind == 'fixed'}">
+          <axis xyz="${' '.join(str(v) for v in data['axis'])}"/>
+          <xacro:if value="${kind == 'revolute'}">
+            <limit lower="${float('$(arg big_yaw_lower)') if name == 'gimbal_yaw' else data['preview_lower']}" upper="${float('$(arg big_yaw_upper)') if name == 'gimbal_yaw' else data['preview_upper']}"
+                   effort="${data['effort_estimate']}" velocity="${data['velocity_estimate']}"/>
+          </xacro:if>
+          <xacro:if value="${kind == 'continuous'}">
+            <limit effort="${data['effort_estimate']}" velocity="${data['velocity_estimate']}"/>
+          </xacro:if>
+        </xacro:unless>
+      </joint>
+      <xacro:joints names="${names[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+
+  <xacro:links names="${list(geometry['links'].keys())}"/>
+  <xacro:joints names="${list(geometry['joints'].keys())}"/>
+
+  <!-- These share CAD mounting origins. Optical centres require calibration. -->
+  <xacro:macro name="optical_frame" params="body optical">
+    <link name="${optical}"/>
+    <joint name="${body}_to_optical" type="fixed">
+      <parent link="${body}"/><child link="${optical}"/>
+      <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+    </joint>
+  </xacro:macro>
+  <xacro:optical_frame body="camera_link" optical="camera_optical_frame"/>
+  <xacro:optical_frame body="camera_aux_left_link" optical="camera_aux_left_optical_frame"/>
+  <xacro:optical_frame body="camera_aux_right_link" optical="camera_aux_right_optical_frame"/>
+</robot>

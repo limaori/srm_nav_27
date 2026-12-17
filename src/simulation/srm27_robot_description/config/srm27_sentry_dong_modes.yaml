@@ -1,0 +1,31 @@
+# Angles read from the user's 2026-12-17 screenshots, in radians.
+# These are CAD-relative preview poses, not calibrated motor encoder targets.
+normal:
+  positions:
+    gimbal_yaw_joint: 0.0
+    small_yaw_joint: 0.0
+    big_pitch_joint: -1.299
+    small_pitch_joint: 1.265
+  hold_pitch: true
+  hold_small_yaw: false
+  big_yaw_full_turn: true
+passage:
+  positions:
+    gimbal_yaw_joint: 0.527
+    small_yaw_joint: 0.0
+    big_pitch_joint: 0.212
+    small_pitch_joint: -0.110
+  hold_pitch: true
+  hold_small_yaw: true
+  big_yaw_full_turn: false
+  # Unknown mechanical bounds. 0.527 is a screenshot pose, not a limit.
+  big_yaw_limits_rad: null
+cad:
+  positions:
+    gimbal_yaw_joint: 0.0
+    small_yaw_joint: 0.0
+    big_pitch_joint: 0.0
+    small_pitch_joint: 0.0
+  hold_pitch: false
+  hold_small_yaw: false
+  big_yaw_full_turn: true

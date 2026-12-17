@@ -75,3 +75,13 @@ STEP 哈希、网格面数、字节数与包围盒。
 - `experiments/`、`plots/`、`archive/`：实验产物与历史数据
 
 源码树内不再新增 `log_diag/`、`user_test_log/`、`point_lio/PCD/*.pcd`。
+
+## 洞哨 STEP 模型
+
+`modeling/export_dongshao_meshes.py` 为双 yaw、双 pitch 洞哨提取独立刚体网格、安装位姿和 URDF。
+可视化、关节运动检查与重新导出见 [洞哨 STEP 转 URDF 与模型预览](../docs/records/2026-12-17-dongshao-step-urdf.md)。
+
+```bash
+source install/setup.bash
+ros2 launch srm27_robot_description dongshao_display.launch.py
+```

@@ -1,0 +1,5783 @@
+{
+  "source_file": "哨兵v1.3重制版1.STEP",
+  "source_sha256": "8a38d01da45df2b10ec5a74f2bd1284ed079afc333b2fac26eb56aa809d313b8",
+  "coordinates": {
+    "cad_to_ros": [
+      [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    ],
+    "ground_shift_m": [
+      0.0,
+      0.0,
+      0.011993949
+    ],
+    "units": "m, rad, kg",
+    "joint_zero": "STEP assembled pose; encoder offsets uncalibrated"
+  },
+  "meshes": {
+    "base_link_metal.stl": {
+      "triangles": 87882,
+      "bytes": 4394184,
+      "bounds_m": [
+        [
+          -0.298419734,
+          -0.298429901,
+          0.024048381
+        ],
+        [
+          0.298456375,
+          0.298446208,
+          0.174033
+        ]
+      ]
+    },
+    "base_link_carbon.stl": {
+      "triangles": 8620,
+      "bytes": 431084,
+      "bounds_m": [
+        [
+          -0.295036,
+          -0.295036,
+          0.030849
+        ],
+        [
+          0.295036,
+          0.295036,
+          0.091249
+        ]
+      ]
+    },
+    "base_link_plastic.stl": {
+      "triangles": 8294,
+      "bytes": 414784,
+      "bounds_m": [
+        [
+          -0.294143,
+          -0.294143,
+          0.033286883
+        ],
+        [
+          0.294143,
+          0.294143,
+          0.176033
+        ]
+      ]
+    },
+    "base_link_armor.stl": {
+      "triangles": 3256,
+      "bytes": 162884,
+      "bounds_m": [
+        [
+          -0.276460024,
+          -0.276460042,
+          0.048603178
+        ],
+        [
+          0.276460032,
+          0.276460032,
+          0.172999
+        ]
+      ]
+    },
+    "base_link_collision.stl": {
+      "triangles": 556,
+      "bytes": 27884,
+      "bounds_m": [
+        [
+          -0.298419734,
+          -0.298429901,
+          0.024048381
+        ],
+        [
+          0.298456375,
+          0.298446208,
+          0.176033
+        ]
+      ]
+    },
+    "gimbal_yaw_metal.stl": {
+      "triangles": 32058,
+      "bytes": 1602984,
+      "bounds_m": [
+        [
+          -0.229663,
+          -0.258619,
+          -0.031
+        ],
+        [
+          0.173828,
+          0.196539026,
+          0.15725
+        ]
+      ]
+    },
+    "gimbal_yaw_carbon.stl": {
+      "triangles": 7776,
+      "bytes": 388884,
+      "bounds_m": [
+        [
+          -0.181796,
+          -0.177053,
+          -0.032
+        ],
+        [
+          0.16953351,
+          0.177162,
+          0.1475
+        ]
+      ]
+    },
+    "gimbal_yaw_plastic.stl": {
+      "triangles": 5174,
+      "bytes": 258784,
+      "bounds_m": [
+        [
+          -0.209768,
+          -0.217457,
+          0.013999181
+        ],
+        [
+          0.091660743,
+          0.217903,
+          0.159684451
+        ]
+      ]
+    },
+    "gimbal_yaw_collision.stl": {
+      "triangles": 348,
+      "bytes": 17484,
+      "bounds_m": [
+        [
+          -0.229663,
+          -0.258619,
+          -0.032
+        ],
+        [
+          0.173828,
+          0.217903,
+          0.159684451
+        ]
+      ]
+    },
+    "small_yaw_metal.stl": {
+      "triangles": 10372,
+      "bytes": 518684,
+      "bounds_m": [
+        [
+          -0.036289523,
+          -0.085932,
+          -0.014746182
+        ],
+        [
+          0.035934567,
+          0.035823625,
+          0.059558
+        ]
+      ]
+    },
+    "small_yaw_carbon.stl": {
+      "triangles": 488,
+      "bytes": 24484,
+      "bounds_m": [
+        [
+          -0.010775,
+          -0.006438023,
+          0.0061
+        ],
+        [
+          0.011225,
+          0.02306797,
+          0.046593466
+        ]
+      ]
+    },
+    "small_yaw_plastic.stl": {
+      "triangles": 224,
+      "bytes": 11284,
+      "bounds_m": [
+        [
+          -0.017499969,
+          -0.017499969,
+          -0.0098
+        ],
+        [
+          0.017499969,
+          0.017499969,
+          -0.003
+        ]
+      ]
+    },
+    "small_yaw_collision.stl": {
+      "triangles": 368,
+      "bytes": 18484,
+      "bounds_m": [
+        [
+          -0.036289523,
+          -0.085932,
+          -0.014746182
+        ],
+        [
+          0.035934567,
+          0.035823625,
+          0.059558
+        ]
+      ]
+    },
+    "big_pitch_metal.stl": {
+      "triangles": 3813,
+      "bytes": 190734,
+      "bounds_m": [
+        [
+          -0.025545168,
+          -0.086940403,
+          -0.025188019
+        ],
+        [
+          0.164604493,
+          0.048189174,
+          0.085392
+        ]
+      ]
+    },
+    "big_pitch_carbon.stl": {
+      "triangles": 11532,
+      "bytes": 576684,
+      "bounds_m": [
+        [
+          -0.02669264,
+          -0.093932,
+          -0.026642444
+        ],
+        [
+          0.162235417,
+          0.081368482,
+          0.0830213
+        ]
+      ]
+    },
+    "big_pitch_collision.stl": {
+      "triangles": 292,
+      "bytes": 14684,
+      "bounds_m": [
+        [
+          -0.02669264,
+          -0.093932,
+          -0.026642444
+        ],
+        [
+          0.164604493,
+          0.081368482,
+          0.085392
+        ]
+      ]
+    },
+    "small_pitch_metal.stl": {
+      "triangles": 13494,
+      "bytes": 674784,
+      "bounds_m": [
+        [
+          -0.028013484,
+          -0.080078575,
+          -0.049140312
+        ],
+        [
+          0.232165,
+          0.098244949,
+          0.04160405
+        ]
+      ]
+    },
+    "small_pitch_plastic.stl": {
+      "triangles": 3710,
+      "bytes": 185584,
+      "bounds_m": [
+        [
+          -0.074773,
+          -0.090805591,
+          -0.056368
+        ],
+        [
+          0.212632,
+          0.026928,
+          0.032131
+        ]
+      ]
+    },
+    "small_pitch_carbon.stl": {
+      "triangles": 3188,
+      "bytes": 159484,
+      "bounds_m": [
+        [
+          -0.019728,
+          -0.082824,
+          -0.01738419
+        ],
+        [
+          0.211551,
+          0.025128,
+          0.029621
+        ]
+      ]
+    },
+    "small_pitch_collision.stl": {
+      "triangles": 280,
+      "bytes": 14084,
+      "bounds_m": [
+        [
+          -0.074773,
+          -0.090805591,
+          -0.056368
+        ],
+        [
+          0.232165,
+          0.098244949,
+          0.04160405
+        ]
+      ]
+    },
+    "livox_frame_sensor.stl": {
+      "triangles": 8208,
+      "bytes": 410484,
+      "bounds_m": [
+        [
+          -0.032437,
+          -0.032889195,
+          -0.02594787
+        ],
+        [
+          0.032437,
+          0.04083355,
+          0.034929364
+        ]
+      ]
+    },
+    "livox_frame_collision.stl": {
+      "triangles": 194,
+      "bytes": 9784,
+      "bounds_m": [
+        [
+          -0.032437,
+          -0.032889195,
+          -0.02594787
+        ],
+        [
+          0.032437,
+          0.04083355,
+          0.034929364
+        ]
+      ]
+    },
+    "camera_link_sensor.stl": {
+      "triangles": 712,
+      "bytes": 35684,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "camera_link_collision.stl": {
+      "triangles": 108,
+      "bytes": 5484,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "camera_aux_left_link_sensor.stl": {
+      "triangles": 712,
+      "bytes": 35684,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "camera_aux_left_link_collision.stl": {
+      "triangles": 108,
+      "bytes": 5484,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "camera_aux_right_link_sensor.stl": {
+      "triangles": 712,
+      "bytes": 35684,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "camera_aux_right_link_collision.stl": {
+      "triangles": 108,
+      "bytes": 5484,
+      "bounds_m": [
+        [
+          -0.092,
+          -0.019,
+          -0.019
+        ],
+        [
+          0.0,
+          0.019,
+          0.019
+        ]
+      ]
+    },
+    "wheel_front_left_metal.stl": {
+      "triangles": 4908,
+      "bytes": 245484,
+      "bounds_m": [
+        [
+          -0.065544285,
+          -0.065423524,
+          -0.071847203
+        ],
+        [
+          0.054414,
+          0.054365,
+          0.071956
+        ]
+      ]
+    },
+    "wheel_front_left_rubber.stl": {
+      "triangles": 6720,
+      "bytes": 336084,
+      "bounds_m": [
+        [
+          -0.070068068,
+          -0.070044681,
+          -0.076656775
+        ],
+        [
+          0.062946049,
+          0.062701294,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_front_left_collision.stl": {
+      "triangles": 542,
+      "bytes": 27184,
+      "bounds_m": [
+        [
+          -0.070068068,
+          -0.070044681,
+          -0.076656775
+        ],
+        [
+          0.062946049,
+          0.062701294,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_rear_left_metal.stl": {
+      "triangles": 4908,
+      "bytes": 245484,
+      "bounds_m": [
+        [
+          -0.054365,
+          -0.065544285,
+          -0.071847203
+        ],
+        [
+          0.065423524,
+          0.054414,
+          0.071956
+        ]
+      ]
+    },
+    "wheel_rear_left_rubber.stl": {
+      "triangles": 6720,
+      "bytes": 336084,
+      "bounds_m": [
+        [
+          -0.062701294,
+          -0.070068068,
+          -0.076656775
+        ],
+        [
+          0.070044681,
+          0.062946049,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_rear_left_collision.stl": {
+      "triangles": 542,
+      "bytes": 27184,
+      "bounds_m": [
+        [
+          -0.062701294,
+          -0.070068068,
+          -0.076656775
+        ],
+        [
+          0.070044681,
+          0.062946049,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_rear_right_metal.stl": {
+      "triangles": 5014,
+      "bytes": 250784,
+      "bounds_m": [
+        [
+          -0.054414,
+          -0.054365,
+          -0.071847203
+        ],
+        [
+          0.065544285,
+          0.065423524,
+          0.071956
+        ]
+      ]
+    },
+    "wheel_rear_right_rubber.stl": {
+      "triangles": 6240,
+      "bytes": 312084,
+      "bounds_m": [
+        [
+          -0.062946049,
+          -0.062701294,
+          -0.076656775
+        ],
+        [
+          0.070068068,
+          0.070044681,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_rear_right_collision.stl": {
+      "triangles": 502,
+      "bytes": 25184,
+      "bounds_m": [
+        [
+          -0.062946049,
+          -0.062701294,
+          -0.076656775
+        ],
+        [
+          0.070068068,
+          0.070044681,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_front_right_metal.stl": {
+      "triangles": 4908,
+      "bytes": 245484,
+      "bounds_m": [
+        [
+          -0.065423524,
+          -0.054414,
+          -0.071847203
+        ],
+        [
+          0.054365,
+          0.065544285,
+          0.071956
+        ]
+      ]
+    },
+    "wheel_front_right_rubber.stl": {
+      "triangles": 6720,
+      "bytes": 336084,
+      "bounds_m": [
+        [
+          -0.070044681,
+          -0.062946049,
+          -0.076656775
+        ],
+        [
+          0.062701294,
+          0.070068068,
+          0.076689314
+        ]
+      ]
+    },
+    "wheel_front_right_collision.stl": {
+      "triangles": 542,
+      "bytes": 27184,
+      "bounds_m": [
+        [
+          -0.070044681,
+          -0.062946049,
+          -0.076656775
+        ],
+        [
+          0.062701294,
+          0.070068068,
+          0.076689314
+        ]
+      ]
+    }
+  },
+  "omitted": "fasteners, electronics internals, roller pins",
+  "assumptions": [
+    "Joint chain inferred from bearing axes and mounting parts",
+    "CAD mounting references are not calibrated optical or LiDAR/IMU centres",
+    "Preview joint bounds and mass estimates are not hardware limits"
+  ],
+  "parts": {
+    "base_link": [
+      {
+        "path": [
+          1,
+          1
+        ],
+        "name": "铝方管-底盘-横向v1.3重制版1",
+        "raw_triangles": 12640,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          2
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          3
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          8
+        ],
+        "name": "碳纤-电池装甲板固定v1.3重制版1",
+        "raw_triangles": 3208,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          9
+        ],
+        "name": "碳纤-电管 场地模块 装甲板固定v1.3重制版1",
+        "raw_triangles": 4428,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          14
+        ],
+        "name": "碳纤-超电 装甲板固定v1.3重制版1",
+        "raw_triangles": 3384,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          16
+        ],
+        "name": "碳纤-H7 装甲板固定v1.3重制版1",
+        "raw_triangles": 5752,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          17
+        ],
+        "name": "铝方管-底盘-云台固定-长v1.3重制版1",
+        "raw_triangles": 4472,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          18
+        ],
+        "name": "铝方管-底盘-云台固定-长（张紧适配）v1.3重制版1",
+        "raw_triangles": 3560,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          19
+        ],
+        "name": "铝方管-底盘-云台固定-短v1.3重制版1",
+        "raw_triangles": 2352,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          20
+        ],
+        "name": "铝方管-底盘-云台固定-短v1.3重制版1",
+        "raw_triangles": 2352,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          21
+        ],
+        "name": "铝-大Yaw轴承外圈上v1.3重制版1",
+        "raw_triangles": 3476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          22
+        ],
+        "name": "碳纤-大Yaw外圈压盖v1.3重制版1",
+        "raw_triangles": 2608,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          23
+        ],
+        "name": "RA9008-大yaw轴承v1.3重制版1",
+        "raw_triangles": 1080,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          25
+        ],
+        "name": "铝-大yaw主动同步带轮5M321v1.3重制版1",
+        "raw_triangles": 5892,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          26
+        ],
+        "name": "碳纤-大yaw主动同步带夹板v1.3重制版1",
+        "raw_triangles": 864,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          27
+        ],
+        "name": "DM-J4310-2EC-V1.1__3d_20240822_1v1.3重制版1",
+        "raw_triangles": 117885,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          28
+        ],
+        "name": "碳纤-H7 装甲板 4310 下固定v1.3重制版1",
+        "raw_triangles": 2740,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          29
+        ],
+        "name": "碳纤-超电 装甲板固定 下v1.3重制版1",
+        "raw_triangles": 3272,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          31
+        ],
+        "name": "碳纤-电管 场地模块 装甲板固定 下v1.3重制版1",
+        "raw_triangles": 3172,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          32
+        ],
+        "name": "TB47D电池+电池架v1.3重制版1",
+        "raw_triangles": 82531,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          33
+        ],
+        "name": "装甲板(自建模)v1.3重制版1",
+        "raw_triangles": 1388,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          35
+        ],
+        "name": "装甲板(自建模)v1.3重制版1",
+        "raw_triangles": 1388,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          36
+        ],
+        "name": "装甲板(自建模)v1.3重制版1",
+        "raw_triangles": 1388,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          37
+        ],
+        "name": "PLA-大yaw主动同步带轮5M321垫块v1.3重制版1",
+        "raw_triangles": 920,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          38
+        ],
+        "name": "铝-大Yaw轴承外圈下v1.3重制版1",
+        "raw_triangles": 2928,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance配件-电机35081.2hhhv1.3重制版1_无线版",
+        "raw_triangles": 75092,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          39,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学AllianceV3底盘电机座1.2hhhv1.3重制版1",
+        "raw_triangles": 1780,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance联轴器21.2hhhv1.3重制版1",
+        "raw_triangles": 1612,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          7
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          8
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          9
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          10
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          11
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          12
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          13
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          14
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          15
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          16,
+          1
+        ],
+        "name": "KJ110T33弹簧_3v1.3重制版1",
+        "raw_triangles": 7333,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          16,
+          2
+        ],
+        "name": "KJ110T33端盖_3v1.3重制版1",
+        "raw_triangles": 660,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          16,
+          3
+        ],
+        "name": "KJ110T33端头_3v1.3重制版1",
+        "raw_triangles": 680,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          16,
+          4
+        ],
+        "name": "KJ110T33框架_3v1.3重制版1",
+        "raw_triangles": 14524,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          17
+        ],
+        "name": "Mirror深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          40
+        ],
+        "name": "铝方管-底盘-纵向v1.3重制版1",
+        "raw_triangles": 19464,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          41
+        ],
+        "name": "铝方管-底盘-纵向v1.3重制版1",
+        "raw_triangles": 19464,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          42
+        ],
+        "name": "碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          43
+        ],
+        "name": "铝方管-底盘-横向v1.3重制版1",
+        "raw_triangles": 12640,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          44
+        ],
+        "name": "Mirror碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          45
+        ],
+        "name": "Mirror碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance配件-电机35081.2hhhv1.3重制版1_无线版",
+        "raw_triangles": 75092,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          46,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学AllianceV3底盘电机座1.2hhhv1.3重制版1",
+        "raw_triangles": 1780,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance联轴器21.2hhhv1.3重制版1",
+        "raw_triangles": 1612,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          7
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          8
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          9
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          10
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          11
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          12
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          13
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          14
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          15
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          16
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          17,
+          1
+        ],
+        "name": "KJ110T33弹簧_3v1.3重制版1",
+        "raw_triangles": 7333,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          17,
+          2
+        ],
+        "name": "KJ110T33端盖_3v1.3重制版1",
+        "raw_triangles": 660,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          17,
+          3
+        ],
+        "name": "KJ110T33端头_3v1.3重制版1",
+        "raw_triangles": 680,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          17,
+          4
+        ],
+        "name": "KJ110T33框架_3v1.3重制版1",
+        "raw_triangles": 14524,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          18
+        ],
+        "name": "Mirror深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance配件-电机35081.2hhhv1.3重制版1_无线版",
+        "raw_triangles": 75092,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          47,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学AllianceV3底盘电机座1.2hhhv1.3重制版1",
+        "raw_triangles": 1780,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance联轴器21.2hhhv1.3重制版1",
+        "raw_triangles": 1612,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          7
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          8
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          9
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          10
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          11
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          12
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          13
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          14
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          15
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          16
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          17,
+          1
+        ],
+        "name": "KJ110T33弹簧_3v1.3重制版1",
+        "raw_triangles": 7333,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          17,
+          2
+        ],
+        "name": "KJ110T33端盖_3v1.3重制版1",
+        "raw_triangles": 660,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          17,
+          3
+        ],
+        "name": "KJ110T33端头_3v1.3重制版1",
+        "raw_triangles": 680,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          17,
+          4
+        ],
+        "name": "KJ110T33框架_3v1.3重制版1",
+        "raw_triangles": 14524,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          18
+        ],
+        "name": "Mirror深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance配件-电机35081.2hhhv1.3重制版1_无线版",
+        "raw_triangles": 75092,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          1,
+          48,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学AllianceV3底盘电机座1.2hhhv1.3重制版1",
+        "raw_triangles": 1780,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance联轴器21.2hhhv1.3重制版1",
+        "raw_triangles": 1612,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          7
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          8
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          9
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          10
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          11
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          12
+        ],
+        "name": "哨兵轮组摇臂板hhhv1.3重制版1",
+        "raw_triangles": 1636,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          13
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          14
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-滑块固定加工件v1.0hhhv1.3重制版1",
+        "raw_triangles": 2856,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          15
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          16
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9H滑块hhhv1.3重制版1",
+        "raw_triangles": 1356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          17,
+          1
+        ],
+        "name": "KJ110T33弹簧_3v1.3重制版1",
+        "raw_triangles": 7333,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          17,
+          2
+        ],
+        "name": "KJ110T33端盖_3v1.3重制版1",
+        "raw_triangles": 660,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          17,
+          3
+        ],
+        "name": "KJ110T33端头_3v1.3重制版1",
+        "raw_triangles": 680,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          17,
+          4
+        ],
+        "name": "KJ110T33框架_3v1.3重制版1",
+        "raw_triangles": 14524,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          18
+        ],
+        "name": "Mirror深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版v1.3重制版1",
+        "raw_triangles": 3104,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          49
+        ],
+        "name": "PLA-防撞v1.3重制版1",
+        "raw_triangles": 732,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          50
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          51
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          52
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          53
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          54
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          55
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          56
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          57
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          58
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          59
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          60
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          61
+        ],
+        "name": "PLA-防撞v1.3重制版1",
+        "raw_triangles": 732,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          62
+        ],
+        "name": "PLA-防撞v1.3重制版1",
+        "raw_triangles": 732,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          63
+        ],
+        "name": "PLA-防撞v1.3重制版1",
+        "raw_triangles": 732,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          64
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          65
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          66
+        ],
+        "name": "碳纤-防撞固定板v1.3重制版1",
+        "raw_triangles": 1268,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          67
+        ],
+        "name": "碳纤-电池装甲板固定v1.3重制版1",
+        "raw_triangles": 3208,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          68
+        ],
+        "name": "MirrorMirror碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          69
+        ],
+        "name": "Mirror碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          70
+        ],
+        "name": "碳纤-哨兵铝管交接v1.3重制版1",
+        "raw_triangles": 4440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          77
+        ],
+        "name": "Mirror装甲板(自建模)v1.3重制版1",
+        "raw_triangles": 1388,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          78
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-国赛哨兵-底盘-哨兵轮组-导轨固定板-实战版（削）v1.3重制版1",
+        "raw_triangles": 3160,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          79
+        ],
+        "name": "轮组保护（上）v1.3重制版1",
+        "raw_triangles": 4676,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          80
+        ],
+        "name": "轮组保护（前）v1.3重制版1",
+        "raw_triangles": 1208,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          81
+        ],
+        "name": "轮组保护（内侧）v1.3重制版1",
+        "raw_triangles": 728,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          82
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          83
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          111
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          112
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          113
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          114
+        ],
+        "name": "轮组保护（侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          115
+        ],
+        "name": "轮组保护（内侧）v1.3重制版1",
+        "raw_triangles": 728,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          116
+        ],
+        "name": "轮组保护（内侧）v1.3重制版1",
+        "raw_triangles": 728,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          117
+        ],
+        "name": "轮组保护（前）v1.3重制版1",
+        "raw_triangles": 1208,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          118
+        ],
+        "name": "轮组保护（前）v1.3重制版1",
+        "raw_triangles": 1208,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          119
+        ],
+        "name": "轮组保护（上）v1.3重制版1",
+        "raw_triangles": 4676,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          122
+        ],
+        "name": "轮组保护（折叠端-上上上）v1.3重制版1",
+        "raw_triangles": 2308,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          123
+        ],
+        "name": "轮组保护（折叠端-上上）v1.3重制版1",
+        "raw_triangles": 2348,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          126
+        ],
+        "name": "轮组保护（折叠端-铝条侧）v1.3重制版1",
+        "raw_triangles": 648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          127
+        ],
+        "name": "轮组保护（折叠端-前）v1.3重制版1",
+        "raw_triangles": 1336,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          128
+        ],
+        "name": "轮组保护（折叠端-侧）v1.3重制版1",
+        "raw_triangles": 1084,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          134
+        ],
+        "name": "轮组保护（摩擦轮槽）v1.3重制版1",
+        "raw_triangles": 784,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          138
+        ],
+        "name": "轮组保护（折叠端-侧侧）v1.3重制版1",
+        "raw_triangles": 916,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          140
+        ],
+        "name": "轮组保护（内侧）v1.3重制版1",
+        "raw_triangles": 728,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          142
+        ],
+        "name": "碳纤-哨兵铝管交接（张紧适配）v1.3重制版1",
+        "raw_triangles": 3996,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          143
+        ],
+        "name": "碳纤-哨兵铝管交接（张紧适配）v1.3重制版1",
+        "raw_triangles": 3996,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          144
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          145
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          146
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          147
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          148
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          149
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          150
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          151
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          152
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          153
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          154
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          155
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          156
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          157
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          158
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          159
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          160
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          161
+        ],
+        "name": "导轮来 导轮来v1.3重制版1",
+        "raw_triangles": 432,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          162
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          163
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          164
+        ],
+        "name": "导轮v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          165
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          166
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          167
+        ],
+        "name": "导轮来垫垫垫v1.3重制版1",
+        "raw_triangles": 356,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          170
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          171
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          172
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          173
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          174
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          175
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          176
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          177
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          178
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          179
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          180
+        ],
+        "name": "深圳大学RobotPilots战队-哨兵机器人-标准件-MGN9C滑轨76mmhhhv1.3重制版1_76",
+        "raw_triangles": 1360,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          186
+        ],
+        "name": "轮组保护（上）v1.3重制版1",
+        "raw_triangles": 4676,
+        "representation": "CAD_surface"
+      }
+    ],
+    "gimbal_yaw": [
+      {
+        "path": [
+          1,
+          24
+        ],
+        "name": "铝-大Yaw内圈压盖v1.3重制版1",
+        "raw_triangles": 1080,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          181
+        ],
+        "name": "铝-大yaw带轮-从动5M321",
+        "raw_triangles": 5304,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          183
+        ],
+        "name": "碳纤-大yaw-同步带夹板",
+        "raw_triangles": 1384,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          184
+        ],
+        "name": "大yaw同步垫",
+        "raw_triangles": 1032,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          185
+        ],
+        "name": "碳纤-大Yaw蚊香板",
+        "raw_triangles": 3000,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          1
+        ],
+        "name": "碳纤-圆盘v1.3重制版1",
+        "raw_triangles": 7872,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          3
+        ],
+        "name": "DM-J4310-2EC-V1.1__3d_20240822_1v1.3重制版1",
+        "raw_triangles": 117885,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          4
+        ],
+        "name": "铝-小yaw-RA5008轴承外压板v1.3重制版1",
+        "raw_triangles": 2440,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          5
+        ],
+        "name": "小yaw轴承61710v1.3重制版1",
+        "raw_triangles": 2240,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          13
+        ],
+        "name": "小电脑保护v1.3重制版1",
+        "raw_triangles": 1832,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          14
+        ],
+        "name": "碳纤-前仓盖v1.3重制版1",
+        "raw_triangles": 6004,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          16
+        ],
+        "name": "05b 27t小yaw主动链轮v1.3重制版1_05B",
+        "raw_triangles": 7464,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          23
+        ],
+        "name": "张紧轮小飞棍上v1.3重制版1",
+        "raw_triangles": 1004,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          24
+        ],
+        "name": "法兰轴承F685-2Zv1.3重制版1",
+        "raw_triangles": 336,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          26
+        ],
+        "name": "张紧轮v1.3重制版1_05B",
+        "raw_triangles": 3826,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          27
+        ],
+        "name": "小飞盖v1.3重制版1",
+        "raw_triangles": 1512,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          28,
+          1
+        ],
+        "name": "拨弹盘2chenchenv1.3重制版1",
+        "raw_triangles": 992,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          28,
+          2
+        ],
+        "name": "拨弹盘3chenchenv1.3重制版1",
+        "raw_triangles": 1276,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          28,
+          3
+        ],
+        "name": "拨弹盘4chenchenv1.3重制版1",
+        "raw_triangles": 4490,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          44
+        ],
+        "name": "张紧轮小飞棍下v1.3重制版1",
+        "raw_triangles": 616,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          45
+        ],
+        "name": "RoboMaster 灯条v1.3重制版1",
+        "raw_triangles": 139320,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          47
+        ],
+        "name": "拨弹盘出口v1.3重制版1",
+        "raw_triangles": 778,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          49
+        ],
+        "name": "弹链喵-内v1.3重制版1",
+        "raw_triangles": 3852,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          50
+        ],
+        "name": "弹链喵-外v1.3重制版1",
+        "raw_triangles": 4020,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          51
+        ],
+        "name": "打印件-弹仓底部v1.3重制版1",
+        "raw_triangles": 1436,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          52
+        ],
+        "name": "碳板-弹仓安装板v1.3重制版1",
+        "raw_triangles": 7008,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          53
+        ],
+        "name": "碳板-弹仓左侧板v1.3重制版1",
+        "raw_triangles": 1328,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          54
+        ],
+        "name": "弹仓左右后侧板v1.3重制版1",
+        "raw_triangles": 1724,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          55
+        ],
+        "name": "弹仓后侧板v1.3重制版1",
+        "raw_triangles": 2244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          56
+        ],
+        "name": "弹仓左右后侧板v1.3重制版1",
+        "raw_triangles": 1724,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          57
+        ],
+        "name": "碳板-弹仓右侧板v1.3重制版1",
+        "raw_triangles": 2536,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          58
+        ],
+        "name": "碳板-弹仓右前侧板v1.3重制版1",
+        "raw_triangles": 852,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          59
+        ],
+        "name": "碳板-弹仓右内前侧板v1.3重制版1",
+        "raw_triangles": 1080,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          60
+        ],
+        "name": "碳板-弹仓右内前侧板v1.3重制版1",
+        "raw_triangles": 1080,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          61
+        ],
+        "name": "碳板-弹仓左前侧板v1.3重制版1",
+        "raw_triangles": 1824,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          62
+        ],
+        "name": "打印件-弹仓内侧板v1.3重制版1",
+        "raw_triangles": 516,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          63
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          64
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          65
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          66
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          67
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          68
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          69
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          70
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          71
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          72
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          73
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          74
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          75
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          76
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          77
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          78
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          79
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          80
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          81
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          82
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          83
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          84
+        ],
+        "name": "碳板-弹仓安装板plusv1.3重制版1",
+        "raw_triangles": 4620,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          86
+        ],
+        "name": "打印件-灯条弹仓连接件v1.3重制版1",
+        "raw_triangles": 716,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          87
+        ],
+        "name": "打印件-灯条弹仓连接件v1.3重制版1",
+        "raw_triangles": 716,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          88
+        ],
+        "name": "打印件-UWB安装板v1.3重制版1",
+        "raw_triangles": 1272,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          89
+        ],
+        "name": "打印件-相机安装板v1.3重制版1",
+        "raw_triangles": 1260,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          90
+        ],
+        "name": "打印件-相机安装板v1.3重制版1",
+        "raw_triangles": 1260,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          92
+        ],
+        "name": "碳板-弹仓开合板v1.3重制版1",
+        "raw_triangles": 2072,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          93
+        ],
+        "name": "固菲亚1230B-20合页v1.3重制版1",
+        "raw_triangles": 460,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          94
+        ],
+        "name": "固菲亚1230B-20合页v1.3重制版1",
+        "raw_triangles": 460,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          95
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          96
+        ],
+        "name": "亚克力-相机保护罩v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          97
+        ],
+        "name": "打印件-相机保护罩上盖板v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          98
+        ],
+        "name": "打印件-相机保护罩上盖板v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          99
+        ],
+        "name": "亚克力-相机保护罩v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          100
+        ],
+        "name": "M3_10-H8_25-铝方柱v1.3重制版1",
+        "raw_triangles": 476,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          101
+        ],
+        "name": "mid支架1v1.3重制版1",
+        "raw_triangles": 1764,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          102
+        ],
+        "name": "铝条6-6-20v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          103
+        ],
+        "name": "铝条6-6-20v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          104
+        ],
+        "name": "铝条6-6-20v1.3重制版1",
+        "raw_triangles": 244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          110
+        ],
+        "name": "雷达保护v1.3重制版1",
+        "raw_triangles": 1372,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          111
+        ],
+        "name": "零件1^----云台----双yaw狗洞v1.3重制版1",
+        "raw_triangles": 512,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          112
+        ],
+        "name": "零件2^----云台----双yaw狗洞v1.3重制版1",
+        "raw_triangles": 328,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          126
+        ],
+        "name": "拨弹盘1chenchen",
+        "raw_triangles": 3702,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          128
+        ],
+        "name": "RoboMaster相机图传模块 VT031",
+        "raw_triangles": 48732,
+        "representation": "convex_component_envelope"
+      }
+    ],
+    "small_yaw": [
+      {
+        "path": [
+          2,
+          6
+        ],
+        "name": "DM-J4310-2EC-V1.1__3d_20240822_1v1.3重制版1",
+        "raw_triangles": 117885,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          7
+        ],
+        "name": "大pitch-6806外轴承盖新v1.3重制版1",
+        "raw_triangles": 1032,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          10
+        ],
+        "name": "铝-大pitch4310垫块v1.3重制版1",
+        "raw_triangles": 2828,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          15
+        ],
+        "name": "05b 27t小yaw从动链轮v1.3重制版1_05B",
+        "raw_triangles": 8256,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          17
+        ],
+        "name": "铝-小yaw弹链侧转夹板新v1.3重制版1",
+        "raw_triangles": 1864,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          18
+        ],
+        "name": "Mirror铝-小yaw弹链侧转夹板1_Mirror铝-小yaw弹链侧转夹板1",
+        "raw_triangles": 1864,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          19
+        ],
+        "name": "小yaw弹链转-内侧内v1.3重制版1",
+        "raw_triangles": 1132,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          20
+        ],
+        "name": "小yaw弹链转-外v1.3重制版1",
+        "raw_triangles": 3328,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          21
+        ],
+        "name": "碳纤-小yaw弹链侧转夹板v1.3重制版1",
+        "raw_triangles": 624,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          22
+        ],
+        "name": "碳纤-小yaw弹链侧转夹板v1.3重制版1",
+        "raw_triangles": 624,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          31
+        ],
+        "name": "孩子们你们好啊我是个轴承v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          43,
+          1
+        ],
+        "name": "铝-小yaw轴承上内座---中下v1.3重制版1",
+        "raw_triangles": 2460,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          43,
+          2
+        ],
+        "name": "铝-小yaw轴承上内座---上左小块v1.3重制版1",
+        "raw_triangles": 264,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          43,
+          3
+        ],
+        "name": "铝-小yaw轴承上内座---上右小块v1.3重制版1",
+        "raw_triangles": 292,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          43,
+          4
+        ],
+        "name": "铝-小yaw轴承上内座---上右小块对称v1.3重制版1",
+        "raw_triangles": 292,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          43,
+          5
+        ],
+        "name": "铝-小yaw轴承上内座---上左小块对称v1.3重制版1",
+        "raw_triangles": 264,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          127
+        ],
+        "name": "孩子们我是PLA-轴承垫",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      }
+    ],
+    "big_pitch": [
+      {
+        "path": [
+          2,
+          8
+        ],
+        "name": "DM-J4310-2EC-V1.1__3d_20240822_1v1.3重制版1",
+        "raw_triangles": 117885,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          12
+        ],
+        "name": "大pitch轴承内垫板v1.3重制版1",
+        "raw_triangles": 920,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          39
+        ],
+        "name": "旦链转接件下v1.3重制版1",
+        "raw_triangles": 2264,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          40
+        ],
+        "name": "6706轴承v1.3重制版1",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          41
+        ],
+        "name": "轴承摸摸蛋下v1.3重制版1",
+        "raw_triangles": 920,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          42
+        ],
+        "name": "碳纤-旦链22.5v1.3重制版1",
+        "raw_triangles": 46600,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          115
+        ],
+        "name": "pitch轴承座-31V1.01",
+        "raw_triangles": 1992,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          116
+        ],
+        "name": "小pitch轴承-6805",
+        "raw_triangles": 224,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          118
+        ],
+        "name": "碳纤-侧板",
+        "raw_triangles": 2864,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          122
+        ],
+        "name": "小pitch轴承盖",
+        "raw_triangles": 1312,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          129
+        ],
+        "name": "弹链大pitch",
+        "raw_triangles": 2718,
+        "representation": "CAD_surface"
+      }
+    ],
+    "small_pitch": [
+      {
+        "path": [
+          2,
+          48,
+          1
+        ],
+        "name": "M2006电机屁股v1.3重制版1",
+        "raw_triangles": 19098,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          48,
+          2
+        ],
+        "name": "摩擦轮安装板v1.3重制版1",
+        "raw_triangles": 3512,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          3
+        ],
+        "name": "摩擦轮安装板前板v1.3重制版1",
+        "raw_triangles": 4984,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          4
+        ],
+        "name": "摩擦轮安装板v1.3重制版1",
+        "raw_triangles": 3512,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          5
+        ],
+        "name": "摩擦轮安装板v1.3重制版1",
+        "raw_triangles": 3512,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          6
+        ],
+        "name": "M2006电机屁股v1.3重制版1",
+        "raw_triangles": 19098,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          48,
+          7
+        ],
+        "name": "M2006电机屁股v1.3重制版1",
+        "raw_triangles": 19098,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          48,
+          8
+        ],
+        "name": "摩擦轮枪管v1.3重制版1",
+        "raw_triangles": 2996,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          12
+        ],
+        "name": "摩擦轮安装板后板v1.3重制版1",
+        "raw_triangles": 3036,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          18
+        ],
+        "name": "UTF-8__RoboMaster 测速模块 SM01 2019.step",
+        "raw_triangles": 59378,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          48,
+          20
+        ],
+        "name": "打印件-测速模块安装底板v1.3重制版1",
+        "raw_triangles": 1092,
+        "representation": "convex_component_envelope"
+      },
+      {
+        "path": [
+          2,
+          48,
+          21
+        ],
+        "name": "亚克力-相机保护前盖v1.3重制版1",
+        "raw_triangles": 612,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          22
+        ],
+        "name": "打印件-相机防护顶板v1.3重制版1",
+        "raw_triangles": 2244,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          23
+        ],
+        "name": "碳板-相机底板v1.3重制版1",
+        "raw_triangles": 1508,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          27
+        ],
+        "name": "碳板-相机保护侧板v1.3重制版1",
+        "raw_triangles": 2128,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          28
+        ],
+        "name": "碳板-相机保护侧板v1.3重制版1",
+        "raw_triangles": 2128,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          48,
+          33
+        ],
+        "name": "摩擦轮保护壳v1.3重制版1",
+        "raw_triangles": 1978,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          113
+        ],
+        "name": "打印件-c板安装版",
+        "raw_triangles": 1052,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          117
+        ],
+        "name": "上pitch轴承内垫板",
+        "raw_triangles": 920,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          119
+        ],
+        "name": "PLA-小pitch电机连接",
+        "raw_triangles": 2974,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          120
+        ],
+        "name": "碳纤-末端连接板 251V1.01",
+        "raw_triangles": 1452,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          121
+        ],
+        "name": "碳纤-末端连接板 上 251V1.01",
+        "raw_triangles": 1276,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          123
+        ],
+        "name": "轴承摸摸旦",
+        "raw_triangles": 920,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          124
+        ],
+        "name": "旦链转接件上",
+        "raw_triangles": 2264,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          125
+        ],
+        "name": "弹链上转角",
+        "raw_triangles": 7090,
+        "representation": "CAD_surface"
+      }
+    ],
+    "livox_frame": [
+      {
+        "path": [
+          2,
+          46,
+          1
+        ],
+        "name": "MID-360_4_ASMv1.3重制版1",
+        "raw_triangles": 55933,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          2
+        ],
+        "name": "MID-360_4_1v1.3重制版1",
+        "raw_triangles": 3584,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          3
+        ],
+        "name": "MID-360_4_2v1.3重制版1",
+        "raw_triangles": 4964,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          4
+        ],
+        "name": "MID-360_4_3v1.3重制版1",
+        "raw_triangles": 7592,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          5
+        ],
+        "name": "MID-360_4_4v1.3重制版1",
+        "raw_triangles": 20,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          6
+        ],
+        "name": "MID-360_4_5v1.3重制版1",
+        "raw_triangles": 20,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          7
+        ],
+        "name": "MID-360_4_6v1.3重制版1",
+        "raw_triangles": 32,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          2,
+          46,
+          8
+        ],
+        "name": "MID-360_4_7v1.3重制版1",
+        "raw_triangles": 32,
+        "representation": "CAD_surface"
+      }
+    ],
+    "camera_link": [
+      {
+        "path": [
+          2,
+          48,
+          19
+        ],
+        "name": "工业相机8mm镜头1v1.3重制版1",
+        "raw_triangles": 712,
+        "representation": "CAD_surface"
+      }
+    ],
+    "camera_aux_left_link": [
+      {
+        "path": [
+          2,
+          85
+        ],
+        "name": "工业相机8mm镜头1v1.3重制版1",
+        "raw_triangles": 712,
+        "representation": "CAD_surface"
+      }
+    ],
+    "camera_aux_right_link": [
+      {
+        "path": [
+          2,
+          91
+        ],
+        "name": "工业相机8mm镜头1v1.3重制版1",
+        "raw_triangles": 712,
+        "representation": "CAD_surface"
+      }
+    ],
+    "wheel_front_left": [
+      {
+        "path": [
+          1,
+          39,
+          1,
+          1
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          5,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          8,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          37,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          38,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          39,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          40,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          41,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          42,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          43,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          44,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          45,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          46,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          47,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          48,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          49,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          76,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          77,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          78,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          79,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          80,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          81,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          82,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          83,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          84,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          85,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          86,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          87,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          88,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          89
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          90
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内中间垫块V21.2hhhv1.3重制版1",
+        "raw_triangles": 2868,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          39,
+          1,
+          91
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      }
+    ],
+    "wheel_rear_left": [
+      {
+        "path": [
+          1,
+          46,
+          1,
+          1
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          5,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          8,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          37,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          38,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          39,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          40,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          41,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          42,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          43,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          44,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          45,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          46,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          47,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          48,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          49,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          76,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          77,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          78,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          79,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          80,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          81,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          82,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          83,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          84,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          85,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          86,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          87,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          88,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          89
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          90
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内中间垫块V21.2hhhv1.3重制版1",
+        "raw_triangles": 2868,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          46,
+          1,
+          91
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      }
+    ],
+    "wheel_rear_right": [
+      {
+        "path": [
+          1,
+          47,
+          1,
+          1
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          5,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          8,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          37,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          38,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          39,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          40,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          41,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          43,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          44,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          45,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          46,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          47,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          48,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          49,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          76,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          77,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          78,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          79,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          81,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          82,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          83,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          84,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          85,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          86,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          87,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          88,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          89
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          90
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内中间垫块V21.2hhhv1.3重制版1",
+        "raw_triangles": 2868,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          47,
+          1,
+          91
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      }
+    ],
+    "wheel_front_right": [
+      {
+        "path": [
+          1,
+          48,
+          1,
+          1
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          3
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮中间夹板1.2hhhv1.3重制版1",
+        "raw_triangles": 9140,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          4
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮外板1.2hhhv1.3重制版1",
+        "raw_triangles": 7648,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          5,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          8,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          37,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          38,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          39,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          40,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          41,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          42,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          43,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          44,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          45,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          46,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          47,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          48,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          49,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          76,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          77,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          78,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          79,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          80,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          81,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          82,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          83,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          84,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          85,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          86,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          87,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          88,
+          2
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance白色滚子1.2hhhv1.3重制版1",
+        "raw_triangles": 1232,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          89
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          90
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内中间垫块V21.2hhhv1.3重制版1",
+        "raw_triangles": 2868,
+        "representation": "CAD_surface"
+      },
+      {
+        "path": [
+          1,
+          48,
+          1,
+          91
+        ],
+        "name": "全向轮3.2_南京理工大学Alliance航发全向轮内板V21.2hhhv1.3重制版1",
+        "raw_triangles": 3832,
+        "representation": "CAD_surface"
+      }
+    ]
+  },
+  "assembled_link_poses": {
+    "base_link": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "gimbal_yaw": [
+      [
+        0.504936181,
+        -0.863156679,
+        0.0,
+        1.832e-05
+      ],
+      [
+        0.863156679,
+        0.504936181,
+        0.0,
+        8.154e-06
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.084998949
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "small_yaw": [
+      [
+        0.504936181,
+        -0.863156679,
+        0.0,
+        0.058085981
+      ],
+      [
+        0.863156679,
+        0.504936181,
+        0.0,
+        0.099271172
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.138998949
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "big_pitch": [
+      [
+        0.504936181,
+        -0.863156679,
+        0.0,
+        0.05819961
+      ],
+      [
+        0.863156679,
+        0.504936181,
+        0.0,
+        0.099465413
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.170098949
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "small_pitch": [
+      [
+        0.504936181,
+        -0.863156679,
+        0.0,
+        0.126913158
+      ],
+      [
+        0.863156679,
+        0.504936181,
+        0.0,
+        0.216926906
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.226997947
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "livox_frame": [
+      [
+        -0.797452789,
+        -0.504936181,
+        -0.330315761,
+        -0.121766327
+      ],
+      [
+        0.466500203,
+        -0.863156679,
+        0.193230711,
+        0.13171888
+      ],
+      [
+        -0.382683432,
+        -0.0,
+        0.923879533,
+        0.202177849
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "camera_link": [
+      [
+        0.504913284,
+        -0.863156679,
+        -0.004808619,
+        0.281269935
+      ],
+      [
+        0.863117538,
+        0.504936181,
+        -0.008220032,
+        0.369243356
+      ],
+      [
+        0.009523221,
+        -0.0,
+        0.999954653,
+        0.237100935
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "camera_aux_left_link": [
+      [
+        -0.956176983,
+        0.292789304,
+        0.0,
+        -0.253822359
+      ],
+      [
+        -0.292789304,
+        -0.956176983,
+        -0.0,
+        -0.061405832
+      ],
+      [
+        -0.0,
+        -0.0,
+        1.0,
+        0.209998949
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "camera_aux_right_link": [
+      [
+        0.210683743,
+        0.977554275,
+        0.0,
+        0.070194577
+      ],
+      [
+        -0.977554275,
+        0.210683743,
+        -0.0,
+        -0.251553158
+      ],
+      [
+        -0.0,
+        -0.0,
+        1.0,
+        0.209998949
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "wheel_front_left": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.210828906
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.210902168
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.076688416
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "wheel_rear_left": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        -0.210902168
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.210828906
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.076688416
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "wheel_rear_right": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        -0.210828906
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        -0.210902168
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.076688416
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "wheel_front_right": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.210902168
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        -0.210828906
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.076688416
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  }
+}
