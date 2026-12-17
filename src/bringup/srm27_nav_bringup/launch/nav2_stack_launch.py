@@ -58,7 +58,9 @@ from srm_speed_limits import AUTO, SpeedLimitParams  # noqa: E402
 def _apply_real_geometry(config, settings):
     from srm_robot_description import gravity_from_mounting, real_geometry
 
-    geometry = real_geometry(settings.get("lidar_xyz", ""), settings.get("lidar_rpy", ""))
+    geometry = real_geometry(settings.get("lidar_xyz", ""), settings.get("lidar_rpy", ""),
+                             robot_model=settings.get("robot_model"),
+                             dongshao_mode=settings.get("dongshao_mode"))
     offset = geometry["lidar"].get("real_pose_body_offset_xyz")
     if offset is not None and "zlio_bridge" in config:
         config["zlio_bridge"]["ros__parameters"]["pose_body_offset_xyz"] = offset
@@ -68,6 +70,12 @@ def _apply_real_geometry(config, settings):
         mapping.update(gravity=gravity, gravity_init=list(gravity))
     # 保留实车参数里更大的安全余量，但不能小于所选车模的包络。
     radius = geometry["collision"]["envelope_radius"]
+    if "dongshao" in geometry:
+        for name in ("terrain_analysis", "terrain_analysis_ext"):
+            terrain = config.get(name, {}).get("ros__parameters", {})
+            if "vehicleHeight" in terrain:
+                terrain["vehicleHeight"] = max(
+                    terrain["vehicleHeight"], geometry["collision"]["overall_height"])
     follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
     safety = follow.get("safety", {})
     if "robot_radius" in safety:
@@ -102,12 +110,15 @@ def _real_backend_profile(context):
                 or Path(overlay["extends"]).resolve() != base.resolve()):
             return []
     xyz, rpy = settings.get("lidar_xyz", ""), settings.get("lidar_rpy", "")
-    xml, _ = build_description(settings["params_file"], xyz, rpy, gimbal_is_root=True)
+    xml, _ = build_description(settings["params_file"], xyz, rpy, gimbal_is_root=True,
+                               robot_model=settings.get("robot_model"),
+                               dongshao_mode=settings.get("dongshao_mode"))
     # 后端接收的是 livox_imu 而不是雷达外壳坐标。沿实际 URDF 链求解，包含 IMU 杆臂。
     robot = ET.fromstring(xml)
     sensor = lidar_mounting(robot, "gimbal_yaw", "livox_imu")
     imu_height = lidar_mounting(robot, "base_link", "livox_imu")["xyz"][2]
-    geometry = real_geometry(xyz, rpy)
+    geometry = real_geometry(xyz, rpy, robot_model=settings.get("robot_model"),
+                             dongshao_mode=settings.get("dongshao_mode"))
     height = (imu_height if xyz or rpy else
               scan_context_height(geometry, real=True, imu_height=imu_height))
     if settings.get("zlocalization_prior_enabled", "").lower() in ("1", "true", "on", "yes"):

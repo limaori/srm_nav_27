@@ -66,6 +66,8 @@ def launch_setup(context):
         params_file,
         LaunchConfiguration("lidar_xyz").perform(context),
         LaunchConfiguration("lidar_rpy").perform(context),
+        robot_model=LaunchConfiguration("robot_model").perform(context),
+        dongshao_mode=LaunchConfiguration("dongshao_mode").perform(context),
         # 云台关节类型由调用方决定：默认 fixed（没人发 /joint_states 时这是唯一能
         # 让 TF 树连通的选择）；接上 --gimbal-joint-topic 的中继后再传 revolute。
         gimbal_joint_type=LaunchConfiguration("gimbal_joint_type").perform(context),

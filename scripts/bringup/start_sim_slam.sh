@@ -39,7 +39,8 @@
 #                          **不加这个参数 = 云台不转**（默认行为）。
 #                          由仿真器 SrmVelocitySystem 直接施加，雷达跟着转。
 #   --no-gimbal-spin       等价于 --gimbal-spin 0。
-#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
+#       --dongshao-mode normal|passage  洞哨姿态，重启生效，不发送实车变形指令
+#       --robot-model legacy|cos|dongshao  老哨兵（默认）、COS 哨兵或洞哨
 #   --gui / --no-gui       Gazebo 是否带 GUI (默认开启)
 #   --rviz / --no-rviz     是否启动 RViz (默认启动)
 #   --params <路径>        用别的参数文件 (默认 config/simulation/nav2_params_srm.yaml)
@@ -120,9 +121,11 @@ is_spin_rate() {
 }
 
 ROBOT_MODEL=""
+DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
+    --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     -w|--world)   WORLD="${2:?--world 需要世界名}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
     --no-gui)     USE_GUI="false"; shift ;;
@@ -156,7 +159,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 source "$SCRIPT_DIR/robot_model.sh"
-select_robot_model "$ROBOT_MODEL" || exit 2
+select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
 # 没给参数 = 不转；给了但不带数值 = 用默认转速。
 if [ "$CHASSIS_SPIN_GIVEN" = "1" ]; then
@@ -179,6 +182,7 @@ check_spin_rate() {
 }
 check_spin_rate "底盘自转速度" "$CHASSIS_SPIN_WZ"
 check_spin_rate "云台自转速度" "$GIMBAL_SPIN_WZ"
+adapt_robot_model_runtime
 
 # 启动动作会在子终端中 source 同一份工作区；先检查安装结果，避免
 # launch 解析到一半才因新拆出的辅助包缺失而失败。
@@ -330,10 +334,10 @@ fi
 log ""
 
 # 云台转速必须传给这里：Gazebo 是单独一条命令拉起的，漏了就一直用 launch 默认值。
-GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
+GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
 RVIZ_ARG=""
 [ "$USE_RVIZ" = "False" ] && RVIZ_ARG=" rviz:=false"
-SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
+SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
 
 log "[1/4] Gazebo 世界 + 车 + 传感器桥..."
 open_term "SRM27 建图-Gazebo" "$GAZEBO_CMD"

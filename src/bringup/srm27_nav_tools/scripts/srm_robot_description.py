@@ -251,8 +251,8 @@ def as_bool(value, default=False):
     raise ValueError("无法解析成布尔值: %r" % (value,))
 
 
-def real_geometry(lidar_xyz="", lidar_rpy=""):
-    geometry = load_geometry(real=True)
+def real_geometry(lidar_xyz="", lidar_rpy="", *, robot_model=None, dongshao_mode=None):
+    geometry = load_geometry(model=robot_model, real=True, dongshao_mode=dongshao_mode)
     for key, text in (("xyz", lidar_xyz), ("rpy", lidar_rpy)):
         if str(text).strip():
             geometry["lidar"][key] = parse_triplet(text, "lidar_" + key)
@@ -266,6 +266,8 @@ def build_description(
     lidar_link_name="livox_frame",
     gimbal_joint_type="revolute",
     gimbal_is_root=False,
+    robot_model=None,
+    dongshao_mode=None,
 ):
     """构建实车 robot_description。
 
@@ -296,13 +298,24 @@ def build_description(
         raise ValueError(
             f"gimbal_joint_type 只能是 revolute/fixed，收到 {gimbal_joint_type!r}"
         )
-    mappings = urdf_mappings(real_geometry(lidar_xyz, lidar_rpy), gimbal_is_root=gimbal_is_root)
+    geometry = real_geometry(lidar_xyz, lidar_rpy, robot_model=robot_model,
+                             dongshao_mode=dongshao_mode)
+    mappings = urdf_mappings(geometry, gimbal_is_root=gimbal_is_root)
     mappings.update(
         wheel_joint_type="fixed", gimbal_joint_type=gimbal_joint_type,
         lidar_link_name=lidar_link_name, lidar_scan_offset_z="0.0",
     )
     imu_translation = load_imu_translation(params_file)
-    robot_xml = xacro.process_file(str(robot_model_path()), mappings=mappings).toxml()
+    if "dongshao" in geometry:
+        from srm27_robot_description.dongshao_runtime import build_runtime_urdf
+        robot_xml = build_runtime_urdf(
+            geometry, gimbal_is_root=gimbal_is_root,
+            # 实车反馈是底盘相对云台角，反转树直接使用 +Z 轴。
+            gimbal_axis_sign=1.0,
+            real=True, lidar_link_name=lidar_link_name,
+            gimbal_joint_type=gimbal_joint_type)
+    else:
+        robot_xml = xacro.process_file(str(robot_model_path()), mappings=mappings).toxml()
     robot = ET.fromstring(robot_xml)
     _rewrite_legacy_meshes(robot)
 

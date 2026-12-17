@@ -115,6 +115,9 @@ def _scene_for_robot(scene, geometry):
     """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
     config = dict(scene)
     collision = geometry["collision"]
+    if "dongshao" in geometry:
+        config["navigation_clearance_radius"] = max(
+            config.get("navigation_clearance_radius", 0.0), collision["envelope_radius"])
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
@@ -165,7 +168,8 @@ def _resolve_simulation_scene(context):
         config_file=settings["sim_config_file"], require_map=not _as_bool(settings["slam"]))
     values = {"world": selected.world, "map": str(selected.map_file or ""),
               "sim_config_file": str(selected.scene.path)}
-    geometry = load_geometry(model=settings.get("robot_model"))
+    geometry = load_geometry(model=settings.get("robot_model"),
+                             dongshao_mode=settings.get("dongshao_mode", "normal"))
     scene = _scene_for_robot(selected.scene.data, geometry)
     slam = _as_bool(settings["slam"])
     has_passages = not slam and bool(scene.get("passage_model"))
@@ -450,7 +454,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
         scene = Scene.load(scene_file) if scene_file else None
         config = load_yaml(path)
 
-        geometry = load_geometry(model=context.launch_configurations.get("robot_model"))
+        geometry = load_geometry(model=context.launch_configurations.get("robot_model"),
+                               dongshao_mode=context.launch_configurations.get("dongshao_mode", "normal"))
         scene_config = _scene_for_robot(scene.data if scene else {}, geometry)
         if _as_bool(context.launch_configurations.get("slam", "False")):
             # 建图参数使用底盘系，不装配场地专用的导航控制器和通道插件。
@@ -669,9 +674,11 @@ def generate_launch_description():
     # 全链启动时由门控在定位可用后放开云台。
     gimbal_rate_arg = LaunchConfiguration("gimbal_spin_rate")
     effective_gimbal_rate = PythonExpression([
+        "('0.0' if ('", LaunchConfiguration("robot_model"), "' == 'dongshao' and '",
+        LaunchConfiguration("dongshao_mode"), "' == 'passage') else ",
         "(('-1.0' if ", use_zlocalization_backend,
         " else ('2.0' if '", effective_yaw_mode, "' == 'spin' else '0.0'))",
-        " if '", gimbal_rate_arg, "' == 'auto' else '", gimbal_rate_arg, "')",
+        " if '", gimbal_rate_arg, "' == 'auto' else '", gimbal_rate_arg, "'))",
     ])
 
     # 判停器：导航只出平移（xy_only），到点时底盘可能仍在自转（决策层小陀螺驻车），
@@ -720,6 +727,7 @@ def generate_launch_description():
         condition=IfCondition(start_simulation),
         launch_arguments={
             "robot_model": LaunchConfiguration("robot_model"),
+            "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "gimbal_spin_rate": effective_gimbal_rate,
             # 云台系：vx/vy 按云台系解释（插件按关节角旋到底盘），真值里程计发 odom->gimbal_yaw。
             "velocity_command_frame": "gimbal",
@@ -760,7 +768,9 @@ def generate_launch_description():
             {"use_sim_time": False},
             # 云台系导航：真值里程计发布 odom -> gimbal_yaw（与导航参考系一致）。
             # z 由节点按云台高度（chassis_top）补偿回地面，下游 z 阈值不用改。
-            {"base_frame": "gimbal_yaw"},
+            {"base_frame": "gimbal_yaw",
+             "robot_model": LaunchConfiguration("robot_model"),
+             "dongshao_mode": LaunchConfiguration("dongshao_mode")},
             {
                 "use_scene_odom_origin": ParameterValue(
                     LaunchConfiguration("use_scene_odom_origin"), value_type=bool),
@@ -806,6 +816,7 @@ def generate_launch_description():
             "use_sim_time": use_sim_time,
             "params_file": nav_stack_params,
             "robot_model": LaunchConfiguration("robot_model"),
+            "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "speed_limits_file": speed_limits_file,
             "autostart": autostart,
             "use_composition": use_composition,

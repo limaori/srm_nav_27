@@ -560,3 +560,55 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_dongshao_posture_reaches_localization_and_collision_parameters():
+    """Expand actual launch arguments without creating any hardware processes."""
+    import os
+    from unittest.mock import patch
+    import yaml
+    from launch import LaunchContext
+    from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
+    from srm27_robot_description import load_geometry, model_launch_actions
+    from srm_robot_description import gravity_from_mounting
+
+    def expand(filename, child, overrides):
+        module = _load_launch_module('dong_' + filename, filename)
+        description, context = _prepare(module, overrides)
+        include = _include_for(description, child)
+        return {key: perform_substitutions(context, normalize_to_list_of_substitutions(value))
+                for key, value in include.launch_arguments}
+
+    for mode in ('normal', 'passage'):
+        geometry = load_geometry(model='dongshao', dongshao_mode=mode)
+        for platform in ('real', 'simulation'):
+            with patch.dict(os.environ):
+                ctx = LaunchContext()
+                ctx.launch_configurations.update(robot_model='dongshao', dongshao_mode=mode)
+                for action in model_launch_actions():
+                    action.execute(ctx)
+                args = expand(f'nav_srm_{platform}_launch.py', 'nav2_stack_launch.py', {
+                    'map': str(SIM_MAP) if platform == 'real' else 'rmul_2027',
+                    'robot_model': 'dongshao', 'dongshao_mode': mode, 'slam': 'False'})
+                assert args['dongshao_mode'] == mode
+                args = expand('nav2_stack_launch.py', 'localization_launch.py', args)
+                params = yaml.safe_load(Path(args['params_file']).read_text())
+                mapping = params['point_lio']['ros__parameters']['mapping']
+                expected = gravity_from_mounting(geometry['lidar']['rpy'])
+                assert all(abs(a-b) < 1e-8 for a,b in zip(mapping['gravity'], expected))
+                for name in ('local_costmap', 'global_costmap'):
+                    costmap = params[name][name]['ros__parameters']
+                    assert costmap['robot_radius'] >= geometry['collision']['envelope_radius']
+                follow = params['controller_server']['ros__parameters']['FollowPath']
+                assert follow['safety']['robot_radius'] >= geometry['collision']['envelope_radius']
+                if platform == 'simulation':
+                    assert ('passage' in follow) == (mode == 'passage')
+                    if mode == 'passage':
+                        assert follow['passage']['lower_gimbal'] is False
+                        assert all(abs(a-b/2) < 1e-9 for a,b in zip(
+                            follow['passage']['half_size'], geometry['collision']['passage_size_xy']))
+                backend = yaml.safe_load(Path(args['zlocalization_backend_config']).read_text())
+                assert backend['common']['body']['frame'] == 'gimbal_yaw'
+                # CAD bearing yaw is retained in the LiDAR extrinsic.
+                rotation = backend['common']['body']['rotation']
+                assert abs(rotation['pitch_deg']) > 1

@@ -27,6 +27,7 @@ import yaml
 MODEL_FILES = {
     "legacy": "srm27_sentry_geometry.yaml",
     "cos": "srm27_sentry_cos_geometry.yaml",
+    "dongshao": "srm27_sentry_dong_geometry.yaml",
 }
 DEFAULT_MODEL = "legacy"
 
@@ -52,7 +53,7 @@ def get_geometry_file(model=None):
     if model == "custom" and os.getenv("SRM27_SENTRY_GEOMETRY"):
         return os.path.abspath(os.environ["SRM27_SENTRY_GEOMETRY"])
     if model not in MODEL_FILES:
-        raise ValueError(f"未知机器人模型: {model!r}，请选择 legacy 或 cos")
+        raise ValueError(f"未知机器人模型: {model!r}，请选择 legacy、cos 或 dongshao")
     return os.path.join(get_share_directory(), "config", MODEL_FILES[model])
 
 
@@ -66,15 +67,23 @@ def model_launch_actions():
         choices.append("custom")
     return [
         DeclareLaunchArgument("robot_model", default_value=default_model(), choices=choices,
-                              description="机器人模型：legacy 老哨兵 / cos COS 哨兵"),
+                              description="机器人模型：legacy 老哨兵 / cos COS 哨兵 / dongshao 洞哨"),
         SetEnvironmentVariable("SRM27_ROBOT_MODEL", LaunchConfiguration("robot_model")),
+        DeclareLaunchArgument("dongshao_mode", default_value=os.getenv("SRM27_DONGSHAO_MODE", "normal"),
+                              choices=["normal", "passage"], description="洞哨运行姿态"),
+        SetEnvironmentVariable("SRM27_DONGSHAO_MODE", LaunchConfiguration("dongshao_mode")),
     ]
 
 
-def load_geometry(path=None, *, model=None, real=False):
+def load_geometry(path=None, *, model=None, real=False, dongshao_mode=None):
     """每次独立加载，禁止实车安装角或临时标定污染仿真。"""
-    with open(path or get_geometry_file(model), encoding="utf-8") as handle:
+    geometry_file = path or get_geometry_file(model)
+    with open(geometry_file, encoding="utf-8") as handle:
         geometry = yaml.safe_load(handle)
+    if geometry.get("robot", {}).get("name") == "srm27_sentry_dong":
+        from .dongshao_runtime import adapt_geometry
+        geometry = adapt_geometry(geometry, dongshao_mode or os.getenv("SRM27_DONGSHAO_MODE", "normal"))
+        geometry["dongshao"]["geometry_file"] = str(Path(geometry_file).resolve())
     if real:
         lidar = geometry["lidar"]
         for key in ("xyz", "rpy"):

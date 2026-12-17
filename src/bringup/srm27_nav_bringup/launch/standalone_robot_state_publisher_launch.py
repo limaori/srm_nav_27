@@ -55,6 +55,8 @@ def launch_setup(context):
         params_file,
         LaunchConfiguration("lidar_xyz").perform(context),
         LaunchConfiguration("lidar_rpy").perform(context),
+        robot_model=LaunchConfiguration("robot_model").perform(context),
+        dongshao_mode=LaunchConfiguration("dongshao_mode").perform(context),
     )
 
     bringup_cmd_group = GroupAction(

@@ -251,6 +251,10 @@ class SrmVelocitySystemPrivate
   /// false（默认）= 旧行为，vx/vy 直接按底盘 link 系执行。
   public: bool commandInGimbalFrame{false};
 
+  /// \brief Fixed gimbal mounting yaw, used when no yaw joint is driven.
+  public: bool hasFixedGimbalYaw{false};
+  public: double fixedGimbalYaw{0.0};
+
   /// \brief 云台关节角组件缺失时只告警一次。
   public: bool gimbalFrameFallbackLogged{false};
 };
@@ -412,7 +416,14 @@ void SrmVelocitySystem::Configure(
     this->dataPtr->commandInGimbalFrame =
         _sdf->Get<bool>("command_in_gimbal_frame");
   }
+  if (_sdf && _sdf->HasElement("gimbal_fixed_yaw"))
+  {
+    this->dataPtr->fixedGimbalYaw = _sdf->Get<double>("gimbal_fixed_yaw");
+    this->dataPtr->hasFixedGimbalYaw =
+        std::isfinite(this->dataPtr->fixedGimbalYaw);
+  }
   if (this->dataPtr->commandInGimbalFrame &&
+      !this->dataPtr->hasFixedGimbalYaw &&
       this->dataPtr->gimbalJoint == ignition::gazebo::kNullEntity)
   {
     ignerr << "SrmVelocitySystem: command_in_gimbal_frame=true 但找不到云台关节 ["
@@ -671,7 +682,14 @@ void SrmVelocitySystem::PreUpdate(
 
   double vxBody = vx;
   double vyBody = vy;
-  if (this->dataPtr->commandInGimbalFrame &&
+  if (this->dataPtr->commandInGimbalFrame && this->dataPtr->hasFixedGimbalYaw)
+  {
+    const double c = std::cos(this->dataPtr->fixedGimbalYaw);
+    const double s = std::sin(this->dataPtr->fixedGimbalYaw);
+    vxBody = c * vx - s * vy;
+    vyBody = s * vx + c * vy;
+  }
+  else if (this->dataPtr->commandInGimbalFrame &&
       this->dataPtr->gimbalJoint != ignition::gazebo::kNullEntity)
   {
     auto *jointPos =

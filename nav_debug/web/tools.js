@@ -1771,7 +1771,7 @@ $('evalCurrent').onchange = async () => {
 };
 function sameScenario(other) {
   if (!other || other.mode !== d.mode) return false;
-  return ['site', 'mapName', 'robot_model', 'world'].every((key) => {
+  return ['site', 'mapName', 'robot_model', 'dongshao_mode', 'world'].every((key) => {
     const a = d[key] || d.launch?.[key], b = other[key] || other.launch?.[key];
     return !a || !b || a === b;
   });

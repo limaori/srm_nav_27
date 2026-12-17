@@ -37,12 +37,13 @@ def parse_args(argv=None):
         help="生成格式",
     )
     select = parser.add_mutually_exclusive_group()
-    select.add_argument("--robot-model", choices=("legacy", "cos"))
+    select.add_argument("--robot-model", choices=("legacy", "cos", "dongshao"))
     select.add_argument(
         "--geometry",
         default=None,
         help="几何 YAML 路径，默认读取 SRM27_SENTRY_GEOMETRY 或包内老哨兵配置",
     )
+    parser.add_argument("--dongshao-mode", choices=("normal", "passage"), default=None)
     parser.add_argument("--output", default=None, help="输出文件，缺省打印到标准输出")
     parser.add_argument(
         "--velocity-topic",
@@ -68,7 +69,7 @@ def main(argv=None):
 
     from srm27_robot_description import load_geometry
 
-    geometry = load_geometry(args.geometry, model=args.robot_model)
+    geometry = load_geometry(args.geometry, model=args.robot_model, dongshao_mode=args.dongshao_mode)
     if args.format == "urdf":
         text = build_urdf(geometry)
     else:

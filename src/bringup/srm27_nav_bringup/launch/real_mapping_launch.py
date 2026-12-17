@@ -69,6 +69,8 @@ def launch_setup(context):
         params_file,
         LaunchConfiguration("lidar_xyz").perform(context),
         LaunchConfiguration("lidar_rpy").perform(context),
+        robot_model=LaunchConfiguration("robot_model").perform(context),
+        dongshao_mode=LaunchConfiguration("dongshao_mode").perform(context),
         # 云台按**真关节**处理（默认 revolute，与仿真一致）。
         # 关键前提：revolute 时 base_link -> gimbal_yaw 这条 TF **只来自 /joint_states**，
         # 没有发布者的话 robot_state_publisher 一个动态 TF 都不发，livox_frame / livox_imu
@@ -81,7 +83,9 @@ def launch_setup(context):
     # 安装位姿与 gravity 都来自同一个来源（唯一模型），不会再出现"模型改了、重力没改"。
     position = mounting["xyz"]
     gravity = gravity_from_mounting(mounting["rpy"])
-    pose_offset = real_geometry()["lidar"].get("real_pose_body_offset_xyz")
+    pose_offset = real_geometry(
+        robot_model=LaunchConfiguration("robot_model").perform(context),
+        dongshao_mode=LaunchConfiguration("dongshao_mode").perform(context))["lidar"].get("real_pose_body_offset_xyz")
 
     use_sim_time = ParameterValue(
         LaunchConfiguration("use_sim_time"), value_type=bool

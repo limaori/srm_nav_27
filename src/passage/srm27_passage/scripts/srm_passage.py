@@ -44,11 +44,11 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         if any(left >= right for left, right in zip(knots, knots[1:])):
             raise ValueError("通道纵向地面点必须沿通道轴严格递增")
         surface_model.extend(map(float, [*row[:2], len(knots), *row[2:]]))
-    length, width = geometry["chassis"]["size_xy"]
+    length, width = collision.get("passage_size_xy", geometry["chassis"]["size_xy"])
     half_size = [float(length) / 2, float(width) / 2]
     if not all(math.isfinite(value) and 0.0 < value < 1.0 for value in half_size):
         raise ValueError("过洞需要有效的车体长宽")
-    corner_cut = float(geometry["chassis"].get("corner_cut_m", 0.0))
+    corner_cut = 0.0 if "dongshao" in geometry else float(geometry["chassis"].get("corner_cut_m", 0.0))
     if not math.isfinite(corner_cut) or not 0.0 <= corner_cut < min(half_size):
         raise ValueError("过洞需要有效的车体切角尺寸")
     # 规划预留 ±0.05 rad 的对齐误差，控制再按实时航向验证制动扫掠体。
@@ -64,7 +64,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         "half_size": half_size,
         "corner_cut": corner_cut,
         "static_half_width": static_half_width,
-        "lower_gimbal": True,
+        "lower_gimbal": "dongshao" not in geometry,
     }
     config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
         "passage_xy_tolerance", 0.14,

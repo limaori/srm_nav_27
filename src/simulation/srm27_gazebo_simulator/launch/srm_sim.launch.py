@@ -107,6 +107,11 @@ def _launch_setup(context):
     if gimbal_frame and not odom_link:
         # 云台系导航的 odom 必须跟导航参考系一致：odom -> gimbal_yaw。
         odom_link = "gimbal_yaw"
+    geometry = load_geometry(model=context.launch_configurations.get("robot_model"),
+                             dongshao_mode=context.launch_configurations.get("dongshao_mode", "normal"))
+    if geometry.get("dongshao", {}).get("mode") == "passage":
+        gimbal_spin_rate = 0.0
+        gimbal_driver = "system"
     # 打印生效的云台转速：这条日志是"云台为什么转/不转"的第一现场证据。
     from launch.actions import LogInfo
     if gimbal_driver == "external":
@@ -119,7 +124,6 @@ def _launch_setup(context):
     else:
         gimbal_note = "云台锁定（转速 0）：不会自转，只跟随底盘"
     launch_note = LogInfo(msg=f"[云台] {gimbal_note}")
-    geometry = load_geometry(model=context.launch_configurations.get("robot_model"))
     robot_sdf = build_sdf(
         geometry=geometry,
         velocity_topic=velocity["gz_command_topic"],

@@ -83,7 +83,8 @@
 #   -n, --check                 只解析并打印将执行的命令 (等同 DRY_RUN=1)
 #       --list-maps             列出工作区现有地图后退出
 #       --stop                  发零速后结束建图链路进程 (不起新节点)
-#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
+#       --robot-model legacy|cos|dongshao  选择车模
+#       --dongshao-mode normal|passage  洞哨启动姿态
 #   -h, --help                  显示本帮助
 #
 # 环境变量 (同名参数均可由环境变量给默认值):
@@ -656,9 +657,11 @@ save_map() {
 ACTION_START=1
 
 ROBOT_MODEL=""
+DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
+    --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     --name)          MAP_NAME_CLI="${2:?--name 需要名字}"; shift 2 ;;
     --save)
       # 允许省掉名字: "--name X --save" 等价于 "--save X"
@@ -703,7 +706,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 source "$SCRIPT_DIR/robot_model.sh"
-select_robot_model "$ROBOT_MODEL" || exit 2
+select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
 # ---------- --name: 会话名一次写，三处复用 ----------
 MAP_NAME_CLI="${MAP_NAME_CLI:-}"
@@ -940,7 +943,7 @@ if [ -n "$PCD_SAVE_PATH_CLI" ]; then
 fi
 
 CLOCK_ARG="$(bool_arg "$USE_SIM_TIME")"
-MAPPING_CMD="ros2 launch srm27_nav_bringup real_mapping_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
+MAPPING_CMD="ros2 launch srm27_nav_bringup real_mapping_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
 MAPPING_CMD="$MAPPING_CMD params_file:=$(q "$PARAMS_FILE")"
 MAPPING_CMD="$MAPPING_CMD lidar_config:=$(q "$LIDAR_CONFIG_FILE")"
 # 外参为空 = 干脆不传这个参数, 让 launch 走模型里的值。

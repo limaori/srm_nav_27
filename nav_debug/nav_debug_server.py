@@ -81,7 +81,7 @@ PCD_PKG_REAL_DIRS = (
     ROOT / "install/srm27_nav_bringup/share/srm27_nav_bringup/pcd/real",
     ROOT / "src/bringup/srm27_nav_bringup/pcd/real",
 )
-ROBOT_MODELS = ("legacy", "cos")
+ROBOT_MODELS = ("legacy", "cos", "dongshao")
 FRONTENDS = {"zlio", "point_lio"}
 BACKENDS = {"none", "small_gicp", "zloc_backend"}
 PLANNERS = {"theta_star", "yastar"}
@@ -564,7 +564,8 @@ def validate_model_prior(c, bundle):
     from srm27_robot_description import check_prior_height, load_geometry, scan_context_height
 
     real = c["mode"] == "real"
-    geometry = load_geometry(model=c.get("robot_model", "legacy"), real=real)
+    geometry = load_geometry(model=c.get("robot_model", "legacy"), real=real,
+                             dongshao_mode=c.get("dongshao_mode", "normal"))
     if real and "real_scan_context_height" not in geometry["lidar"]:
         # 未标定的实车需在 ROS 启动时结合实际 livox_imu TF 校验。
         return
@@ -581,6 +582,8 @@ def selected_backend(c):
 def validate(c):
     if not isinstance(c, dict): raise ValueError("配置必须是 JSON 对象")
     if c.get("robot_model", "legacy") not in ROBOT_MODELS: raise ValueError("机器人模型不支持")
+    if c.get("robot_model") == "dongshao" and c.get("dongshao_mode", "normal") not in {"normal", "passage"}:
+        raise ValueError("洞哨姿态只能是 normal 或 passage")
     mode, task = clean(c.get("mode")), clean(c.get("task"))
     if mode not in {"sim", "real"}: raise ValueError("mode 只能是 sim 或 real")
     if task not in {"mapping", "navigation"}: raise ValueError("task 只能是 mapping 或 navigation")
@@ -648,6 +651,8 @@ def build_command(c):
     validate(c)
     mode, task = c["mode"], c["task"]
     common = ["--robot-model", c.get("robot_model", "legacy")]
+    if c.get("robot_model") == "dongshao":
+        common += ["--dongshao-mode", c.get("dongshao_mode", "normal")]
     if mode == "sim":
         common.append("--gui" if c.get("gazebo_gui", True) else "--no-gui")
     if task == "mapping":
@@ -773,6 +778,7 @@ def start(c, dry_run=False):
     global proc, proc_started, proc_exit_code, last_config, last_command, last_result
     argv = build_command(c)
     c = dict(c, robot_model=c.get("robot_model", "legacy"),
+             dongshao_mode=c.get("dongshao_mode", "normal") if c.get("robot_model") == "dongshao" else None,
              gazebo_gui=c["mode"] == "sim" and bool(c.get("gazebo_gui", True)))
     if c["task"] == "navigation":
         c.setdefault("localization_mode", "lio")
@@ -988,7 +994,7 @@ def live_snapshot():
         if _running_locked() and last_config:
             data['mode'] = last_config['mode']
             data['launch'] = {key: last_config.get(key) for key in (
-                'task', 'robot_model', 'localization_mode', 'localization_frontend', 'localization_backend',
+                'task', 'robot_model', 'dongshao_mode', 'localization_mode', 'localization_frontend', 'localization_backend',
                 'backend_enabled', 'start_chassis')}
             if last_config.get('task') == 'mapping':
                 data['launch']['localization_frontend'] = ('point_lio' if data['mode'] == 'sim'
@@ -1367,6 +1373,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
                 "worlds": sorted(available_worlds()),
                 "robot_models": ROBOT_MODELS,
+                "dongshao_modes": ["normal", "passage"],
                 "frontends": sorted(FRONTENDS),
                 "backends": sorted(BACKENDS),
                 "planners": sorted(PLANNERS),

@@ -55,8 +55,15 @@ class LaunchModelTests(unittest.TestCase):
                         command = server.build_command(dict(config, robot_model='cos', gazebo_gui=False))
                         self.assertEqual(command[command.index('--robot-model') + 1], 'cos')
                         self.assertEqual('--no-gui' in command, mode == 'sim')
+                        dong = server.build_command(dict(config, robot_model='dongshao',
+                                                        dongshao_mode='passage'))
+                        self.assertEqual(dong[dong.index('--robot-model') + 1], 'dongshao')
+                        self.assertEqual(dong[dong.index('--dongshao-mode') + 1], 'passage')
                         with self.assertRaisesRegex(ValueError, '机器人模型'):
                             server.build_command(dict(config, robot_model='../other.yaml'))
+            with self.assertRaisesRegex(ValueError, '洞哨姿态'):
+                server.build_command(dict(mode='sim', task='mapping', world='arena',
+                                          robot_model='dongshao', dongshao_mode='invalid'))
 
     def test_explicit_localization_modes(self):
         with patch.object(server, 'available_maps', return_value={'arena'}):

@@ -68,6 +68,7 @@ def generate_launch_description():
         launch_arguments={
             "namespace": namespace,
             "robot_model": LaunchConfiguration("robot_model"),
+            "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "world": world,
             "params_file": params_file,
             "slam": "True",

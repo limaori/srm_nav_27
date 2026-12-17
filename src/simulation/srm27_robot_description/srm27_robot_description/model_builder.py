@@ -448,6 +448,9 @@ def build_urdf(geometry=None, gimbal_is_root=False, gimbal_axis_sign=1.0):
     Gazebo /joint_states 的"云台相对底盘"约定。
     """
     config = geometry or load_geometry()
+    if "dongshao" in config:
+        from .dongshao_runtime import build_runtime_urdf
+        return build_runtime_urdf(config, gimbal_is_root, gimbal_axis_sign)
     return xacro.process_file(
         str(urdf_model_path()),
         mappings=urdf_mappings(config, gimbal_is_root, gimbal_axis_sign),
@@ -513,6 +516,19 @@ def build_sdf(
     云台系导航填 ``gimbal_yaw``，使 ``odom -> gimbal_yaw`` 与导航参考系一致。
     """
     config = geometry or load_geometry()
+    if "dongshao" in config:
+        from copy import deepcopy
+        from .dongshao_runtime import adapt_sdf
+        shared = deepcopy(config)
+        shared.pop("dongshao")
+        shared["cad_visuals"] = False
+        passage = config["dongshao"]["mode"] == "passage"
+        scaffold = build_sdf(
+            shared, plugin_library, plugin_name, velocity_topic, odometry_topic,
+            command_timeout, 0.0 if passage else gimbal_spin_rate,
+            "system" if passage else gimbal_driver, command_in_gimbal_frame,
+            odom_link, speed_response_time, max_drive_acceleration, passage_alignment)
+        return adapt_sdf(scaffold, config)
     control = sim_control(config)
     dynamics = {
         "speed_response_time": (control["sim_speed_response_time"] if speed_response_time is None

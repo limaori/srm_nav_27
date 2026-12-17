@@ -323,7 +323,7 @@ class RealPlannerParams(RewrittenYaml):
         if profile:
             geometry_file = (
                 LaunchConfiguration("passage_geometry", default="").perform(context)
-                or get_geometry_file()
+                or get_geometry_file(context.launch_configurations.get("robot_model"))
             )
             with open(profile, encoding="utf-8") as stream:
                 profile_data = yaml.safe_load(stream) or {}
@@ -335,7 +335,8 @@ class RealPlannerParams(RewrittenYaml):
                 raise ValueError(
                     f"实车通道配置绑定地图 {expected_map}，与当前加载地图 {Path(map_yaml).stem} 不一致"
                 )
-            geometry = load_geometry(geometry_file)
+            geometry = load_geometry(geometry_file, dongshao_mode=
+                                     context.launch_configurations.get("dongshao_mode", "normal"))
             height = geometry["collision"].get(
                 "terrain_vehicle_height", geometry["collision"]["overall_height"])
             if not profile_data.get("passage_model") or height > profile_data.get("terrain_vehicle_height", 0.0):
@@ -492,6 +493,7 @@ def generate_launch_description():
             # 实车的 ZLIO 输入接线（与仿真那份不同：消息格式、话题名、IMU 单位、帧名）。
             # 抄仿真会让滤波器当场发散：仿真 IMU 是 m/s²（scale 1.0），实车 MID-360 是 g（9.81）。
             "robot_model": LaunchConfiguration("robot_model"),
+            "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "lidar_xyz": LaunchConfiguration("lidar_xyz"),
             "lidar_rpy": LaunchConfiguration("lidar_rpy"),
             "zlio_input_type": "livox",

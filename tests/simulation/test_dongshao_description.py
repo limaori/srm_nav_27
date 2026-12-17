@@ -196,3 +196,206 @@ class DongshaoDescriptionTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
+    import math
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.dongshao_runtime import cad_transforms, transform
+    from srm27_robot_description.model_builder import build_sdf, build_urdf
+
+    for mode in ('normal', 'passage'):
+        geometry = load_geometry(model='dongshao', dongshao_mode=mode)
+        cad = geometry['dongshao']['cad']
+        positions = geometry['dongshao']['positions']
+        expected = cad_transforms(cad, positions)
+        for root in (False, True):
+            robot = ET.fromstring(build_urdf(geometry, gimbal_is_root=root,
+                                             gimbal_axis_sign=-1 if root else 1))
+            children = [j.find('child').get('link') for j in robot.findall('joint')]
+            assert len(children) == len(set(children)), 'URDF links must have a single parent'
+            joint_map = {j.find('child').get('link'): j for j in robot.findall('joint')}
+            frames = {'gimbal_yaw': np.eye(4)} if root else {'base_link': np.eye(4)}
+            pending = list(robot.findall('joint'))
+            while pending:
+                ready = [j for j in pending if j.find('parent').get('link') in frames]
+                assert ready, 'URDF frame tree must be connected'
+                for joint in ready:
+                    pending.remove(joint)
+                    parent = joint.find('parent').get('link')
+                    child = joint.find('child').get('link')
+                    origin = joint.find('origin')
+                    xyz = [float(v) for v in (origin.get('xyz', '0 0 0') if origin is not None else '0 0 0').split()]
+                    rpy = [float(v) for v in (origin.get('rpy', '0 0 0') if origin is not None else '0 0 0').split()]
+                    frames[child] = frames[parent] @ transform(xyz, rpy)
+            bearing = transform(cad['joints']['gimbal_yaw']['xyz'],
+                                (0, 0, positions['gimbal_yaw_joint']))
+            cad_basis = transform(rpy=cad['joints']['gimbal_yaw']['rpy'])
+            if root:
+                assert np.allclose(frames['base_link'], np.linalg.inv(bearing), atol=2e-8)
+                assert np.allclose(frames['gimbal_cad_frame'], cad_basis, atol=2e-8)
+                for name in ('small_yaw', 'big_pitch', 'small_pitch'):
+                    assert np.allclose(frames[name], np.linalg.inv(bearing) @ expected[name], atol=2e-8), name
+                assert np.allclose(frames['front_mid360'], np.linalg.inv(bearing) @ expected['livox_frame'], atol=2e-8)
+            else:
+                assert np.allclose(frames['gimbal_yaw'], bearing, atol=2e-8)
+                assert np.allclose(frames['gimbal_cad_frame'], expected['gimbal_yaw'], atol=2e-8)
+                for name in ('small_yaw', 'big_pitch', 'small_pitch'):
+                    assert np.allclose(frames[name], expected[name], atol=2e-8), name
+                assert np.allclose(frames['front_mid360'], expected['livox_frame'], atol=2e-8)
+            small = robot.find("joint[@name='small_yaw_joint']")
+            big = robot.find("joint[@name='gimbal_yaw_joint']")
+            assert small.get('type') == ('fixed' if mode == 'passage' else 'revolute')
+            assert big.get('type') == ('fixed' if mode == 'passage' else 'continuous')
+            assert joint_map['big_pitch'].get('type') == 'fixed'
+            assert joint_map['small_pitch'].get('type') == 'fixed'
+        sdf = ET.fromstring(build_sdf(geometry, gimbal_spin_rate=1.5, gimbal_driver='external'))
+        model = sdf.find('model')
+        assert len(model.findall('link')) == len({x.get('name') for x in model.findall('link')})
+        assert len(model.findall('joint')) == len({x.get('name') for x in model.findall('joint')})
+        assert model.find("link[@name='front_mid360']/sensor[@name='front_mid360_lidar']") is not None
+        assert float(geometry['collision']['envelope_radius']) >= math.hypot(*geometry['collision']['passage_size_xy']) / 2
+        if mode == 'normal':
+            hold = model.find("plugin[@name='ignition::gazebo::systems::JointPositionController']")
+            assert hold.findtext('joint_name') == 'small_yaw_joint'
+            assert hold.findtext('initial_position') == '0'
+            assert float(geometry['collision']['overall_height']) > 0.35
+        if mode == 'passage':
+            assert not any(p.find('gimbal_spin_rate') is not None and float(p.find('gimbal_spin_rate').text)
+                           for p in model.findall('plugin'))
+            assert geometry['dongshao']['positions']['gimbal_yaw_joint'] == 0.527
+            assert geometry['collision']['overall_height'] < 0.25
+
+
+def test_real_dongshao_description_keeps_sensor_tree_connected():
+    import xml.etree.ElementTree as ET
+    from srm27_robot_description.dongshao_runtime import build_runtime_urdf
+    from srm27_robot_description import load_geometry
+
+    for mode in ('normal', 'passage'):
+        geometry = load_geometry(model='dongshao', dongshao_mode=mode)
+        robot = ET.fromstring(build_runtime_urdf(geometry, gimbal_is_root=True, real=True))
+        kinds = {joint.get('name'): joint.get('type') for joint in robot.findall('joint')}
+        assert kinds['livox_frame_joint'] == 'fixed'
+        assert kinds['small_yaw_joint'] == 'fixed'
+        assert kinds['big_pitch_joint'] == 'fixed'
+        assert kinds['small_pitch_joint'] == 'fixed'
+        assert kinds['gimbal_yaw_joint'] == ('fixed' if mode == 'passage' else 'continuous')
+
+
+def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
+    """All launch paths use the same preset and LiDAR-to-gimbal transform."""
+    import importlib.util
+    import math
+    import sys
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.model_builder import build_sdf, build_urdf
+    from srm27_robot_description.dongshao_runtime import transform
+
+    workspace = Path(__file__).resolve().parents[2]
+    scripts = workspace / 'src/bringup/srm27_nav_tools/scripts'
+    sys.path.insert(0, str(scripts))
+    from srm_robot_description import build_description, lidar_mounting
+    from simulation_ground_truth_odometry import load_lidar_extrinsic
+    params = workspace / ('src/bringup/srm27_nav_bringup/config/real/'
+                          'nav2_params_srm_minco_fakeyaw.yaml')
+    for mode in ('normal', 'passage'):
+        geometry = load_geometry(model='dongshao', dongshao_mode=mode)
+        sim = ET.fromstring(build_urdf(geometry))
+        sim_mount = lidar_mounting(sim, 'gimbal_yaw', 'front_mid360')
+        fallback = load_lidar_extrinsic('dongshao', mode, 'gimbal_yaw')
+        assert np.allclose(transform(sim_mount['xyz'], sim_mount['rpy']),
+                           transform(fallback['xyz'], fallback['rpy']), atol=1e-9)
+        for inverted in (False, True):
+            xml, mounting = build_description(str(params), '', '', robot_model='dongshao',
+                dongshao_mode=mode, gimbal_is_root=inverted)
+            real = ET.fromstring(xml)
+            assert np.allclose(transform(mounting['xyz'], mounting['rpy']),
+                transform(geometry['lidar']['xyz'], geometry['lidar']['rpy']), atol=1e-8)
+            assert real.find("joint[@name='small_yaw_joint']").get('type') == 'fixed'
+            assert real.find("link[@name='livox_imu']") is not None
+            assert real.find("link[@name='livox_scan']") is not None
+            if mode == 'normal':
+                assert real.find("joint[@name='gimbal_yaw_joint']/axis").get('xyz') == '0 0 1'
+        sdf = ET.fromstring(build_sdf(geometry, command_in_gimbal_frame=True,
+                                     gimbal_spin_rate=2.0, gimbal_driver='external'))
+        plugin = next(p for p in sdf.findall('model/plugin')
+                      if p.find('command_in_gimbal_frame') is not None)
+        if mode == 'passage':
+            angle = float(plugin.findtext('gimbal_fixed_yaw'))
+            assert angle == 0.527
+            assert plugin.find('gimbal_joint') is None
+            assert np.allclose([math.cos(angle), math.sin(angle)],
+                              transform(rpy=(0, 0, angle))[:2, 0])
+        else:
+            assert plugin.find('gimbal_fixed_yaw') is None
+            assert plugin.find('gimbal_joint') is not None
+
+    # Direct ROS launches must clamp the external gate as well as the SDF driver.
+    path = workspace / 'src/bringup/srm27_nav_bringup/launch/nav_srm_simulation_launch.py'
+    spec = importlib.util.spec_from_file_location('dongshao_sim_launch_test', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    from launch import LaunchContext
+    from launch.substitutions import PythonExpression, LaunchConfiguration
+    # Use the launch's own expression, parsed from its source, without launching nodes.
+    import ast
+    tree = ast.parse(path.read_text())
+    assignment = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == 'effective_gimbal_rate'
+                              for t in n.targets))
+    expression = eval(compile(ast.Expression(assignment.value), str(path), 'eval'),
+        {'PythonExpression': PythonExpression, 'LaunchConfiguration': LaunchConfiguration,
+         'use_zlocalization_backend': LaunchConfiguration('backend'),
+         'effective_yaw_mode': LaunchConfiguration('yaw'),
+         'gimbal_rate_arg': LaunchConfiguration('rate')})
+    context = LaunchContext()
+    for mode, rate, expected in [('passage', 'auto', 0), ('passage', '2.0', 0),
+                                 ('normal', 'auto', 2), ('normal', '1.5', 1.5)]:
+        context.launch_configurations.update(robot_model='dongshao', dongshao_mode=mode,
+                                             backend='False', yaw='spin', rate=rate)
+        assert float(expression.perform(context)) == expected
+
+
+def test_runtime_yaw_feedback_sign_and_lidar_following():
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.dongshao_runtime import (
+        build_runtime_urdf, cad_transforms, joint_transform, transform)
+
+    geometry = load_geometry(model='dongshao', dongshao_mode='normal')
+    cad = geometry['dongshao']['cad']
+    positions = dict(geometry['dongshao']['positions'])
+    positions['gimbal_yaw_joint'] = 0.61
+    expected = cad_transforms(cad, positions)
+    # Gazebo publishes upper-to-chassis yaw. Real protocol publishes its inverse
+    # for the inverted tree, so both must reconstruct the same physical pose.
+    for inverted, real, sign, feedback in [(False, False, 1, 0.61),
+                                           (True, False, -1, 0.61),
+                                           (True, True, 1, -0.61)]:
+        robot = ET.fromstring(build_runtime_urdf(geometry, inverted, sign, real=real,
+            lidar_link_name="livox_frame" if real else None))
+        frames = {'gimbal_yaw' if inverted else 'base_link': np.eye(4)}
+        pending = list(robot.findall('joint'))
+        while pending:
+            ready = [j for j in pending if j.find('parent').get('link') in frames]
+            assert ready
+            for joint in ready:
+                origin = joint.find('origin')
+                xyz = list(map(float, origin.get('xyz', '0 0 0').split())) if origin is not None else [0]*3
+                rpy = list(map(float, origin.get('rpy', '0 0 0').split())) if origin is not None else [0]*3
+                axis = joint.find('axis')
+                axis = list(map(float, axis.get('xyz').split())) if axis is not None else [0,0,1]
+                angle = feedback if joint.get('name') == 'gimbal_yaw_joint' else 0
+                frames[joint.find('child').get('link')] = (
+                    frames[joint.find('parent').get('link')] @
+                    joint_transform(dict(xyz=xyz,rpy=rpy,axis=axis), angle))
+                pending.remove(joint)
+        lidar = 'livox_frame' if real else 'front_mid360'
+        actual = np.linalg.inv(frames['base_link']) @ frames[lidar]
+        assert np.allclose(actual, expected['livox_frame'], atol=1e-8)

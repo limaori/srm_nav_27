@@ -1551,6 +1551,7 @@ let launchPcdMapKey = null;
 const launchOptionLabels = {
   legacy: '老哨兵',
   cos: 'COS 哨兵',
+  dongshao: '洞哨',
   zlio: 'ZLIO',
   point_lio: 'Point-LIO',
   none: '无 / 静态 map→odom',
@@ -1617,8 +1618,11 @@ function launchShortState(j) {
 function launchDetailText(j, connected) {
   if (!connected) return '未连接本机启动服务：请在仓库根目录运行 ./nav_debug/start_nav_debug.sh';
   if (!j) return '已连接本机启动服务。';
-  if (j.state === 'running')
-    return `运行中：${launchOptionLabels[j.config?.robot_model] || '未指定模型'} · PID ${j.pid ?? '—'}${j.started_at ? ' · 启动于 ' + new Date(j.started_at * 1000).toLocaleTimeString() : ''}`;
+  if (j.state === 'running') {
+    const posture = j.config?.robot_model === 'dongshao'
+      ? (j.config.dongshao_mode === 'passage' ? ' · 过洞姿态' : ' · 常态') : '';
+    return `运行中：${launchOptionLabels[j.config?.robot_model] || '未指定模型'}${posture} · PID ${j.pid ?? '—'}${j.started_at ? ' · 启动于 ' + new Date(j.started_at * 1000).toLocaleTimeString() : ''}`;
+  }
   if (j.state === 'stopping') return '正在停止并清理进程…';
   if (j.state === 'error') return j.error || '上次启动失败，请查看终端日志。';
   return '已连接本机启动服务，当前没有运行中的任务。';
@@ -1726,6 +1730,7 @@ function launchConfig() {
     return {
       mode: val('launchMode'),
       robot_model: val('robotModel'),
+      dongshao_mode: val('robotModel') === 'dongshao' ? val('dongshaoMode') : undefined,
       task: val('launchTask'),
       map: val('map'),
       world: mappingSim ? val('map') : undefined,
@@ -1756,6 +1761,12 @@ function launchConfig() {
   const updateVisibility = () => {
     const task = val('launchTask');
     const sim = val('launchMode') === 'sim';
+    const dongshao = val('robotModel') === 'dongshao';
+    $('dongshaoModeRow').hidden = !dongshao;
+    $('dongshaoModeNotice').hidden = !dongshao;
+    $('dongshaoModeNotice').textContent = val('dongshaoMode') === 'passage'
+      ? '过洞姿态固定双 pitch 和小 yaw。大 yaw 限位尚未标定，当前模型保持截图角度并关闭连续自转。姿态切换需停止后重新启动，不发送实车变形指令。'
+      : '常态固定双 pitch，大 yaw 支持连续旋转。仿真小 yaw 默认保持零位，实车小 yaw 在状态反馈接入前暂固定零位。CAD 安装外参与动力学仍待标定。姿态切换需停止后重新启动。';
     const mappingSim = task === 'mapping' && sim;
     const mappingReal = task === 'mapping' && !sim;
     if (!sim && form.elements.localizationMode.value === 'ground_truth')

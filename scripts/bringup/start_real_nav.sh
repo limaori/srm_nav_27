@@ -228,7 +228,8 @@
 #   -n, --check                 只解析并打印将执行的命令 (等同 DRY_RUN=1)
 #       --list-maps             列出可选地图与先验 PCD
 #       --stop                  发零速后结束本链路进程 (不起新节点)
-#       --robot-model legacy|cos  老哨兵（默认）或 COS 哨兵
+#       --robot-model legacy|cos|dongshao  选择车模
+#       --dongshao-mode normal|passage  洞哨启动姿态
 #   -h, --help                  显示本帮助
 #
 # 环境变量 (同名参数均可由环境变量给默认值):
@@ -725,9 +726,11 @@ is_spin_rate() {
 }
 
 ROBOT_MODEL=""
+DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy 或 cos}"; shift 2 ;;
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
+    --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     -m|--map)
       MAP_NAME="${2:?--map 需要地图名或绝对路径}"
       # 允许直接粘文件名/路径: -m 227_1113pro.yaml == -m 227_1113pro。
@@ -897,7 +900,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 source "$SCRIPT_DIR/robot_model.sh"
-select_robot_model "$ROBOT_MODEL" || exit 2
+select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
 if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
   if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
@@ -1937,7 +1940,7 @@ fi
 
 # 2) 车体 TF: 提供 base_link / livox_frame / livox_imu / livox_scan。
 #    缺了这些 frame, small_gicp 会在构造时一直等 TF 而卡住整个 launch。
-RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
+RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
 RSP_CMD="$RSP_CMD use_sim_time:=False"
 RSP_CMD="$RSP_CMD params_file:=$(q "$PARAMS_FILE")"
 RSP_CMD="$RSP_CMD lidar_config:=$(q "$LIDAR_CONFIG_FILE")"
@@ -1972,7 +1975,7 @@ CHASSIS_CMD="ros2 launch srm27_nav_protocol srm27_nav_protocol.launch.py"
 #   * Omni 旧链 / 非 fakeyaw 的 MINCO：仍走 nav2_stack_launch.py（与迁移前一致）。
 Z_MUX_ARG="$(bool_arg "$USE_CHASSIS_MUX")"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
   NAV_CMD="$NAV_CMD use_yastar_planner:=$(bool_arg "$USE_YASTAR_PLANNER")"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
@@ -2032,7 +2035,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD use_rviz:=False"   # RViz 由第 5 步单独拉（与旧链一致）
   # RViz 不需要两份：本入口的 rviz 由下面第 5 步起。
 else
-  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py robot_model:=${SRM27_ROBOT_MODEL}"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
   NAV_CMD+=" zlio_input_type:=livox zlio_lidar_topic:=livox/lidar zlio_imu_acceleration_scale:=9.81 zlio_body_frame:=livox_imu"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
