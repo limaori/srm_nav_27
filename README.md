@@ -5,7 +5,7 @@
 （串口 / Gazebo）不同。
 
 - 唯一入口表：[`docs/architecture/launch_matrix.md`](docs/architecture/launch_matrix.md)
-- [导航调试台 v1.0 正式版](nav_debug/README.md)：运行 `./nav_debug/start_nav_debug.sh`，打开 `http://127.0.0.1:8765/`。仅离线回放可直接打开 `nav_debug/web/index.html`。
+- [导航调试台 v1.1 正式版](nav_debug/README.md)：运行 `./nav_debug/start_nav_debug.sh`，打开 `http://127.0.0.1:8765/`。仅离线回放可直接打开 `nav_debug/web/index.html`。
 - 包清点：[`docs/architecture/package_inventory.md`](docs/architecture/package_inventory.md)
 - 文档索引：[`docs/README.md`](docs/README.md)
 - 工作区清理记录：[`docs/records/2026-11-14-workspace-cleanup.md`](docs/records/2026-11-14-workspace-cleanup.md)

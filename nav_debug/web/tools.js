@@ -34,13 +34,21 @@ const tools = [
 function speedKeys() {
   return Object.keys(signals).filter((k) => d[k]?.length);
 }
+function seriesRows(key, source) {
+  return typeof key === 'function' ? key() : source[key] || [];
+}
 function series(k, label, fn = (r) => r[1], source = d) {
-  const points = (source[k] || []).map((r) => [r[0], fn(r)]).filter((r) => Number.isFinite(r[1]));
+  const points = [];
+  for (const row of seriesRows(k, source)) {
+    const value = fn(row);
+    if (Number.isFinite(value)) points.push([row[0], value]);
+  }
   // 静态变换只发布一次，但在整个窗口中都成立；不要给动态 TF 续帧。
   if (points.length && (k === 'fixed' || (k === 'correction' && source.staticTF)))
     points.push([source.end, points.at(-1)[1]]);
   return {
     name: label,
+    velocity: Object.hasOwn(signals, k),
     points,
   };
 }
@@ -174,6 +182,7 @@ function drawPlot(el) {
   const end = s.mode === 'full' ? duration : Math.max(span, Math.min(duration, s.mode === 'pause' ? s.end : at));
   const begin = end - span;
   el.range = { at, end, span };
+  el.onWaveCursor?.();
   const box = el.parentNode;
   if (el.legendLines !== lines) {
     box.querySelector('.keys').innerHTML = lines.map((l, i) => `<span class="key"><i style="height:3px;background:${colors[i % colors.length]}"></i>${esc(l.name)}</span>`).join('');
@@ -302,31 +311,273 @@ function liveMetrics() {
       `${host ? `${fmt(host[2], 1)} / ${fmt(host[3], 1)} GiB` : '等待系统采样'} · ${mode === 'sim' ? '仿真不使用串口' : '按底盘反馈判断，非端口自检'}`),
   ].join('');
 }
-function resourcePlots(box) {
-  for (const [i, name] of [[1, 'CPU'], [2, '内存']])
-    plot(box, `${name} 占用 · %`, [series('resources', '整机', r => r[i])]);
+// 工作台和调试工具共用曲线定义。菜单只检查首个有效样本，选中后才生成整包曲线。
+function wave(name, unit, traces, fitRange = false) {
+  return { name, unit, traces, fitRange, title: unit ? `${name} · ${unit}` : name };
 }
-function speedChart() {
+function hasWaveData(spec) {
+  return spec.traces.some(([key, , read = (r) => r[1]]) => {
+    for (const row of seriesRows(key, d)) if (Number.isFinite(read(row))) return true;
+    return false;
+  });
+}
+function plotWave(host, spec, title = spec.title) {
+  const lines = spec.traces.map((trace) => series(...trace));
+  return plot(host, title, lines, d.end, false, 's', spec.fitRange);
+}
+function speedWaves() {
+  const keys = speedKeys();
+  return [
+    ...[
+      ['平移合速度', 'm/s', norm],
+      ['Vx', 'm/s', (r) => r[1]],
+      ['Vy', 'm/s', (r) => r[2]],
+      ['ωz', 'rad/s', (r) => r[3]],
+    ].map(([name, unit, read]) => wave(name, unit, keys.map((k) => [k, signalName(k), read]))),
+    jointWave('关节角'),
+  ];
+}
+function jointWave(name) {
+  return wave(name, '°', [['joint', '关节', (r) => deg(r[1])], ['offset', '偏角']]);
+}
+function resourceWaves() {
+  return ['CPU 占用', '内存占用'].map((name, i) => wave(name, '%', [['resources', '整机', (r) => r[i + 1]]]));
+}
+const planningStages = {
+  costmap_snapshot_ms: '地图快照',
+  esdf_build_ms: 'ESDF 建场',
+  frontend_time_ms: '前端搜索',
+  pre_time_ms: '初步优化',
+  finely_time_ms: '精细优化',
+  validation_time_ms: '验证',
+  planning_time_ms: '总规划',
+};
+function numericField(v) {
+  if (v == null || (typeof v === 'string' && !v.trim())) return NaN;
+  if (v === 'true' || v === 'false') return Number(v === 'true');
+  return Number(v);
+}
+function diagnostic(key, field, label) {
+  return [key, label, (r) => numericField(r[1]?.[field])];
+}
+function planningReadouts() {
+  const planner = d.planner ? 'planner' : 'mpc';
+  return [
+    wave('规划阶段耗时', 'ms', Object.entries(planningStages).map(([field, label]) => diagnostic(planner, field, label))),
+    wave('最小净空', 'm', [diagnostic(planner, 'minimum_clearance', '规划')]),
+    wave('轨迹年龄', 's', [diagnostic('mpc', 'trajectory_age', 'MPC')]),
+    wave('轨迹编号', '', [diagnostic('mpc', 'trajectory_id', 'MPC')]),
+    wave('地图版本', '', [diagnostic('mpc', 'map_version', 'MPC')]),
+    wave('目标 epoch', '', ['planner', 'mpc'].map((k) => diagnostic(k, 'goal_epoch', k))),
+    wave('路径版本', '', ['planner', 'mpc'].map((k) => diagnostic(k, 'path_version', k))),
+  ];
+}
+function localizationReadouts() {
+  return [
+    wave('定位状态', '', [['位姿可信', 2], ['TF 冻结', 5]].map(([label, i]) => ['loc', label, (r) => numericField(r[i])])),
+    ...[['Epoch', 3], ['代次', 6], ['位姿修订', 7], ['估计失败计数', 8]].map(([name, i]) =>
+      wave(name, '', [['loc', '定位后端', (r) => numericField(r[i])]])),
+  ];
+}
+function pathKeys(id) {
+  return (id === 'minco' ? ['local', 'prediction', 'input'] : ['plan', 'smooth']).filter((k) => d[k]?.length);
+}
+function pathTraces(id, read) {
+  return pathKeys(id).map((k) => [k, layerDefs.find((x) => x[0] === k)[1], read]);
+}
+function pathWaves(id) {
+  return [
+    wave('路径长度', 'm', pathTraces(id, (r) => lengthOf(r[1]))),
+    wave(id === 'minco' ? '规划后端分段耗时' : '规划前端关联耗时', 'ms', [
+      diagnostic(d.planner ? 'planner' : 'mpc', 'planning_time_ms', '规划'),
+      diagnostic('mpc', 'total_control_time_ms', '控制'),
+      diagnostic('mpc', 'mpc_solve_time_pass1_ms', 'QP 首轮'),
+    ]),
+  ];
+}
+const frontPoses = ['rawPose', 'lidar', 'odom', 'truth'];
+const backPoses = ['backendPose', 'correction', 'fixed'];
+function poseWaves(keys) {
+  const available = keys.filter((k) => d[k]?.length);
+  return [
+    ...axes.map(([name, i]) => wave(`${name} 位置`, 'm',
+      available.map((k) => [k, `${poseLabels[k]} · ${d[k][0][4]}`, (r) => r[i]]), true)),
+    wave('航向', '°', available.map((k) => [k, poseLabels[k], (r) => Number.isFinite(r[3]) ? deg(r[3]) : NaN])),
+  ];
+}
+function errorWaves(rows = poseErrors) {
+  return [
+    wave('分轴位置误差', 'm', ['ΔX', 'ΔY', 'ΔZ'].map((label, i) => [rows, label, (r) => r[i + 1]])),
+    wave('航向差', '°', [[rows, 'ΔYaw', (r) => r[5]]]),
+  ];
+}
+function correctionWaves(rows = correctionSteps) {
+  return [
+    wave('单步平移修正', 'mm', ['ΔX', 'ΔY', 'ΔZ'].map((label, i) =>
+      [rows, label, (r) => Number.isFinite(r[i + 3]) ? r[i + 3] * 1000 : null])),
+    wave('转角修正', '°', [[rows, 'ΔYaw', (r) => r[2]]]),
+  ];
+}
+function yawWaves() {
+  const names = ['前端原始', '雷达里程计', '导航里程计', 'odom → 车体', 'map → odom', '地图航向'];
+  return [
+    wave('航向链', '°', ['rawPose', 'lidar', 'odom', 'tfPose', 'correction', 'track'].map((k, i) =>
+      [k, names[i], (r) => Number.isFinite(r[3]) ? deg(r[3]) : NaN])),
+    jointWave('关节与偏角'),
+    wave('角速度', 'rad/s', [['imu', 'IMU z'], ['feedback', '反馈', (r) => r[3]], ['odomVel', '里程计', (r) => r[3]]]),
+  ];
+}
+function matchWave() {
+  return wave('前端匹配数', '', [['matches', '匹配点']]);
+}
+function cloudWave() {
+  return wave('点云规模', '', [['registered', '配准云'], ['terrain', '地形云'], ['raw', '原始云']]);
+}
+function* poseErrors() {
+  if (!d.truth?.length) return;
+  const truth = d.truth;
+  for (const r of d.odom || []) {
+    const i = lastIndex(truth, r[0]);
+    const p = [truth[i], truth[i + 1]]
+      .filter((v) => v && v[4] && v[4] === r[4])
+      .sort((a, b) => Math.abs(a[0] - r[0]) - Math.abs(b[0] - r[0]))[0];
+    if (!p || Math.abs(p[0] - r[0]) > 50) continue;
+    const dx = r[1] - p[1],
+      dy = r[2] - p[2],
+      dz = Number.isFinite(r[6]) && Number.isFinite(p[6]) ? r[6] - p[6] : null;
+    const angle = r[3] - p[3];
+    yield [
+      r[0],
+      dx,
+      dy,
+      dz,
+      Math.hypot(dx, dy),
+      Number.isFinite(r[3]) && Number.isFinite(p[3])
+        ? deg(Math.atan2(Math.sin(angle), Math.cos(angle)))
+        : null,
+    ];
+  }
+}
+function* correctionSteps() {
+  const rows = d.correction || d.fixed || [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i], prev = rows[i - 1];
+    const angle = r[3] - prev[3];
+    yield [
+      r[0],
+      Math.hypot(r[1] - prev[1], r[2] - prev[2]),
+      deg(Math.atan2(Math.sin(angle), Math.cos(angle))),
+      ...axes.map(([, j]) => Number.isFinite(r[j]) && Number.isFinite(prev[j]) ? r[j] - prev[j] : null),
+    ];
+  }
+}
+function replayMenu() {
+  const select = $('replayWave');
+  // 从工具页返回同一回放时保留读数来源、暂停位置和缩放比例。
+  if (select.replayData === d) return;
+  const previous = select.value;
+  select.replaceChildren();
+  const groups = [
+    ['默认', [wave('平移速度', 'm/s', [d.cmd, d.measured].filter(Boolean).map((k) => [k, signalName(k), norm]))]],
+    ['控制器', speedWaves()],
+    ['定位前端', [...poseWaves(frontPoses), ...errorWaves(), matchWave()]],
+    ['定位后端', [...poseWaves(backPoses), ...correctionWaves(), ...yawWaves(), ...localizationReadouts()]],
+    ['规划前端', [...pathWaves('paths'), wave('路径点数', '', pathTraces('paths', (r) => r[1].length))]],
+    ['规划后端', [...pathWaves('minco'), wave('路径点数', '', pathTraces('minco', (r) => r[1].length)), ...planningReadouts()]],
+    ['地图', [cloudWave()]],
+    ['系统性能', resourceWaves()],
+  ];
+  for (const [group, specs] of groups) {
+    const section = document.createElement('optgroup');
+    section.label = group;
+    for (const spec of specs) {
+      if (!hasWaveData(spec)) continue;
+      const id = `${group} · ${spec.name}`;
+      const option = new Option(spec.name, id, false, id === previous);
+      option.spec = spec;
+      section.append(option);
+    }
+    if (section.children.length) select.append(section);
+  }
+  select.hidden = !select.options.length;
+  if (select.selectedIndex < 0 && select.options.length) select.selectedIndex = 0;
+  showReplayWave();
+  select.replayData = d;
+}
+function showReplayWave() {
+  const box = $('speedPlot'), source = $('replaySource');
+  const option = $('replayWave').selectedOptions[0];
+  const previous = source.value;
+  source.onchange = null;
+  source.replaceChildren();
+  source.hidden = $('speedName').hidden = true;
+  $('speed').textContent = '—';
+  $('speed').title = '';
+  $('scopeUnit').textContent = '';
+  box.replaceChildren();
+  box.plotSession = null;
+  if (!option) {
+    box.innerHTML = blank('本包没有可用波形');
+    return;
+  }
+  const { spec } = option;
+  const group = option.parentNode.label;
+  const title = group === '默认' || spec.name.startsWith(group) ? spec.title : `${group} · ${spec.title}`;
+  const el = plotWave(box, spec, title);
+  const lines = el.config.lines;
+  const preferred = group === '默认' || !lines.some((line) => line.name === previous)
+    ? signalName(d.measured || d.cmd) : previous;
+  for (const line of lines) source.add(new Option(line.name, line.name, false, line.name === preferred));
+  source.hidden = lines.length === 1;
+  $('speedName').hidden = !source.hidden;
+  $('speedName').textContent = lines[0].name;
+  $('scopeUnit').textContent = spec.unit;
+  el.onWaveCursor = source.onchange = () => updateReplayValue(el);
+  updateReplayValue(el);
+}
+function updateReplayValue(el) {
+  const line = el.config.lines[$('replaySource').selectedIndex];
+  const at = el.frozen?.at ?? t;
+  const row = line.points[lastIndex(line.points, at)];
+  const speed = $('speed');
+  const stale = line.velocity && row && at - row[0] >= 500;
+  const value = fmt(stale ? NaN : row?.[1], $('scopeUnit').textContent ? 3 : 0);
+  speed.textContent = value;
+  speed.classList.toggle('longValue', value.length > 8);
+  speed.title = row ? `${line.name} · ${sec(row[0])} s` : '光标前暂无样本';
+}
+$('replayWave').onchange = showReplayWave;
+function deskCharts() {
+  if (!d.live) return replayMenu();
+  $('replayWave').replayData = null;
+  $('replayWave').hidden = $('replaySource').hidden = true;
+  $('replaySource').onchange = null;
+  $('speedName').hidden = false;
+  $('speedName').textContent = (signalName(d.measured) || signalName(d.cmd) || '平移') + '速度';
+  $('scopeUnit').textContent = 'm/s';
+  const speed = sample(d.measured || d.cmd);
+  $('speed').classList.remove('longValue');
+  $('speed').textContent = fmt(speed && t - speed[0] < 500 ? norm(speed) : NaN);
+  $('speed').title = '';
   const box = $('speedPlot');
   const keys = [d.cmd, d.measured].filter(Boolean);
   refreshPlots(box, () => {
     if (keys.length) plot(box, '平移速度 · m/s', keys.map((k) => series(k, signalName(k), norm)));
-    else box.innerHTML = blank(d.live ? '等待实时速度数据' : '本包未记录速度');
+    else box.innerHTML = blank('等待实时速度数据');
   });
-  if (!d.live) return;
   liveMetrics();
   const plots = $('livePlots');
   refreshPlots(plots, () => {
     const sources = [d.cmd, ...(mode === 'sim' ? ['truthVel', 'feedback'] : ['feedback']), 'odomVel'].filter(k => d[k]);
     for (const [i, name] of [[1, 'vx · m/s'], [2, 'vy · m/s'], [3, 'wz · rad/s']])
       plot(plots, name, sources.map(k => series(k, signalName(k), r => r[i])));
-    resourcePlots(plots);
+    for (const spec of resourceWaves()) plotWave(plots, spec);
     const { frontKey } = liveHealth();
     for (const [key, title] of [[frontKey, '前端位姿'], ['correction', '后端修正']]) {
       plot(plots, title + ' · m', [series(key, 'X'), series(key, 'Y', r => r[2])], d.end, false, 's', true);
       plot(plots, title + ' · °', [series(key, 'Yaw', r => deg(r[3]))], d.end, false, 's', true);
     }
-    plot(plots, '前端匹配数', [series('matches', '匹配点')]);
+    plotWave(plots, matchWave());
   });
 }
 function moduleRows() {
@@ -831,17 +1082,9 @@ function posePanel(keys) {
   add('<div id="poseReadout"></div>');
   if (!available.length) return add(blank('本包未录制对应位姿。'));
   add(note('坐标值保留各自的参考系与测量原点。曲线点选可跳转；未录制的轴显示为 —，不补零。'));
-  for (const [name, i] of axes) {
-    const lines = available.map((k) => series(k, poseLabels[k] + ' · ' + d[k][0][4], (r) => r[i]));
-    if (lines.some((l) => l.points.length))
-      plot($tools, name + ' 位置 · m', lines, d.end, false, 's', true);
-    else add(blank(name + ' 位置未录制'));
+  for (const spec of poseWaves(available)) {
+    if (!plotWave($tools, spec)) add(blank(spec.name + '未录制'));
   }
-  plot(
-    $tools,
-    '航向 · °',
-    available.map((k) => series(k, poseLabels[k], (r) => (Number.isFinite(r[3]) ? deg(r[3]) : NaN))),
-  );
   download($tools, '导出 XYZ 与航向 CSV', () =>
     csv(
       'positions',
@@ -918,18 +1161,7 @@ function renderTool(id) {
       ),
     );
     add('<div id="current"></div>');
-    for (const [label, fn] of [
-      ['平移合速度 · m/s', norm],
-      ['Vx · m/s', (r) => r[1]],
-      ['Vy · m/s', (r) => r[2]],
-      ['ωz · rad/s', (r) => r[3]],
-    ])
-      plot(
-        $tools,
-        label,
-        keys.map((k) => series(k, signalName(k), fn)),
-      );
-    plot($tools, '关节角 · °', [series('joint', '关节', (r) => deg(r[1])), series('offset', '偏角')]);
+    for (const spec of speedWaves()) plotWave($tools, spec);
     download($tools, '导出速度 CSV', () =>
       csv(
         'velocity',
@@ -946,20 +1178,9 @@ function renderTool(id) {
       ),
     );
     add('<div id="current"></div>');
-    const keys = (id === 'minco' ? ['local', 'prediction', 'input'] : ['plan', 'smooth']).filter(
-      (k) => d[k],
-    );
-    plot(
-      $tools,
-      '路径长度 · m',
-      keys.map((k) => series(k, layerDefs.find((x) => x[0] === k)[1], (r) => lengthOf(r[1]))),
-    );
+    const keys = pathKeys(id);
+    for (const spec of pathWaves(id)) plotWave($tools, spec);
     const planner = d.planner ? 'planner' : 'mpc';
-    plot($tools, id === 'minco' ? '规划后端分段耗时 · ms' : '规划前端关联耗时 · ms', [
-      series(planner, '规划', (r) => +r[1].planning_time_ms),
-      series('mpc', '控制', (r) => +r[1].total_control_time_ms),
-      series('mpc', 'QP 首轮', (r) => +r[1].mpc_solve_time_pass1_ms),
-    ]);
     const timing = [
       [planner, 'planning_time_ms', '规划'],
       ['mpc', 'total_control_time_ms', '控制'],
@@ -1021,30 +1242,8 @@ function renderTool(id) {
       ),
     );
   } else if (id === 'lio') {
-    posePanel(['rawPose', 'lidar', 'odom', 'truth']);
-    const errors = [],
-      truth = d.truth || [];
-    for (const r of d.odom || []) {
-      const i = lastIndex(truth, r[0]);
-      const p = [truth[i], truth[i + 1]]
-        .filter((v) => v && v[4] && v[4] === r[4])
-        .sort((a, b) => Math.abs(a[0] - r[0]) - Math.abs(b[0] - r[0]))[0];
-      if (!p || Math.abs(p[0] - r[0]) > 50) continue;
-      const dx = r[1] - p[1],
-        dy = r[2] - p[2],
-        dz = Number.isFinite(r[6]) && Number.isFinite(p[6]) ? r[6] - p[6] : null;
-      const angle = r[3] - p[3];
-      errors.push([
-        r[0],
-        dx,
-        dy,
-        dz,
-        Math.hypot(dx, dy),
-        Number.isFinite(r[3]) && Number.isFinite(p[3])
-          ? deg(Math.atan2(Math.sin(angle), Math.cos(angle)))
-          : null,
-      ]);
-    }
+    posePanel(frontPoses);
+    const errors = [...poseErrors()];
     if (errors.length) {
       const rmse = (i) => {
         const a = errors.filter((r) => Number.isFinite(r[i]));
@@ -1064,33 +1263,15 @@ function renderTool(id) {
             `按记录时刻最近邻匹配，同参考系、容差 50 ms。有效 Z 配对 ${zCount} / ${errors.length}。不同测量原点会引入固定偏移。`,
           ),
       );
-      plot(
-        $tools,
-        '分轴位置误差 · m',
-        ['ΔX', 'ΔY', 'ΔZ'].map((name, i) => series('errors', name, (r) => r[i + 1], { errors })),
-      );
-      plot($tools, '航向差 · °', [series('errors', 'ΔYaw', (r) => r[5], { errors })]);
+      for (const spec of errorWaves(() => errors)) plotWave($tools, spec);
     } else add(note('缺少同参考系真值，不能计算定位误差。仿真「常规往返」可查看 XY 与航向误差。'));
-    plot($tools, '前端匹配数', [series('matches', '匹配点')]);
-    plot($tools, '点云规模', [
-      series('registered', '配准云'),
-      series('terrain', '地形云'),
-      series('raw', '原始云'),
-    ]);
+    plotWave($tools, matchWave());
+    plotWave($tools, cloudWave());
   } else if (id === 'correction') {
-    posePanel(['backendPose', 'correction', 'fixed']);
+    posePanel(backPoses);
     const a = d.correction || d.fixed || [];
     if (a.length) {
-      const delta = a
-        .slice(1)
-        .map((r, i) => [
-          r[0],
-          Math.hypot(r[1] - a[i][1], r[2] - a[i][2]),
-          deg(Math.atan2(Math.sin(r[3] - a[i][3]), Math.cos(r[3] - a[i][3]))),
-          ...axes.map(([, j]) =>
-            Number.isFinite(r[j]) && Number.isFinite(a[i][j]) ? r[j] - a[i][j] : null,
-          ),
-        ]);
+      const delta = [...correctionSteps()];
       add(
         stats([
           ['变换类型', d.fixed || d.staticTF ? '静态' : '动态'],
@@ -1106,14 +1287,7 @@ function renderTool(id) {
         ]),
       );
       if (delta.length) {
-        plot(
-          $tools,
-          '单步平移修正 · mm',
-          ['ΔX', 'ΔY', 'ΔZ'].map((label, i) =>
-            series('delta', label, (r) => (Number.isFinite(r[i + 3]) ? r[i + 3] * 1000 : null), { delta }),
-          ),
-        );
-        plot($tools, '转角修正 · °', [series('delta', 'ΔYaw', (r) => r[2], { delta })]);
+        for (const spec of correctionWaves(() => delta)) plotWave($tools, spec);
         download($tools, '导出修正量 CSV', () =>
           csv('corrections', ['ms', 'delta_xy_m', 'delta_deg', 'dx_m', 'dy_m', 'dz_m'], delta),
         );
@@ -1149,18 +1323,7 @@ function renderTool(id) {
         '以源数据展示各段航向与关节角，角度在 ±180° 处可能折返。没有同步参考或足够转动时，不对桥接和坐标关系下结论。',
       ),
     );
-    const angles = ['rawPose', 'lidar', 'odom', 'tfPose', 'correction', 'track'].map((k, i) =>
-      series(k, ['前端原始', '雷达里程计', '导航里程计', 'odom → 车体', 'map → odom', '地图航向'][i], (r) =>
-        deg(r[3]),
-      ),
-    );
-    plot($tools, '航向链 · °', angles);
-    plot($tools, '关节与偏角 · °', [series('joint', '关节', (r) => deg(r[1])), series('offset', '偏角')]);
-    plot($tools, '角速度 · rad/s', [
-      series('imu', 'IMU z'),
-      series('feedback', '反馈', (r) => r[3]),
-      series('odomVel', '里程计', (r) => r[3]),
-    ]);
+    for (const spec of yawWaves()) plotWave($tools, spec);
     const cumulative = (a, col) => {
       let angle = 0;
       for (let i = 1; i < a.length; i++) {
@@ -1209,11 +1372,7 @@ function renderTool(id) {
       );
     if (!d.joint) add(blank('本包缺少关节角。实车内置包提供角度与桥接事件。'));
   } else if (id === 'cloud') {
-    plot($tools, '当前包 · 点数', [
-      series('registered', '配准点云'),
-      series('raw', '原始点云'),
-      series('terrain', '地形云'),
-    ]);
+    plotWave($tools, cloudWave(), '当前包 · 点数');
     add(
       '<h3>点云配准 · 独立历史样例</h3>' +
         note(
@@ -1278,7 +1437,7 @@ function renderTool(id) {
   } else if (id === 'resources' && (d.live || d.resources)) {
     add(note('整机 CPU / 内存来自实时采集主机。CPU 为全部逻辑核平均占用，内存按 MemAvailable 计算。'));
     if (!d.resources?.length) add(blank('等待系统采样…'));
-    resourcePlots($tools);
+    for (const spec of resourceWaves()) plotWave($tools, spec);
     download($tools, '导出资源 CSV', () => csv('host_usage', ['ms', 'cpu_percent', 'memory_percent', 'used_GiB', 'total_GiB'], d.resources || []));
   } else if (id === 'resources') {
     const a = REF.resources;
@@ -1406,15 +1565,6 @@ function updateTools() {
     if (tool === 'minco') {
       const m = sample('mpc')?.[1],
         p = sample(d.planner ? 'planner' : 'mpc')?.[1];
-      const fields = {
-        costmap_snapshot_ms: '地图快照',
-        esdf_build_ms: 'ESDF 建场',
-        frontend_time_ms: '前端搜索',
-        pre_time_ms: '初步优化',
-        finely_time_ms: '精细优化',
-        validation_time_ms: '验证',
-        planning_time_ms: '总规划',
-      };
       el.insertAdjacentHTML(
         'beforeend',
         stats([
@@ -1436,7 +1586,7 @@ function updateTools() {
           ) +
           table(
             ['阶段', '当前耗时 ms', '字段'],
-            Object.entries(fields).map(([k, label]) => [label, fmt(+p?.[k], 3), k]),
+            Object.entries(planningStages).map(([k, label]) => [label, fmt(+p?.[k], 3), k]),
           ),
       );
     }
@@ -1560,33 +1710,187 @@ async function convertXwd(e) {
     message.textContent = err.message;
   }
 }
-function performancePage() {
-  const data = REF.perf;
-  $('perf').innerHTML =
-    '<h1>仿真性能对比</h1><p class="muted">独立验收记录 · 2026-12-15 · rmul_slalom · 每组 5 次往返，不含断流试验和冒烟测试。</p>' +
-    stats([
-      ['完成往返', '20 / 20'],
-      ['到点停稳', '40 / 40'],
-      ['场地接触', '0'],
-      ['Nav2 恢复', '0'],
-    ]) +
-    `<section class="panel"><h2>控制器耗时与预算</h2>${table(
-      ['配置', '实测 Hz', 'P50 ms', 'P95 ms', 'P99 ms', '最大 ms', '超预算 / 样本数'],
-      data.map((r) => [r[0], fmt(r[1]), ...r.slice(2, 6).map((x) => fmt(x, 3)), r[6] + ' / ' + r[7]]),
-    )}<p class="muted">按全部控制样本统计插件内耗时，50 / 100 Hz 对应 20 / 10 ms 预算，不是整链路延迟。</p></section>` +
-    `<section class="panel"><h2>规划、响应与资源</h2>${table(
-      ['配置', '规划 P95 ms', '平滑输出 Hz', '首条运动指令 P95 ms', 'CPU 中位 %', 'RSS 峰值 %'],
-      data.map((r) => [
-        r[0],
-        fmt(r[8], 3),
-        fmt(r[9]),
-        fmt(r[10], 3),
-        fmt((r[11] / 16) * 100, 1),
-        fmt((r[12] / (15 * 1024)) * 100, 1),
-      ]),
-    )}<p class="muted">首条运动指令按发目标到 cmd_vel_sim 平移超过 0.03 m/s 的墙钟间隔统计。CPU / 内存换算为整机百分比（16 逻辑核 / 15 GiB）。topic 与 internal 规划采样位置不同，均取正耗时样本。</p></section>` +
-    note('控制频率提高到 100 Hz 后，平滑输出仍约 50 Hz。仅看控制器 P95，不能推断实际响应速度。');
+// 评测只读取已结束的包。每包生成一次，切换卡片或拖动时间轴不重复算整包。
+const evaluations = new WeakMap();
+function reportFor(data) {
+  if (!evaluations.has(data)) evaluations.set(data, evaluateReplay(data));
+  return evaluations.get(data);
 }
+const review = { module: 0, metric: 0, baseline: null, request: 0 };
+function scoreClass(score) {
+  return score == null ? 'unknown' : score >= 90 ? 'good' : score >= 80 ? 'fair' : score >= 60 ? 'watch' : 'poor';
+}
+function comparableMetric(a, b) {
+  return b && a.name === b.name && a.source === b.source && a.score != null && b.score != null;
+}
+function scoreDelta(card, base) {
+  if (!base || card.score == null || base.score == null) return '';
+  if (!card.metrics.every((m, i) => comparableMetric(m, base.metrics[i]) || (m.score == null && base.metrics[i].score == null))) return '';
+  const diff = card.score - base.score;
+  return `<small class="${diff > 0 ? 'ok' : diff < 0 ? 'bad' : ''}">${diff > 0 ? '↑' : diff < 0 ? '↓' : '持平'}${diff ? Math.abs(diff) + ' 分' : ''}</small>`;
+}
+function displayCards(host, base) {
+  const compact = host.id === 'scoreStrip';
+  const grades = { unknown: '数据不足', good: '优秀', fair: '良好', watch: '待优化', poor: '较差' };
+  host.innerHTML = reportFor(d).map((card, i) => {
+    const grade = scoreClass(card.score);
+    const scope = card.scope.includes('稳定性') ? '稳定性' : `${card.count}/3 项`;
+    const badge = card.score == null ? `${card.count}/3 项` : `${scope} · ${grades[grade]}`;
+    const issues = card.metrics.reduce((n, m) => n + m.issues.length, 0);
+    return `<button type="button" data-module="${i}" class="scoreCard ${grade}" aria-pressed="${!compact && i === review.module}"
+        title="${esc(card.scope)} · ${card.count}/3 项参与评分，点击查看详情">
+        <span>${card.name}</span><strong>${card.score ?? '—'}</strong><small>${badge}</small>
+        ${compact ? '' : `<div class="flex"><small>${issues ? `${issues} 段异常` : card.score == null ? '数据不足' : '未见越界'}</small>${scoreDelta(card, base?.[i])}</div>`}
+      </button>`;
+  }).join('');
+}
+function displayScoreStrip() {
+  const host = $('scoreStrip');
+  host.hidden = !!d.live;
+  if (!host.hidden) displayCards(host);
+}
+function selectModule(event) {
+  const button = event.target.closest('[data-module]');
+  if (!button) return;
+  review.module = +button.dataset.module;
+  const metrics = reportFor(d)[review.module].metrics;
+  const problem = metrics.findIndex((m) => m.issues.length);
+  review.metric = problem < 0 ? Math.max(0, metrics.findIndex((m) => m.points.length)) : problem;
+  if (page !== 'perf') setPage('perf');
+  else renderReview();
+}
+$('scoreStrip').onclick = $('evalCards').onclick = selectModule;
+$('evalBack').onclick = () => setPage('desk');
+$('evalOpen').onclick = () => $('openBag').click();
+$('evalCurrent').onchange = async () => {
+  const entry = library[+$('evalCurrent').value];
+  try { await load(entry); } catch (e) {
+    $('evalCurrent').value = String(library.indexOf(active));
+    $('evalStatus').textContent = '回放包加载失败：' + e.message;
+  }
+};
+function sameScenario(other) {
+  if (!other || other.mode !== d.mode) return false;
+  return ['site', 'mapName', 'robot_model', 'world'].every((key) => {
+    const a = d[key] || d.launch?.[key], b = other[key] || other.launch?.[key];
+    return !a || !b || a === b;
+  });
+}
+$('evalBase').onchange = async () => {
+  const serial = ++review.request;
+  const entry = library[$('evalBase').value];
+  review.baseline = null;
+  renderReview();
+  if (!entry) return;
+  $('evalStatus').textContent = '正在读取基准包…';
+  try {
+    const other = await dataFor(entry);
+    if (serial !== review.request || page !== 'perf') return;
+    if (!sameScenario(other))
+      throw Error('场地、车型或运行模式不同，请选择相同条件的回放包');
+    review.baseline = entry;
+    renderReview();
+  } catch (e) {
+    if (serial !== review.request) return;
+    $('evalBase').value = '';
+    $('evalStatus').textContent = '无法对比：' + e.message;
+  }
+};
+function performancePage() {
+  ++review.request;
+  const current = $('evalCurrent'), base = $('evalBase');
+  current.parentNode.hidden = base.parentNode.hidden = $('evalOpen').hidden = !!d.live;
+  $('evalCards').hidden = $('evalDetail').hidden = !!d.live;
+  if (d.live) {
+    $('evalStatus').textContent = '评测需要完整回放包。停止录制后打开评测，或切换到「回放」查看已有记录。';
+    return;
+  }
+  current.replaceChildren();
+  base.replaceChildren(new Option('不对比', ''));
+  if (review.baseline === active || !sameScenario(review.baseline?.data) || !library.includes(review.baseline)) review.baseline = null;
+  library.forEach((entry, i) => {
+    current.add(new Option(`${entry.mode === 'sim' ? '仿真' : '实车'} · ${entry.title}`, i, false, entry === active));
+    if (entry !== active && entry.mode === mode) base.add(new Option(entry.title, i, false, entry === review.baseline));
+  });
+  const metrics = reportFor(d)[review.module].metrics;
+  if (!metrics[review.metric].points.length) review.metric = Math.max(0, metrics.findIndex((m) => m.points.length));
+  renderReview();
+}
+function metricValue(m) {
+  return m.value == null ? '—' : `${fmt(m.value, m.unit === '次' ? 0 : 2)} ${m.unit}`;
+}
+function renderReview() {
+  const baseline = review.baseline?.data;
+  const other = baseline && reportFor(baseline);
+  const card = reportFor(d)[review.module];
+  const compare = other?.[review.module];
+  const status = [`${mode === 'sim' ? '仿真' : '实车'} · ${sec(d.end)} s`, '按记录时间评估，延迟和采样会影响结果'];
+  if (d.truncated || active?.truncated) status.push('录制已截断');
+  if (baseline) status.push('按包起点叠图，请确认车型和路线一致');
+  if (baseline?.truncated) status.push('基准包已截断');
+  $('evalStatus').textContent = status.join('　/　');
+  displayCards($('evalCards'), other);
+  const metric = card.metrics[review.metric];
+  const issues = card.metrics.flatMap((m, i) => m.issues.map(([ms, value, reason]) => ({ ms, value, reason, m, i }))).sort((a, b) => a.ms - b.ms);
+  const detail = $('evalDetail');
+  detail.innerHTML = `<div class="flex evalHeader"><h2>${card.name} <small>${esc(card.scope)}</small></h2>
+      <small>${card.count}/3 项参与评分 · 点击指标切换波形</small></div>
+    <div class="evalMetrics">${card.metrics.map((m, i) => {
+      const b = compare?.metrics[i];
+      const same = comparableMetric(m, b);
+      const change = same ? (m.value - b.value) * Math.sign(m.good - m.bad) : 0;
+      const comparison = same ? `基准 ${metricValue(b)} · ${Math.abs(change) < 0.005 ? '持平' : (change > 0 ? '改善 ' : '下降 ') + fmt(Math.abs(change)) + (m.unit === '%' ? ' 个百分点' : ' ' + m.unit)}` : '基准无可比数据';
+      const reason = !m.points.length ? '未记录或无法配对' : m.score == null ? '样本不足' : `${m.score} 分`;
+      return `<button class="evalMetric ${scoreClass(m.score)}" data-metric="${i}" aria-pressed="${i === review.metric}">
+        <span>${m.name}</span><b>${metricValue(m)}</b><small>${reason} · ${m.points.length} 样本</small>
+        ${other ? `<small>${comparison}</small>` : ''}</button>`;
+    }).join('')}</div>
+    <div class="evalBody"><div><div id="evalPlot"></div><p class="muted">${esc(metric.note)}</p></div>
+    <aside><h3>异常定位 <small>${issues.length} 段</small></h3><div class="evalIssues">${issues.slice(0, 100).map(({ m, ms, value, reason, i }) =>
+      `<button data-jump="${ms}" data-index="${i}" title="跳转到回放并查看波形"><time>${sec(ms)} s</time><span>${m.name} · ${fmt(value)} ${m.unit}${reason ? `<br><small>${esc(reason)}</small>` : ''}</span> →</button>`).join('') ||
+      `<p class="muted">${card.count ? '已评指标未发现越界样本' : '没有可判定的样本'}</p>`}</div>
+      <small>连续越界只列峰值${issues.length > 100 ? '，显示前 100 段' : ''}。点击跳转回放。</small></aside></div>
+    <details><summary>评分依据与数据限制</summary><p>各项在满分和零分阈值之间线性计分，至少两项有效才取等权平均。90 / 80 / 60 分依次为优秀、良好、待优化的下限。分数仅供调参参考，不代表整机验收通过。</p>
+      ${card.metrics.map((m) => `<p><b>${m.name}</b>　满分 ${m.good} ${m.unit} · 零分 ${m.bad} ${m.unit} · 至少 ${m.required} 个样本。${esc(m.note)}</p>`).join('')}
+    </details>`;
+  const host = $('evalPlot');
+  if (metric.points.length) {
+    const lines = [{ name: '当前包', points: metric.points }];
+    const ref = compare?.metrics[review.metric];
+    if (comparableMetric(metric, ref)) {
+      const points = ref.points.filter(([ms]) => ms <= d.end);
+      if (points.length) lines.push({ name: '基准包 · 同时间窗', points });
+    }
+    plot(host, `${metric.name} · ${metric.unit}`, lines);
+  } else host.innerHTML = blank('该指标缺少可用数据');
+}
+$('evalDetail').onclick = (e) => {
+  const select = e.target.closest('[data-metric]');
+  if (select) {
+    review.metric = +select.dataset.metric;
+    renderReview();
+    return;
+  }
+  const target = e.target.closest('[data-jump]');
+  if (!target) return;
+  review.metric = +target.dataset.index;
+  const card = reportFor(d)[review.module], metric = card.metrics[review.metric];
+  setPage('desk');
+  const menu = $('replayWave');
+  menu.querySelector('[data-review]')?.remove();
+  const group = document.createElement('optgroup');
+  group.label = card.name + '评测';
+  group.dataset.review = 'true';
+  const option = new Option(metric.name, 'review');
+  option.spec = wave(metric.name, metric.unit, [[() => metric.points, '当前包']]);
+  group.append(option);
+  menu.append(group);
+  menu.hidden = false;
+  menu.value = 'review';
+  showReplayWave();
+  jump(+target.dataset.jump);
+  $('speedPlot').scrollIntoView({ block: 'nearest' });
+};
 // Inspect CSV outputs from the offline debug_tools scripts without assuming a ROS time base.
 async function inspectCSV(file) {
   if (!file) return;
@@ -1682,7 +1986,6 @@ async function inspectCSV(file) {
   }
 }
 
-performancePage();
 load(library[0]).catch((e) => {
   $('title').textContent = '回放读取失败：' + e.message;
 });

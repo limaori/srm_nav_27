@@ -286,9 +286,8 @@ async function load(entry) {
   $('frame').textContent = d.frame;
   drawEventList();
   $('modules').scrollTop = 0;
-  $('speedName').textContent = (signalName(d.measured) || signalName(d.cmd) || '平移') + '速度';
   layers();
-  setPage(page === 'perf' ? 'desk' : page);
+  setPage(page);
   setView(
     entry.raw && !enabled.has('localBounds') && d.mapName === 'hall' && mode === 'sim' && t >= 8900 && t <= 12600 ? 'corner' : 'fit',
   );
@@ -311,9 +310,11 @@ function setPage(target) {
   for (const name of ['desk', 'tools', 'perf']) $(name).hidden = name !== page;
   all('nav button').forEach((el) => el.classList.toggle('on', el.dataset.page === page));
   updateViewChrome();
-  if (page === 'tools') showTool(tool);
+  if (page === 'perf') performancePage();
+  else if (page === 'tools') showTool(tool);
   else if (page === 'desk' && d) {
-    speedChart();
+    deskCharts();
+    displayScoreStrip();
     render(true);
   }
 }
@@ -456,9 +457,8 @@ function applyLiveData(data) {
   $('seek').max = data.end;
   $('frame').textContent = data.frame || '';
   drawEventList();
-  $('speedName').textContent = (signalName(data.measured) || signalName(data.cmd) || '平移') + '速度';
   if (page === 'desk') {
-    speedChart();
+    deskCharts();
   } else if (page === 'tools' && ['speed', 'lio', 'yaw', 'correction', 'paths', 'minco', 'resources', 'cloud'].includes(tool)) {
     showTool(tool);
   }
@@ -572,8 +572,6 @@ function render(scroll = false) {
       eventIndex = i;
       if (scroll || playing) showEvent(i);
     }
-    const speed = sample(d.measured || d.cmd);
-    $('speed').textContent = fmt(speed && t - speed[0] < 500 ? norm(speed) : NaN);
     const loc = sample('loc'),
       reason = sample('mpc')?.[1].stop_reason,
       ev = d.events[i];
@@ -1137,7 +1135,7 @@ $('libraryList').onclick = (e) => {
   if (!b) return;
   if (b.dataset.open !== undefined) {
     $('library').close();
-    setPage('desk');
+    if (page !== 'perf') setPage('desk');
     load(library[+b.dataset.open]);
   } else {
     const removed = library[+b.dataset.remove];
@@ -1195,7 +1193,7 @@ async function importFiles(files) {
       }
     }
     if (first && $('library').open) {
-      setPage('desk');
+      if (page !== 'perf') setPage('desk');
       await load(first);
       if (files.length === 1) $('library').close();
     }
@@ -1304,7 +1302,7 @@ async function openServerRecording(id) {
   if (!rec) return;
   const entry = ensureServerEntry(rec);
   if ($('library').open) $('library').close();
-  if (page !== 'desk') setPage('desk');
+  if (page === 'tools') setPage('desk');
   try {
     await load(entry);
   } catch (e) {

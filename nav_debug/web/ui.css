@@ -500,9 +500,27 @@ dialog {
   padding-right: 14px;
   overflow-wrap: anywhere;
 }
+.summary select {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  margin-bottom: 4px;
+  text-overflow: ellipsis;
+}
+#replayWave {
+  color: var(--blue);
+  font-weight: 600;
+}
+#replaySource {
+  font-size: 12px;
+}
 .summary b {
   font-size: 30px;
   letter-spacing: -1px;
+}
+.summary b.longValue {
+  font-size: 16px;
+  letter-spacing: -0.5px;
 }
 .summary span {
   font-size: 12px;
@@ -1015,6 +1033,10 @@ summary {
     border: 0;
     padding: 0 0 10px;
     flex-wrap: wrap;
+  }
+  .summary select {
+    width: auto;
+    margin-bottom: 0;
   }
   .summary b {
     font-size: 20px;
@@ -1731,3 +1753,80 @@ summary {
 .teachButtons { flex-wrap:wrap; justify-content:flex-start; margin:12px 0; }
 @media(max-width:1300px){#liveMetrics {grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:700px){#liveMetrics,#waypointDialog .launchGrid {grid-template-columns:minmax(0,1fr);}}
+
+/* 回放评测：工作台只保留一行摘要，展开后再展示判分依据和异常。 */
+.scoreCards, .evalMetrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+#scoreStrip { margin-bottom: 12px; }
+.scoreCard, .evalMetric {
+  --grade: #77899b;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  text-align: left;
+  padding: 14px 16px;
+}
+.scoreCard {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+}
+.scoreCard span { font-weight: 600; }
+.scoreCard strong { grid-column: 2; grid-row: 1 / 3; font: 650 28px/1.1 var(--mono); color: var(--grade); }
+.scoreCard .flex { grid-column: 1 / -1; padding-top: 8px; margin-top: 7px; border-top: 1px solid var(--line); }
+.scoreCard.good, .evalMetric.good { --grade: #00816b; }
+.scoreCard.fair, .evalMetric.fair { --grade: #1962bb; }
+.scoreCard.watch, .evalMetric.watch { --grade: #a56604; }
+.scoreCard.poor, .evalMetric.poor { --grade: #bd423e; }
+.scoreCard[aria-pressed=true], .evalMetric[aria-pressed=true], .scoreCard:hover, .evalMetric:hover {
+  border-color: #70a6ec;
+  background: #f3f8ff;
+  color: var(--ink);
+}
+#scoreStrip .scoreCard { display: flex; gap: 8px; align-items: center; padding: 9px 12px; font-size: 13px; }
+#scoreStrip strong { font-size: 18px; margin-left: auto; }
+#scoreStrip small { font-size: 11px; }
+.evalHeader, .evalControls { flex-wrap: wrap; }
+.evalControls label { font-size: 13px; color: var(--muted); }
+.evalControls select { max-width: min(25vw, 300px); margin-left: 5px; color: var(--ink); }
+#evalStatus { font-size: 13px; margin-bottom: 16px; }
+.evalMetrics { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 14px 0 20px; }
+.evalMetric b { display: block; color: var(--grade); font-size: 21px; margin: 4px 0; }
+.evalMetric small { display: block; }
+.evalBody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 29%); gap: 24px; }
+.evalBody aside { border-left: 1px solid var(--line); padding-left: 18px; }
+.evalBody h3 { margin: 0 0 8px; }
+.evalBody p, #evalDetail details { font-size: 13px; }
+#evalDetail details { border-top: 1px solid var(--line); padding-top: 12px; margin-bottom: 0; }
+.evalIssues { max-height: 202px; overflow-y: auto; margin-bottom: 9px; }
+.evalIssues button { display: flex; align-items: baseline; gap: 10px; font-size: 12px; padding: 8px 4px; width: 100%; border-top: 1px solid var(--line); text-align: left; }
+.evalIssues time { color: var(--blue); white-space: nowrap; }
+.evalIssues span { flex: 1; }
+@media (min-width: 1081px) {
+  #scoreStrip:not([hidden]) ~ .workspace { height: clamp(388px, calc(100vh - 470px), 720px); }
+}
+@media (min-width: 1081px) and (max-height: 860px) {
+  #scoreStrip:not([hidden]) ~ .workspace { height: clamp(356px, calc(100vh - 407px), 530px); }
+}
+@media (max-width: 1150px) {
+  #scoreStrip small { display: none; }
+  #evalCards .scoreCard { padding: 10px; }
+  #evalCards .scoreCard strong { font-size: 21px; }
+}
+@media (max-width: 860px) {
+  .scoreCards { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+  .evalBody { grid-template-columns: minmax(0, 1fr); }
+  .evalBody aside { padding: 0; border-left: 0; }
+  .evalControls select { max-width: 60vw; }
+  .evalMetric { padding: 9px; }
+}
+@media (max-width: 570px) {
+  .scoreCards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .evalMetrics { grid-template-columns: 1fr; gap: 5px; }
+  .evalMetric b { display: inline; font-size: 16px; margin-left: 10px; }
+}

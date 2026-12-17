@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>SRM 27 · 导航调试台 v1.0 正式版</title>
+    <title>SRM 27 · 导航调试台 v1.1 正式版</title>
     <link rel="stylesheet" href="ui.css" />
   </head>
   <body>
@@ -19,11 +19,11 @@
           >
             <path d="M4 31 17 4 32 31 18 24Z" />
             <circle cx="18" cy="17" r="1.5" /></svg
-          >SRM 27 <span>导航调试台</span><small class="release" title="v1.0 正式版">v1.0</small>
+          >SRM 27 <span>导航调试台</span><small class="release" title="v1.1 正式版">v1.1</small>
         </div>
         <nav>
           <button class="on" id="pageDesk" data-page="desk">回放工作台</button><button data-page="tools">调试工具</button
-          ><button data-page="perf">性能对比</button>
+          ><button data-page="perf">算法评测</button>
         </nav>
         <div class="modes">
           <button data-view="live">实时</button><button data-view="replay" class="on">回放</button>
@@ -61,6 +61,7 @@
         </div>
       </div>
       <div id="desk">
+        <section id="scoreStrip" class="scoreCards" aria-label="回放算法评测" hidden></section>
         <section id="liveMetrics" aria-label="实时反馈与健康状态" hidden></section>
         <div class="workspace" id="workspace">
           <section class="panel modules">
@@ -113,8 +114,10 @@
         </div>
         <section class="panel scope">
           <div class="summary">
+            <select id="replayWave" aria-label="回放波形" title="选择回放波形" hidden></select>
+            <select id="replaySource" aria-label="当前读数来源" title="选择左侧读数来源，图中保留全部曲线" hidden></select>
             <small id="speedName">平移速度</small>
-            <div><b id="speed">—</b> m/s</div>
+            <div><b id="speed">—</b> <small id="scopeUnit">m/s</small></div>
             <span id="state"></span>
           </div>
           <div id="speedPlot"></div>
@@ -127,7 +130,20 @@
           <section class="panel" id="toolContent"></section>
         </div>
       </div>
-      <div id="perf" hidden></div>
+      <div id="perf" hidden>
+        <div class="flex evalHeader">
+          <h1>算法评测</h1>
+          <div class="flex evalControls">
+            <label>当前包 <select id="evalCurrent"></select></label>
+            <label>基准包 <select id="evalBase"></select></label>
+            <button class="outline" id="evalOpen">打开回放包</button>
+            <button class="plain" id="evalBack">返回工作台 →</button>
+          </div>
+        </div>
+        <p id="evalStatus" class="muted" role="status"></p>
+        <section id="evalCards" class="scoreCards" aria-label="模块评分"></section>
+        <section id="evalDetail" class="panel" hidden></section>
+      </div>
       <section class="panel transport" id="bar">
         <div class="flex">
           <button id="play" class="primary" aria-label="播放">▶</button><output id="elapsed"></output>
@@ -269,6 +285,7 @@
     <script src="examples.js"></script>
     <script src="bag.js"></script>
     <script src="app.js"></script>
+    <script src="evaluation.js"></script>
     <script src="tools.js"></script>
   </body>
 </html>
