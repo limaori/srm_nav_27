@@ -17,10 +17,11 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.conditions import IfCondition
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
-from launch_ros.descriptions import ParameterFile
+from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 
@@ -35,6 +36,23 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
+    mapping_frontend = LaunchConfiguration("mapping_frontend")
+    zlio_config = LaunchConfiguration("zlio_config")
+    zlio_input_type = LaunchConfiguration("zlio_input_type")
+    zlio_lidar_topic = LaunchConfiguration("zlio_lidar_topic")
+    zlio_imu_topic = LaunchConfiguration("zlio_imu_topic")
+    zlio_point_time_field = LaunchConfiguration("zlio_point_time_field")
+    zlio_point_time_scale = LaunchConfiguration("zlio_point_time_scale")
+    zlio_point_time_absolute = LaunchConfiguration("zlio_point_time_absolute")
+    zlio_imu_acceleration_scale = LaunchConfiguration("zlio_imu_acceleration_scale")
+    zlio_body_frame = LaunchConfiguration("zlio_body_frame")
+    use_point_lio = PythonExpression(["'", mapping_frontend, "' == 'point_lio'"])
+    use_zlio = PythonExpression(["'", mapping_frontend, "' == 'zlio'"])
+
+    # 调试台为每次仿真建图分配独立目录；命令行启动保持原有行为。
+    mapping_dir = os.environ.get("SRM27_SIM_MAPPING_DIR")
+    bridge_pcd = ({"pcd_save_en": True, "pcd_save_path": os.path.join(mapping_dir, "scans.pcd")}
+                  if mapping_dir else {})
 
     # Variables
     lifecycle_nodes = ["map_saver"]
@@ -74,6 +92,21 @@ def generate_launch_description():
         default_value="True",
         description="Automatically startup the nav2 stack",
     )
+
+    declare_mapping_frontend_cmd = DeclareLaunchArgument(
+        "mapping_frontend", default_value="point_lio", choices=["point_lio", "zlio"],
+        description="SLAM 里程计前端",
+    )
+    declare_zlio_config_cmd = DeclareLaunchArgument(
+        "zlio_config", default_value=os.path.join(bringup_dir, "config", "simulation", "zlio_mid360.yaml")
+    )
+    declare_zlio_lidar_topic_cmd = DeclareLaunchArgument("zlio_lidar_topic", default_value="velodyne_points")
+    declare_zlio_imu_topic_cmd = DeclareLaunchArgument("zlio_imu_topic", default_value="livox/imu_saturated")
+    declare_zlio_point_time_field_cmd = DeclareLaunchArgument("zlio_point_time_field", default_value="time")
+    declare_zlio_point_time_scale_cmd = DeclareLaunchArgument("zlio_point_time_scale", default_value="1.0")
+    declare_zlio_point_time_absolute_cmd = DeclareLaunchArgument("zlio_point_time_absolute", default_value="False")
+    declare_zlio_imu_acceleration_scale_cmd = DeclareLaunchArgument("zlio_imu_acceleration_scale", default_value="1.0")
+    declare_zlio_body_frame_cmd = DeclareLaunchArgument("zlio_body_frame", default_value="front_mid360")
 
     declare_use_respawn_cmd = DeclareLaunchArgument(
         "use_respawn",
@@ -140,6 +173,7 @@ def generate_launch_description():
     )
 
     start_point_lio_node = Node(
+        condition=IfCondition(use_point_lio),
         package="point_lio",
         executable="pointlio_mapping",
         name="point_lio",
@@ -165,6 +199,16 @@ def generate_launch_description():
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
+    ld.add_action(declare_mapping_frontend_cmd)
+    ld.add_action(declare_zlio_config_cmd)
+    ld.add_action(DeclareLaunchArgument("zlio_input_type", default_value="pointcloud2"))
+    ld.add_action(declare_zlio_lidar_topic_cmd)
+    ld.add_action(declare_zlio_imu_topic_cmd)
+    ld.add_action(declare_zlio_point_time_field_cmd)
+    ld.add_action(declare_zlio_point_time_scale_cmd)
+    ld.add_action(declare_zlio_point_time_absolute_cmd)
+    ld.add_action(declare_zlio_imu_acceleration_scale_cmd)
+    ld.add_action(declare_zlio_body_frame_cmd)
 
     # Running Map Saver Server
     ld.add_action(start_map_saver_server_cmd)
@@ -173,5 +217,39 @@ def generate_launch_description():
     ld.add_action(start_pointcloud_to_laserscan_node)
     ld.add_action(start_sync_slam_toolbox_node)
     ld.add_action(start_point_lio_node)
+    # ZLIO + its saturation guard + bridge mirror localization_launch ownership.
+    # Exactly one frontend is active; bridge publishes registered_scan/lidar_odometry
+    # consumed by navigation_launch's sensor_scan_generation/terrain chain.
+    ld.add_action(Node(
+        condition=IfCondition(use_zlio),
+        package="srm27_localization_adapter", executable="imu_saturation_guard.py",
+        name="imu_saturation_guard", output="screen",
+        parameters=[configured_params], arguments=["--ros-args", "--log-level", log_level],
+    ))
+    ld.add_action(Node(
+        condition=IfCondition(use_zlio),
+        package="frontend", executable="zlio_node", name="zlio",
+        output="screen", parameters=[
+            configured_params, {"use_sim_time": use_sim_time}, {"config_file": zlio_config},
+            {"input_type": zlio_input_type}, {"lidar_topic": zlio_lidar_topic},
+            {"imu_topic": zlio_imu_topic}, {"point_time_field": zlio_point_time_field},
+            {"point_time_scale": ParameterValue(zlio_point_time_scale, value_type=float)},
+            {"point_time_absolute": ParameterValue(zlio_point_time_absolute, value_type=bool)},
+            {"imu_acceleration_scale": ParameterValue(zlio_imu_acceleration_scale, value_type=float)},
+            {"publish_tf": False}, {"world_frame": "odom"}, {"body_frame": zlio_body_frame},
+            {"reset_mode": "warm"}, {"coordinated_reset": False},
+        ], remappings=[
+            ("odometry", "zlio/odometry"), ("lidar_odometry", "zlio/lidar_odometry"),
+            ("frontend/frame", "zlio/frame"), ("frontend/odometry", "zlio/frontend_odometry"),
+            ("frontend/session", "zlio/session"),
+        ], arguments=["--ros-args", "--log-level", log_level],
+    ))
+    ld.add_action(Node(
+        condition=IfCondition(use_zlio),
+        package="srm27_localization_adapter", executable="zlio_bridge.py", name="zlio_bridge",
+        output="screen", parameters=[configured_params,
+            {"backend_enabled": False}, {"backend_sensor_frame": zlio_body_frame}, bridge_pcd],
+        arguments=["--ros-args", "--log-level", log_level],
+    ))
 
     return ld

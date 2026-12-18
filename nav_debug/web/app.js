@@ -37,6 +37,10 @@ const liveState = {
   mode: 'real',
 };
 const recordApi = { status: null, connected: null, busy: false, busyAction: null };
+const teleop = createTeleop(apiJson, () => {
+  // 实时工作台已有轮询；回放页或主窗口切到后台时由控制窗补充。
+  if (view !== 'live' || document.hidden) pollLive();
+});
 const serverRecordings = [];
 let recordingBarDismissed = false;
 const colors = ['#1260d4', '#008e7a', '#cf6c15', '#8645c2', '#bf425d', '#467784'];
@@ -470,11 +474,12 @@ function applyLiveData(data) {
   }
 }
 async function pollLive() {
-  if (document.hidden || view !== 'live' || liveState.busy) return;
+  if (liveState.busy || ((document.hidden || view !== 'live') && !teleop.visible())) return;
   liveState.busy = true;
   try {
     const payload = await apiJson('/api/live');
-    if (view !== 'live') return;
+    teleop.feedback(payload);
+    if (document.hidden || view !== 'live') return;
     liveState.error = payload.error || null;
     if (payload.active) {
       liveState.active = true;
@@ -490,7 +495,8 @@ async function pollLive() {
       }
     }
   } catch (e) {
-    if (view !== 'live') return;
+    teleop.feedback(null);
+    if (document.hidden || view !== 'live') return;
     liveState.active = false;
     liveState.error = e.message;
     applyLiveData(buildLiveData({ mode: liveState.mode }));
@@ -1630,6 +1636,8 @@ function launchDetailText(j, connected) {
 
 function renderLaunchStatus(j, connected) {
   launchApi.status = j;
+  $('saveMapping').hidden = !connected || !j?.mapping_session || j.state === 'stopping';
+  teleop.setAllowed(connected && j?.state === 'running' && j.config?.mode === 'sim' && j.config?.task === 'mapping');
   launchApi.connected = connected;
   const failed = connected && j?.state === 'error';
   const pill = $('backendState');
@@ -1758,8 +1766,16 @@ function launchConfig() {
       joy: checked('joy'),
     };
   };
+  const mappingChoices = { sim: 'point_lio', real: 'zlio' };
+  let previousMode = val('launchMode');
   const updateVisibility = () => {
     const task = val('launchTask');
+    const currentMode = val('launchMode');
+    if (previousMode !== currentMode) {
+      mappingChoices[previousMode] = val('mappingFrontend');
+      form.elements.mappingFrontend.value = mappingChoices[currentMode];
+      previousMode = currentMode;
+    }
     const sim = val('launchMode') === 'sim';
     const dongshao = val('robotModel') === 'dongshao';
     $('dongshaoModeRow').hidden = !dongshao;
@@ -1814,10 +1830,9 @@ function launchConfig() {
     if (backend === 'zloc_backend' && frontSelect.value === 'point_lio') frontSelect.value = 'zlio';
     $('navLaunchFields').hidden = !nav;
     $('mappingLaunchFields').hidden = nav;
-    $('mappingFrontendRow').hidden = sim;
     $('mappingNameRow').hidden = sim;
     $('mappingRealChecks').hidden = sim;
-    $('mappingSimHint').hidden = !sim;
+    $('mappingSimHint').hidden = !mappingSim;
     $('gazeboGuiRow').hidden = !sim;
     form.elements.gazeboGui.disabled = !sim;
     $('joyRow').hidden = sim;
@@ -1859,7 +1874,11 @@ function launchConfig() {
   const render = () => {
     updateVisibility();
     const v = values();
-    $('launchPreview').textContent = '本机控制服务：POST /api/launch/start\n' + JSON.stringify(v, null, 2);
+    const selectedMappingFrontend = form.elements.mappingFrontend?.value || 'point_lio';
+    const frontend = selectedMappingFrontend === 'zlio' ? 'ZLIO' : 'Point-LIO';
+    const mappingSummary = v.task === 'mapping' && v.mode === 'sim'
+      ? `仿真建图前端：${frontend}\n` : '';
+    $('launchPreview').textContent = '本机控制服务：POST /api/launch/start\n' + mappingSummary + JSON.stringify(v, null, 2);
   };
   form.oninput = render;
   form.onchange = render;
@@ -1910,6 +1929,7 @@ function launchConfig() {
       $('launchConfig').close();
       if (view !== 'live') switchView('live');
       terminalApi.logs = [];
+      terminalApi.userSelected = false;
       terminalApi.selected = '';
       terminalApi.offset = 0;
       terminalApi.text = '';
@@ -1945,6 +1965,151 @@ $('launchOptions').onclick = () => {
   loadLaunchOptions();
   launchRender();
   $('launchConfig').showModal();
+};
+
+function priorSummary(saved) {
+  if (!saved.bundle) return '';
+  return `已生成先验包（${saved.keyframes} 帧）：${saved.bundle}/map.pcd\n导航时选择 ZLIO → Z-Localization backend → 先验约束，使用整个先验包。`;
+}
+
+const priorForm = $('priorForm');
+function updatePriorForm() {
+  const name = $('priorName').value.trim();
+  const path = `maps/pcd/map_bundles/${name}`;
+  const exists = launchApi.options?.zloc_maps?.includes(path);
+  $('priorPoseRow').hidden = $('priorModel').value !== 'dongshao';
+  $('priorPath').textContent = exists ? '同名先验包已存在，请更换输出名。' : name ? `${path}/map.pcd` : '';
+  $('priorSubmit').disabled = !name || exists || !$('priorSource').value;
+}
+function selectPriorSource() {
+  const name = $('priorSource').value;
+  const source = launchApi.options.point_lio_sources[name];
+  $('priorName').value = name;
+  $('priorMode').value = source?.mode || '';
+  $('priorModel').value = source?.robot_model || 'legacy';
+  $('priorPose').value = source?.dongshao_mode || 'normal';
+  for (const id of ['priorMode', 'priorModel', 'priorPose']) $(id).disabled = !!source?.mode;
+  updatePriorForm();
+}
+$('priorOptions').onclick = async () => {
+  $('priorDialog').showModal();
+  if ($('priorFields').disabled) return;
+  const result = $('priorResult');
+  $('priorFields').disabled = true;
+  result.textContent = '正在查找原始点云和地图…';
+  const ok = await loadLaunchOptions();
+  $('priorFields').disabled = false;
+  const options = launchApi.options;
+  if (!ok || !options?.point_lio_sources) {
+    $('priorSubmit').disabled = true;
+    result.textContent = '未连接到支持先验转换的调试服务，请重启调试服务后重试。';
+    return;
+  }
+  const names = Object.keys(options.point_lio_sources);
+  const preferred = $('exportName').value.trim() || $('launchMap').value;
+  fillSelect($('priorSource'), ['', ...names], { '': '请选择已保存的地图' });
+  $('priorSource').value = names.includes(preferred) ? preferred : names.length === 1 ? names[0] : '';
+  fillSelect($('priorModel'), options.robot_models, launchOptionLabels, 'legacy');
+  selectPriorSource();
+  result.textContent = names.length ? '' : '没有可转换的地图。请用 Point-LIO 建图，并以同一个名字保存二维地图和 PCD。';
+};
+$('priorSource').onchange = selectPriorSource;
+priorForm.oninput = () => {
+  $('priorResult').textContent = '';
+  updatePriorForm();
+};
+priorForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const result = $('priorResult');
+  const request = {
+    name: $('priorSource').value, output: $('priorName').value.trim(), mode: $('priorMode').value,
+    robot_model: $('priorModel').value, dongshao_mode: $('priorModel').value === 'dongshao' ? $('priorPose').value : 'normal',
+  };
+  $('priorFields').disabled = true;
+  result.textContent = '正在对齐栅格、校平地面并生成先验包…';
+  try {
+    const saved = await apiJson('/api/mapping/prior', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    });
+    result.textContent = priorSummary(saved);
+    await loadLaunchOptions();
+    $('priorPath').textContent = '';
+    $('priorSubmit').disabled = true;
+  } catch (err) {
+    result.textContent = `转换失败：${err.message}`;
+  } finally {
+    $('priorFields').disabled = false;
+  }
+};
+
+// 仿真建图可在线存栅格，完整 PCD 需等待 LIO 正常退出。
+const mapDialog = $('saveMappingDialog');
+const mapForm = $('saveMappingForm');
+function updateMapExport() {
+  const name = $('exportName').value.trim() || '地图名';
+  const available = launchApi.status?.mapping_cloud;
+  $('exportCloud').disabled = !available;
+  if (!available) $('exportCloud').checked = false;
+  const grid = $('exportGrid').checked, cloud = $('exportCloud').checked;
+  const pointLio = (launchApi.status?.config?.mapping_frontend || 'point_lio') === 'point_lio';
+  $('exportPriorRow').hidden = !pointLio;
+  $('exportPrior').disabled = !pointLio || !grid || !cloud;
+  if ($('exportPrior').disabled) $('exportPrior').checked = false;
+  const finishing = cloud && launchApi.status?.state === 'running';
+  $('exportPaths').textContent = [
+    grid && `maps/${name}/${name}.yaml  +  ${name}.pgm`,
+    cloud && `maps/pcd/${name}.pcd`,
+    $('exportPrior').checked && `maps/pcd/map_bundles/${name}/map.pcd`,
+  ].filter(Boolean).join('\n');
+  $('exportHint').textContent = finishing
+    ? '完整 PCD 在退出时写入。确认后将停车并结束本次仿真建图。'
+    : launchApi.status?.state === 'running' ? '只保存当前栅格快照，不中断建图。' : '导出最近一次仿真建图的结果。';
+  $('exportSubmit').textContent = finishing ? '保存并结束建图' : '保存';
+  $('exportSubmit').disabled = !grid && !cloud;
+}
+$('saveMapping').onclick = () => {
+  const session = launchApi.status?.mapping_session;
+  if (!session) return;
+  if (mapForm.dataset.session !== session) mapForm.reset();
+  mapForm.dataset.session = session;
+  $('exportResult').textContent = '';
+  updateMapExport();
+  mapDialog.showModal();
+  $('exportName').focus();
+};
+mapForm.oninput = () => {
+  $('exportResult').textContent = '';
+  updateMapExport();
+};
+mapForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const result = $('exportResult');
+  const request = {
+    name: $('exportName').value.trim(), session: mapForm.dataset.session,
+    map: $('exportGrid').checked, pcd: $('exportCloud').checked, prior: $('exportPrior').checked,
+  };
+  if (!request.name) { result.textContent = '请填写地图名。'; return; }
+  $('saveMapping').disabled = true;
+  $('exportFields').disabled = true;
+  result.textContent = request.prior ? '正在保存地图和点云，随后将对齐、校平并生成先验包…'
+    : request.pcd ? '正在保存，请等待点云写入完成…' : '正在保存地图…';
+  try {
+    const saved = await apiJson('/api/mapping/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    });
+    result.textContent = [saved.files.length && `已保存：\n${saved.files.join('\n')}`, priorSummary(saved), saved.warning].filter(Boolean).join('\n');
+    if (saved.files.length) {
+      if (request.map && request.pcd && saved.files.length === 2) $('exportGrid').checked = false;
+      await loadLaunchOptions();
+    }
+  } catch (err) {
+    result.textContent = `保存失败：${err.message}`;
+  } finally {
+    await refreshLaunchStatus();
+    $('saveMapping').disabled = false;
+    $('exportFields').disabled = false;
+    updateMapExport();
+  }
 };
 
 $('cleanupStack').onclick = async () => {
@@ -2289,6 +2454,7 @@ $('waypointStop').onclick = async () => {
 // Terminal log panel. Reads the launcher log and the per-step direct logs through the local service.
 const terminalApi = {
   logs: [],
+  userSelected: false,
   selected: '',
   offset: 0,
   text: '',
@@ -2351,8 +2517,13 @@ function renderTerminalOptions() {
       .join('');
     select.dataset.sig = sig;
   }
-  if (!logs.some((l) => l.id === terminalApi.selected)) {
-    const preferred = logs.find((l) => l.group === 'launcher') || logs[0];
+  // 建图的 RViz 与 SLAM 共用日志；等待本次启动写入，不能选到上一套导航的 RViz。
+  const launch = launchApi.status;
+  const slamLog = !terminalApi.userSelected && launch?.config?.mode === 'sim' &&
+    launch.config.task === 'mapping' && launch.started_at &&
+    logs.find((l) => l.group === 'sim' && l.id.endsWith('-SLAM.log') && l.mtime >= launch.started_at);
+  if ((slamLog && slamLog.id !== terminalApi.selected) || !logs.some((l) => l.id === terminalApi.selected)) {
+    const preferred = slamLog || logs.find((l) => l.group === 'launcher') || logs[0];
     terminalApi.selected = preferred.id;
     terminalApi.offset = 0;
     terminalApi.text = '';
@@ -2423,6 +2594,7 @@ async function pollTerminal(forceList = false) {
 }
 
 $('terminalFile').onchange = (e) => {
+  terminalApi.userSelected = true;
   terminalApi.selected = e.target.value;
   terminalApi.offset = 0;
   terminalApi.text = '';

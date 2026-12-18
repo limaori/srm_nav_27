@@ -696,6 +696,13 @@ class LiveCollector(Node):
             return
         version = int(time.time() * 1000)
         payload["version"] = version
+        payload["namespace"] = (self.selected_prefix or "").strip("/")
+        # 与栅格一起快照 SLAM 的动态校正，避免离线对齐在对称场地搜索到反方向。
+        tf = self.transforms.get(("map", "odom"))
+        if tf and not self.tf_static and time.monotonic() - self.tf_received < 1:
+            x, y, _, qx, qy, qz, qw = tf
+            yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+            payload["map_from_odom"] = [x, y, yaw]
         payload["ms"] = ms
         write_json_atomic(LIVE_MAP, payload)
         self.map_version = version

@@ -1,6 +1,8 @@
 """调试台回归：不启动 ROS 节点、不下发任务，文件写入仅使用临时目录。"""
+import base64
 import math
 import re
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -65,6 +67,28 @@ class LaunchModelTests(unittest.TestCase):
                 server.build_command(dict(mode='sim', task='mapping', world='arena',
                                           robot_model='dongshao', dongshao_mode='invalid'))
 
+    def test_sim_mapping_frontend_defaults_and_selection_are_forwarded(self):
+        with patch.object(server, 'available_worlds', return_value={'arena'}):
+            base = dict(mode='sim', task='mapping', world='arena')
+            default_command = server.build_command(base)
+            self.assertEqual(default_command[default_command.index('--lio-frontend') + 1], 'point_lio')
+            selected_command = server.build_command(dict(base, mapping_frontend='zlio'))
+            self.assertEqual(selected_command[selected_command.index('--lio-frontend') + 1], 'zlio')
+            with self.assertRaisesRegex(ValueError, '建图点云前端'):
+                server.build_command(dict(base, mapping_frontend='invalid'))
+
+    def test_live_mapping_frontend_matches_selected_frontend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(server, 'ensure_live_collector'), \
+                    patch.object(server, 'LIVE_JSON', Path(tmp) / 'missing.json'), \
+                    patch.object(server, '_running_locked', return_value=True), \
+                    patch.object(server, 'last_config', {
+                        'mode': 'sim', 'task': 'mapping', 'mapping_frontend': 'zlio'
+                    }):
+                payload = server.live_snapshot()
+        self.assertEqual(payload['launch']['mapping_frontend'], 'zlio')
+        self.assertEqual(payload['launch']['localization_frontend'], 'zlio')
+
     def test_explicit_localization_modes(self):
         with patch.object(server, 'available_maps', return_value={'arena'}):
             config = dict(mode='sim', task='navigation', map='arena')
@@ -78,6 +102,218 @@ class LaunchModelTests(unittest.TestCase):
                        'value="zloc_backend" selected', 'name="backendEnabled" checked',
                        'name="gazeboGui" checked'):
             self.assertIn(marker, page)
+
+
+class TeleopTests(unittest.TestCase):
+    def test_teleop_is_only_allowed_for_debug_sim_mapping(self):
+        with patch.object(server, "last_config", {"mode": "sim", "task": "mapping"}), \
+                patch.object(server, "proc", SimpleNamespace(pid=123)):
+            with patch.object(server, "_group_alive", return_value=True):
+                status = server.teleop_status()
+        self.assertTrue(status["allowed"])
+        self.assertEqual(status["namespace"], "red_standard_robot1")
+
+        with patch.object(server, "last_config", {"mode": "sim", "task": "navigation"}), \
+                patch.object(server, "proc", SimpleNamespace(pid=123)):
+            with patch.object(server, "_group_alive", return_value=True):
+                status = server.teleop_status()
+        self.assertFalse(status["allowed"])
+
+    def test_teleop_frame_allow_list(self):
+        with self.assertRaisesRegex(ValueError, "body 或 world"):
+            server.start_teleop("invalid")
+
+    def test_speed_allow_list(self):
+        for invalid in (True, False, -1, 0, 1.5, "2", None, 3):
+            with self.assertRaises(ValueError):
+                server.set_teleop_speed(invalid)
+        with patch.object(server, "_write_teleop_key") as write:
+            for speed, code in [(0.5, "7"), (1, "8"), (2, "9")]:
+                server.set_teleop_speed(speed)
+                write.assert_called_with(code, speed)
+                with self.assertRaises(ValueError):
+                    server.teleop_key(code)
+
+    def test_teleop_key_allow_list(self):
+        self.assertEqual(server.TELEOP_KEYS, frozenset("WASDQE123456 ."))
+        with self.assertRaises(ValueError):
+            server.teleop_key("x")
+        with self.assertRaises(ValueError):
+            server.teleop_key("ww")
+        with self.assertRaises(ValueError):
+            server.teleop_key("w")  # API requires explicit keydown/up protocol, never toggle.
+        for key in "WASDQE123456 .":
+            self.assertIn(key, server.TELEOP_KEYS)
+
+
+class MappingSaveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.maps = root / 'maps'
+        self.session = root / 'mapping-01'
+        self.session.mkdir()
+        self.grid = root / 'live-map.json'
+        self.req = dict(session=self.session.name, name='老哨兵_01', map=True, pcd=True)
+        self.payload = dict(frame='map', version=2000, namespace='red_standard_robot1',
+                            w=2, h=2, res=0.05, a=[-2, 1, 0],
+                            values_b64=base64.b64encode(bytes([255, 0, 100, 50])).decode())
+        server._atomic_write_json(self.grid, self.payload)
+        mocks = patch.multiple(server, MAP_ROOT=self.maps, PCD_DIR=self.maps / 'pcd',
+                              BUNDLE_DIR=self.maps / 'pcd/map_bundles', last_config=None,
+                              LIVE_MAP=self.grid, mapping_dir=self.session, mapping_ended=3,
+                              proc=None, proc_started=1)
+        mocks.start()
+        self.addCleanup(mocks.stop)
+        ns = patch.dict(server.os.environ, ROBOT_NS='red_standard_robot1')
+        ns.start()
+        self.addCleanup(ns.stop)
+        self.pcd = b'FIELDS x y z\nSIZE 4 4 4\nCOUNT 1 1 1\nPOINTS 1\nDATA binary\n' + bytes(12)
+
+    def test_grid_then_cloud_and_no_overwrite(self):
+        with patch.object(server, '_running_locked', return_value=True), patch.object(server, 'stop') as stop:
+            result = server.save_mapping(dict(self.req, pcd=False))
+            self.assertEqual(len(result['files']), 2)
+            with self.assertRaisesRegex(ValueError, '已存在'):
+                server.save_mapping(self.req)
+            stop.assert_not_called()
+        stem = self.maps / '老哨兵_01' / '老哨兵_01'
+        self.assertEqual(stem.with_suffix('.pgm').read_bytes(), b'P5\n2 2\n255\n' + bytes([0, 205, 205, 254]))
+        meta = server.yaml.safe_load(stem.with_suffix('.yaml').read_text())
+        self.assertEqual(meta['image'], '老哨兵_01.pgm')
+        self.assertEqual(meta['origin'], [-2, 1, 0])
+        (self.session / 'scans.pcd').write_bytes(self.pcd)
+        result = server.save_mapping(dict(self.req, map=False))
+        self.assertFalse(result['warning'])
+        self.assertEqual((self.maps / 'pcd/老哨兵_01.pcd').read_bytes(), self.pcd)
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            server.save_mapping(dict(self.req, map=False))
+
+    def test_invalid_request_or_grid_never_stops_mapping(self):
+        with patch.object(server, '_running_locked', return_value=True), patch.object(server, 'stop') as stop:
+            for change in [dict(name=''), dict(name='../a'), dict(name='pcd'), dict(name='/tmp'),
+                           dict(session='previous'), dict(map=False, pcd=False)]:
+                with self.assertRaises(ValueError):
+                    server.save_mapping(dict(self.req, **change))
+            for change in [dict(version=900), dict(version=4000), dict(namespace='other'),
+                           dict(values_b64='/////w==')]:
+                server._atomic_write_json(self.grid, dict(self.payload, **change))
+                with self.assertRaises(ValueError):
+                    server.save_mapping(self.req)
+            stop.assert_not_called()
+
+    def point_cloud(self):
+        cloud = (b'FIELDS x y z intensity normal_x normal_y normal_z curvature\n'
+                 b'SIZE 4 4 4 4 4 4 4 4\nPOINTS 1\nDATA binary\n' + bytes(32))
+        (self.session / 'scans.pcd').write_bytes(cloud)
+        return cloud
+
+    def test_point_lio_save_builds_checked_sim_bundle(self):
+        self.point_cloud()
+        server._atomic_write_json(self.grid, dict(self.payload, map_from_odom=[0.15, -0.2, math.pi / 2]))
+        calls = []
+        def run(label, argv, env, log):
+            calls.append(argv)
+            self.assertEqual(env['SRM27_ROBOT_MODEL'], 'legacy')
+            if '--out-bundle' not in argv:
+                return
+            tmp = argv[argv.index('--out-bundle') + 1]
+            (tmp / 'clouds').mkdir(parents=True)
+            (tmp / 'clouds/000000.pcd').write_bytes(self.pcd)
+            (tmp / 'map.pcd').write_bytes(self.pcd)
+            (tmp / 'keyframes.txt').write_text('# header\n0 1000 0 0 0 0 0 0 1\n')
+            import struct
+            (tmp / 'sc_descriptors.bin').write_bytes(
+                struct.pack('<4sIIBBiiddd', b'YXCS', 1, 1, 0, 0, 30, 90, 80, .6, .346388))
+
+        config = dict(mode='sim', robot_model='legacy', mapping_frontend='point_lio', world='rmul_slalom')
+        with patch.object(server, 'last_config', config), patch.object(server, '_prior_step', side_effect=run):
+            saved = server.save_mapping(dict(self.req, prior=True))
+        self.assertIsNone(saved['warning'])
+        self.assertEqual(saved['keyframes'], 1)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][calls[0].index('--level-mount') + 1], 'on')
+        self.assertGreater(float(calls[0][calls[0].index('--mount-rpy') + 1]), 0)
+        self.assertIn('--no-search', calls[0])
+        self.assertIn('--yaw=90.0', calls[0])
+        self.assertIn('--simulation', calls[-1])
+        name = self.req['name']
+        self.assertEqual(server.point_lio_sources()[name]['world'], 'rmul_slalom')
+        self.assertEqual(server._default_zloc_map(name), saved['bundle'])
+        scene = self.maps / 'rmul_slalom/simulation/sim.yaml'
+        scene.parent.mkdir(parents=True)
+        scene.write_text('world: rmul_slalom')
+        command = server.build_command(dict(mode='sim', task='navigation', map=name,
+                                            backend_optimization='prior', zloc_prior_map=saved['bundle']))
+        self.assertEqual(command[command.index('--sim-config') + 1], str(scene))
+        self.assertIn('--zloc-map', command)
+        self.assertEqual(command[command.index('-w') + 1], 'rmul_slalom')
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            server.build_mapping_prior(dict(config, name=name))
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            server.build_mapping_prior(dict(config, mode='real', name=name, output='另一份'))
+
+    def test_failed_conversion_keeps_original_files_and_allows_retry(self):
+        cloud = self.point_cloud()
+        config = dict(mode='sim', mapping_frontend='point_lio', robot_model='legacy')
+        with patch.object(server, 'last_config', config), patch.object(
+                server, '_prior_step', side_effect=ValueError('对齐失败')):
+            saved = server.save_mapping(dict(self.req, prior=True))
+        self.assertIn('对齐失败', saved['warning'])
+        self.assertEqual(len(saved['files']), 3)
+        self.assertEqual((server.PCD_DIR / '老哨兵_01.pcd').read_bytes(), cloud)
+        self.assertIn(self.req['name'], server.point_lio_sources())
+        self.assertFalse(list(server.PCD_DIR.glob('.prior-*')))
+        self.assertFalse(list(server.BUNDLE_DIR.iterdir()))
+        with patch.object(server, '_prior_step') as step, self.assertRaisesRegex(ValueError, '先验包不完整'):
+            server.build_mapping_prior(dict(config, name=self.req['name']))
+        self.assertEqual(step.call_count, 3)
+        self.assertFalse(list(server.BUNDLE_DIR.iterdir()))
+
+    def test_prior_rejects_wrong_frontend_partial_save_and_bad_paths(self):
+        with patch.object(server, 'last_config', dict(mode='sim', mapping_frontend='zlio')), \
+                patch.object(server, 'stop') as stop:
+            with self.assertRaisesRegex(ValueError, 'Point-LIO'):
+                server.save_mapping(dict(self.req, prior=True))
+            stop.assert_not_called()
+        req = dict(mode='sim', name=self.req['name'], robot_model='legacy')
+        with patch.object(server, 'last_config', req), self.assertRaises(ValueError):
+            server.save_mapping(dict(self.req, prior=True, map=False))
+        (self.session / 'scans.pcd').write_bytes(self.pcd)
+        server.save_mapping(self.req)
+        self.assertFalse(server.point_lio_sources())
+        with patch.object(server, '_prior_step') as step:
+            for changes in [{}, dict(name='../test'), dict(output='/tmp/x'), dict(output='..'),
+                            dict(mode='unknown'), dict(robot_model='bad'), dict(dongshao_mode='bad')]:
+                with self.assertRaises(ValueError):
+                    server.build_mapping_prior(dict(req, **changes))
+            with patch.object(server, '_running_locked', return_value=True), self.assertRaisesRegex(ValueError, '停止'):
+                server.build_mapping_prior(req)
+            step.assert_not_called()
+
+    def test_historical_point_lio_uses_real_mount_and_checks_pgm(self):
+        self.point_cloud()
+        server.save_mapping(self.req)
+        req = dict(name=self.req['name'], robot_model='legacy', mode='real', output='实车先验')
+        with patch.object(server, '_prior_step') as step, self.assertRaisesRegex(ValueError, '先验包不完整'):
+            server.build_mapping_prior(req)
+        first, last = step.call_args_list[0].args[1], step.call_args_list[-1].args[1]
+        self.assertLess(float(first[first.index('--mount-rpy') + 1]), 0)
+        self.assertNotIn('--no-search', first)
+        self.assertNotIn('--simulation', last)
+        self.assertEqual(last[last.index('--sensor-z') + 1], '0.2966')
+        (self.maps / '老哨兵_01/老哨兵_01.yaml').write_text('image: ../../outside.pgm')
+        self.assertFalse(server.point_lio_sources())
+        with self.assertRaisesRegex(ValueError, 'PGM'):
+            server.build_mapping_prior(req)
+
+    def test_incomplete_cloud_preserves_grid_and_reports_partial_result(self):
+        (self.session / 'scans.pcd').write_bytes(self.pcd[:-1])
+        result = server.save_mapping(self.req)
+        self.assertEqual(len(result['files']), 2)
+        self.assertIn('不完整', result['warning'])
+        self.assertFalse((self.maps / 'pcd/老哨兵_01.pcd').exists())
 
 
 class WaypointTests(unittest.TestCase):
@@ -154,6 +390,25 @@ class CollectorTests(unittest.TestCase):
         grid.info.origin.position.x = 1.0
         self.assertNotEqual(first, collector.grid_signature(collector.grid_payload(grid)))
         self.assertNotIn('values_b64', collector.grid_geometry(grid))
+
+    def test_map_snapshot_carries_only_fresh_slam_transform(self):
+        from nav_msgs.msg import OccupancyGrid
+        collector = object.__new__(live.LiveCollector)
+        collector.selected_prefix = '/red_standard_robot1'
+        collector.last_map_sig = ('map', 1, 1, 0.05)
+        collector.record_hook = lambda *args: None
+        collector.transforms = {('map', 'odom'): (1, 2, 0, 0, 0, 0, 1)}
+        grid = OccupancyGrid()
+        grid.info.width = grid.info.height = 1
+        grid.info.resolution = 0.05
+        grid.data = [100]
+        for static, age in [(False, 0), (False, 3), (True, 0)]:
+            collector.tf_static, collector.tf_received = static, time.monotonic() - age
+            with patch.object(live, 'write_json_atomic') as write:
+                collector.handle_map(grid, 42)
+            payload = write.call_args.args[1]
+            expected = [1, 2, 0] if not static and not age else None
+            self.assertEqual(payload.get('map_from_odom'), expected)
 
     def test_mode_not_inferred_from_wheel_feedback(self):
         collector = object.__new__(live.LiveCollector)

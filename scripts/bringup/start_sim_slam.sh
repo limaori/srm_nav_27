@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================
-# 仿真 SLAM 建图一键启动（Gazebo 世界 → Point-LIO 建 3D 点云 + slam_toolbox 建 2D 栅格）
+# 仿真 SLAM 建图一键启动（Gazebo → Point-LIO / ZLIO → slam_toolbox 建 2D 栅格）
 #
 # 链路（详见 srm27_nav_bringup/launch/sim_slam_launch.py 的注释）:
 #   Gazebo gpu_lidar ─bridge─► livox/lidar ─ign_sim_pointcloud_tool─► velodyne_points
@@ -8,6 +8,7 @@
 #                              ▼
 #                          Point-LIO ──► odom->base_link（经 loam_interface + sensor_scan_generation）
 #                              └────────► 3D 点云地图: ~/srm_nav_27_data/generated_pcd/point_lio/scans.pcd（退出时落盘）
+#                          ZLIO ──► zlio_bridge ──► sensor_scan_generation
 #                          slam_toolbox ──► 2D 栅格 map（另存 pgm/yaml）
 #
 # 用法:
@@ -29,11 +30,8 @@
 #   -w, --world <name>     rmuc_2027（默认）/ rmul_2027 / 2024–2025 场地 / srm_empty
 #   --chassis-spin [rad/s] 底盘恒速自转，不给数值时默认 2.0 rad/s（负值=反向）。
 #                          **不加这个参数 = 底盘不转**（默认行为）。
-#                          建图栈里没有 MINCO（rotation_cmd 无人订阅），所以脚本把
-#                          恒速 wz 注入 fakeyaw 链入口 cmd_vel_nav_fake：
-#                          cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body
-#                          → srm_cmd_mux → cmd_vel_sim → Gazebo（与导航下发同一条链）。
-#                          停转: SPIN_CMD_TOPIC=/<ns>/cmd_vel_nav_fake scripts/manual/spin_control.sh off
+#                          rotation_cmd → srm_cmd_mux → cmd_vel_sim → Gazebo。
+#                          停转: SPIN_CMD_TOPIC=/<ns>/rotation_cmd scripts/manual/spin_control.sh off
 #   --no-chassis-spin      等价于 --chassis-spin 0（显式关掉，覆盖环境变量）。
 #   --gimbal-spin [rad/s]  云台恒速自转，不给数值时默认 -1.0 rad/s（负值=反向）。
 #                          **不加这个参数 = 云台不转**（默认行为）。
@@ -43,6 +41,7 @@
 #       --robot-model legacy|cos|dongshao  老哨兵（默认）、COS 哨兵或洞哨
 #   --gui / --no-gui       Gazebo 是否带 GUI (默认开启)
 #   --rviz / --no-rviz     是否启动 RViz (默认启动)
+#   --lio-frontend <name>  点云建图前端: point_lio（默认）/ zlio
 #   --params <路径>        用别的参数文件 (默认 config/simulation/nav2_params_srm.yaml)
 #   --no-clean             跳过启动前的 kill_gzb/kill_nav/kill_rviz
 #   -o, --out <目录>       --collect 的输出目录 (默认 <工作空间>/maps/pcd)
@@ -53,7 +52,7 @@
 # 环境变量:
 #   --min-free-gb <数值>   启动前要求的最小可用内存（GB），默认 3；0 = 不检查
 #   CHASSIS_SPIN_WZ / GIMBAL_SPIN_WZ   等价于两个自转参数的数值形式
-#   CHASSIS_SPIN_READY_TIMEOUT         等 fake_vel_transform 上线的最长秒数 (默认 120)
+#   CHASSIS_SPIN_READY_TIMEOUT         等待 rotation_cmd 订阅者的最长秒数 (默认 120)
 #   PREKILL=0              等价于 --no-clean
 #   DRY_RUN=1              只打印命令
 #   TERMINAL               终端程序 (默认 gnome-terminal)
@@ -63,9 +62,13 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# Point-LIO links PCL 1.12, whose libpcl_io needs libusb_set_option. The Hikrobot
+# MVS SDK prepends an older libusb without that symbol, making pointlio_mapping
+# exit 127 before it can publish odometry/TF; sanitize this launcher and children.
+. "$SCRIPT_DIR/../lib/srm_lib_path_guard.sh"
 WS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DATA_DIR="${SRM27_DATA_DIR:-$HOME/srm_nav_27_data}"
-PCD_DATA_DIR="$DATA_DIR/generated_pcd/point_lio"
+PCD_DATA_DIR="${SRM27_SIM_MAPPING_DIR:-$DATA_DIR/generated_pcd/point_lio}"
 export SRM27_PCD_DIR="$PCD_DATA_DIR"
 mkdir -p "$PCD_DATA_DIR"
 
@@ -93,10 +96,10 @@ GIMBAL_SPIN_WZ="${GIMBAL_SPIN_WZ:-}"
 [ -n "$GIMBAL_SPIN_WZ" ] && GIMBAL_SPIN_GIVEN=1
 GIMBAL_SPIN_GIVEN="${GIMBAL_SPIN_GIVEN:-0}"
 GIMBAL_SPIN_DEFAULT="-1.0"
-# 等 fake_vel_transform 上线（订阅 cmd_vel_nav_fake）的最长秒数。
+# 等待 rotation_cmd 订阅者的最长秒数。
 CHASSIS_SPIN_READY_TIMEOUT="${CHASSIS_SPIN_READY_TIMEOUT:-120}"
-# 建图栈没有 MINCO，自转请求从 fakeyaw 链入口注入（见文件头）。
-CHASSIS_SPIN_TOPIC="/${ROBOT_NS}/cmd_vel_nav_fake"
+# 建图栈没有 MINCO，自转请求从 rotation_cmd 输入注入（见文件头）。
+CHASSIS_SPIN_TOPIC="/${ROBOT_NS}/rotation_cmd"
 
 # Point-LIO 通过运行期 SRM27_PCD_DIR 落盘（见 point_lio/src/laserMapping.cpp）
 PCD_SRC="$PCD_DATA_DIR/scans.pcd"
@@ -121,10 +124,12 @@ is_spin_rate() {
 }
 
 ROBOT_MODEL=""
+LIO_FRONTEND="point_lio"
 DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
+    --lio-frontend) LIO_FRONTEND="${2:?--lio-frontend 需要 point_lio 或 zlio}"; shift 2 ;;
     --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     -w|--world)   WORLD="${2:?--world 需要世界名}"; shift 2 ;;
     --gui)        USE_GUI="true"; shift ;;
@@ -158,6 +163,12 @@ while [ $# -gt 0 ]; do
     *)            die "未知参数: $1（--help 看用法）" ;;
   esac
 done
+case "$LIO_FRONTEND" in
+  point_lio) frontend_pkgs=(point_lio loam_interface) ;;
+  zlio) frontend_pkgs=(frontend srm27_localization_adapter) ;;
+  *) die "--lio-frontend 只支持 point_lio 或 zlio: $LIO_FRONTEND" ;;
+esac
+
 source "$SCRIPT_DIR/robot_model.sh"
 select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
@@ -201,7 +212,7 @@ require_pkg_from_ws() {
 if [ "$ACTION" = "start" ] && [ "$DRY_RUN" != "1" ]; then
   [ -f "$WS_DIR/install/setup.bash" ] || die "未找到 $WS_DIR/install/setup.bash，请先构建工作区"
   for _pkg in srm27_gazebo_simulator srm27_nav_bringup srm27_nav_tools \
-    srm27_chassis_control ign_sim_pointcloud_tool point_lio loam_interface \
+    srm27_chassis_control ign_sim_pointcloud_tool "${frontend_pkgs[@]}" \
     sensor_scan_generation terrain_analysis terrain_analysis_ext \
     pointcloud_to_laserscan srm27_nav_plugins srm27_costmap_plugins \
     srm27_nav_behavior_plugins srm27_omni_pid_controller; do
@@ -211,6 +222,7 @@ fi
 
 # ---------------------------------------------------------------- --collect
 if [ "$ACTION" = "collect" ]; then
+  [ "$LIO_FRONTEND" = point_lio ] || die "--collect 只用于 Point-LIO 的 scans.pcd"
   [ -f "$PCD_SRC" ] || die "找不到点云文件: $PCD_SRC
   它只在 Point-LIO **正常退出** 时才会生成 —— 建图结束后要 Ctrl-C 掉 slam 那个标签页，
   看到 'current scan saved to ...' 之类的日志再回来收。"
@@ -265,6 +277,8 @@ open_term() {
     local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
     echo "[direct] $title -> $direct_log_file"
     bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
+    direct_pid=$!
+    direct_log=$direct_log_file
     return 0
   fi
   "$TERMINAL" --tab --title="$title" -- bash -c "$full_cmd"
@@ -310,7 +324,7 @@ check_memory() {
 check_memory
 
 # 上次的 scans.pcd 先挪走，免得这次没落盘时 --collect 收错文件
-if [ "$DRY_RUN" != "1" ] && [ -f "$PCD_SRC" ]; then
+if [ "$LIO_FRONTEND" = point_lio ] && [ "$DRY_RUN" != "1" ] && [ -f "$PCD_SRC" ]; then
   BAK="${PCD_SRC%.pcd}.prev_$(date +%H%M%S).pcd"
   mv -f "$PCD_SRC" "$BAK" 2>/dev/null && log "[提示] 旧点云已备份为: $BAK"
 fi
@@ -320,11 +334,12 @@ log "========== SRM27 仿真 SLAM 建图 (世界: ${WORLD:-默认场地}) ======
 log "工作空间  : $WS_DIR"
 log "参数文件  : $PARAMS_FILE"
 log "Gazebo GUI: $USE_GUI      RViz: $USE_RVIZ"
-log "点云落盘  : $PCD_SRC"
+log "建图前端  : $LIO_FRONTEND"
+[ "$LIO_FRONTEND" = point_lio ] && log "点云落盘  : $PCD_SRC"
 if awk -v v="$CHASSIS_SPIN_WZ" 'BEGIN{ exit (v == 0) ? 0 : 1 }'; then
   log "底盘自转  : 关 (默认; 要转加 --chassis-spin [rad/s], 缺省 2.0)"
 else
-  log "底盘自转  : ${CHASSIS_SPIN_WZ} rad/s (注入 ${CHASSIS_SPIN_TOPIC} -> fake_vel_transform -> mux)"
+  log "底盘自转  : ${CHASSIS_SPIN_WZ} rad/s (注入 ${CHASSIS_SPIN_TOPIC} -> srm_cmd_mux)"
 fi
 if awk -v v="$GIMBAL_SPIN_WZ" 'BEGIN{ exit (v == 0) ? 0 : 1 }'; then
   log "云台自转  : 关 (默认; 要转加 --gimbal-spin [rad/s], 缺省 -1.0)"
@@ -334,27 +349,25 @@ fi
 log ""
 
 # 云台转速必须传给这里：Gazebo 是单独一条命令拉起的，漏了就一直用 launch 默认值。
-GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ}"
+GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ} velocity_command_frame:=chassis odom_link:=base_link gimbal_driver:=system"
 RVIZ_ARG=""
 [ "$USE_RVIZ" = "False" ] && RVIZ_ARG=" rviz:=false"
-SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\"${RVIZ_ARG}"
+SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\" mapping_frontend:=${LIO_FRONTEND}${RVIZ_ARG}"
 
 log "[1/4] Gazebo 世界 + 车 + 传感器桥..."
 open_term "SRM27 建图-Gazebo" "$GAZEBO_CMD"
+gazebo_pid=${direct_pid:-}
 
 if [ "$DRY_RUN" != "1" ]; then
   log "[提示] 等 Gazebo 起来（约 8 s）再拉建图栈..."
   sleep 8
 fi
 
-log "[2/4] 建图栈: Point-LIO + loam_interface + sensor_scan_generation + slam_toolbox + RViz..."
+log "[2/4] 建图栈: $LIO_FRONTEND + sensor_scan_generation + slam_toolbox (RViz=$USE_RVIZ)..."
 open_term "SRM27 建图-SLAM" "$SLAM_CMD"
 
 # ---------- 底盘自转（小陀螺）----------
-# 建图栈里**没有 MINCO**：rotation_cmd 只被 MINCO 订阅，往那儿发没人听。所以改从
-# fakeyaw 链入口注入恒速 wz —— 与导航下发命令走的是同一条链：
-#   cmd_vel_nav_fake -> fake_vel_transform -> cmd_vel_nav_body -> srm_cmd_mux
-#     -> cmd_vel_sim -> 速度适配器 -> Gazebo
+# 自转独立走 rotation_cmd，平移走 cmd_vel_nav，两者由 srm_cmd_mux 合成。
 # 与手动方式等价（同一发布器、同一 PID 文件）:
 #   SPIN_CMD_TOPIC=<topic> scripts/manual/spin_control.sh on <rad/s> | off | status
 # 没给 --chassis-spin 时这里什么都不做（默认不转）。
@@ -366,10 +379,10 @@ else
     log "[提示] 请求 ${CHASSIS_SPIN_WZ} rad/s 超过 mux 的 wz_max（speed_limits.yaml 当前 6.0），实际执行会被限幅。" >&2
   fi
   if [ "$DRY_RUN" = "1" ]; then
-    log "--- [dry-run] 底盘自转: 等 ${CHASSIS_SPIN_TOPIC} 有订阅者(fake_vel_transform)后执行"
+    log "--- [dry-run] 底盘自转: 等 ${CHASSIS_SPIN_TOPIC} 有订阅者(srm_cmd_mux)后执行"
     log "SRM27_WS_DIR='$WS_DIR' SPIN_CMD_TOPIC='$CHASSIS_SPIN_TOPIC' SPIN_MAX_WZ='$chassis_spin_abs' '$SCRIPT_DIR/../manual/spin_control.sh' on '$CHASSIS_SPIN_WZ'"
   else
-    log "[3/4] 底盘自转: 等 fake_vel_transform 上线（${CHASSIS_SPIN_TOPIC} 有订阅者，最长 ${CHASSIS_SPIN_READY_TIMEOUT}s）..."
+    log "[3/4] 底盘自转: 直接使用 rotation_cmd（${CHASSIS_SPIN_TOPIC} 有订阅者，最长 ${CHASSIS_SPIN_READY_TIMEOUT}s）..."
     spin_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
     spin_subs=""
     while [ "$(date +%s)" -lt "$spin_deadline" ]; do
@@ -381,7 +394,7 @@ else
       sleep 2
     done
     if [ -z "$spin_subs" ] || [ "$spin_subs" = "0" ]; then
-      log "[警告] ${CHASSIS_SPIN_READY_TIMEOUT}s 内没等到 ${CHASSIS_SPIN_TOPIC} 的订阅者（fake_vel_transform 还没起来？）" >&2
+      log "[警告] ${CHASSIS_SPIN_READY_TIMEOUT}s 内没等到 ${CHASSIS_SPIN_TOPIC} 的订阅者（srm_cmd_mux 还没起来？）" >&2
       log "       仍会启动发布器：等它上线后请求会自动被消费。" >&2
     fi
     if SRM27_WS_DIR="$WS_DIR" SPIN_CMD_TOPIC="$CHASSIS_SPIN_TOPIC" SPIN_MAX_WZ="$chassis_spin_abs" \
@@ -397,21 +410,25 @@ log "[4/4] 操作指引"
 log ""
 cat <<'TIPS'
 驱动车走一圈（建图要靠运动把扫描环补成面）：
-  ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-      --ros-args -r cmd_vel:=/red_standard_robot1/cmd_vel_sim
+  从调试台启动仿真建图后，点“键盘控制”，保持独立小窗有焦点，等待“已启用”。
+  按住 WASD/方向键移动（默认固定场地方向，可切换跟随车头），Q/E 自转，空格或失焦停车。
+  键盘控制只在调试台启动的仿真建图任务中开放；不要直接向 cmd_vel_sim（mux 输出）发布速度。
 
 确认里程计和地图在动：
   ros2 topic hz   /red_standard_robot1/odometry
   ros2 topic echo /red_standard_robot1/odometry --once
   ros2 topic echo /red_standard_robot1/map --once --field info
 
-建图结束（关键：必须让 Point-LIO 正常退出，它才会把点云写盘）：
-  1) 在 "SRM27 建图-SLAM" 标签页按 Ctrl-C，等它打印保存日志；
-  2) 回到这里执行：
-       ./scripts/bringup/start_sim_slam.sh --collect --name rmuc_2025
-     或直接看它在哪：
-       ls -lh ~/srm_nav_27_data/generated_pcd/point_lio/scans.pcd
-
+TIPS
+if [ -n "${SRM27_SIM_MAPPING_DIR:-}" ]; then
+  log "调试台点“保存地图 / PCD”命名导出，勾选 PCD 将正常结束建图。"
+elif [ "$LIO_FRONTEND" = point_lio ]; then
+  log "结束建图时正常停止 Point-LIO，等点云落盘后再执行："
+  log "  ./scripts/bringup/start_sim_slam.sh --collect --name ${WORLD}"
+else
+  log "ZLIO 建图不生成 Point-LIO 的 scans.pcd，请勿用 --collect 收取旧点云。"
+fi
+cat <<'TIPS'
 保存 2D 栅格地图（可选，slam_toolbox 的 map_saver）：
   ros2 service call /red_standard_robot1/map_saver/save_map nav2_msgs/srv/SaveMap \
     "{map_topic: map, map_url: $(pwd)/maps/simulation/rmuc_2025_slam, \
@@ -421,12 +438,20 @@ cat <<'TIPS'
   ./scripts/bringup/kill_gzb.sh && ./scripts/bringup/kill_rviz.sh
 TIPS
 log ""
-log "点云地图怎么在 RViz 里看:"
-log "  ./scripts/bringup/start_sim_slam.sh --view maps/pcd/rmuc_2025.pcd"
-log "  再开一个 RViz，Fixed Frame 设 map，加 PointCloud2，Topic 选 /cloud_pcd"
-
 # ---------- direct 模式：脚本作为宿主托管全部子进程 ----------
 if [ "$OPEN_MODE" = "direct" ] && [ "$DRY_RUN" != "1" ]; then
   echo "[direct] 宿主模式：本脚本保持运行以托管子进程；结束建图 = 结束本脚本（或其进程组）。"
-  wait
+  # 任一 launch 退出即向调试台报告，不能让仅存的 Gazebo 掩盖 SLAM 启动失败。
+  wait -n -p finished "$gazebo_pid" "$direct_pid"
+  rc=$?
+  if [ "${finished:-}" = "$direct_pid" ]; then
+    echo "[错误] 建图栈退出 (rc=$rc)：$direct_log" >&2
+    tail -n 15 "$direct_log" >&2
+    kill -TERM "$gazebo_pid" 2>/dev/null || true
+  else
+    echo "[错误] Gazebo 退出 (rc=$rc)，结束建图。" >&2
+    kill -INT "$direct_pid" 2>/dev/null || true
+  fi
+  [ "$rc" -ne 0 ] || rc=1
+  exit "$rc"
 fi

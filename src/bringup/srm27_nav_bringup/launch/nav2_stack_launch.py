@@ -376,7 +376,7 @@ def generate_launch_description():
         default_value="point_lio",
         description=(
             "里程计前端: point_lio (默认, 旧行为) 或 zlio。"
-            "zlio 需要 use_lio_odometry:=True，且会同时起 zlio_bridge；"
+            "zlio 需要 use_lio_odometry:=True 或 slam:=True，且会同时起 zlio_bridge；"
             "回退方式就是改回 point_lio（方案 §9 的三级回退之一）"
         ),
     )
@@ -501,6 +501,16 @@ def generate_launch_description():
                     "autostart": autostart,
                     "use_respawn": use_respawn,
                     "params_file": params_file,
+                    "mapping_frontend": odometry_frontend,
+                    "zlio_config": zlio_config,
+                    "zlio_input_type": zlio_input_type,
+                    "zlio_lidar_topic": zlio_lidar_topic,
+                    "zlio_imu_topic": zlio_imu_topic,
+                    "zlio_point_time_field": zlio_point_time_field,
+                    "zlio_point_time_scale": zlio_point_time_scale,
+                    "zlio_point_time_absolute": zlio_point_time_absolute,
+                    "zlio_imu_acceleration_scale": zlio_imu_acceleration_scale,
+                    "zlio_body_frame": zlio_body_frame,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -627,17 +637,10 @@ def generate_launch_description():
             raise RuntimeError(
                 f"odometry_frontend 只支持 point_lio / zlio，收到 '{frontend}'"
             )
-        if frontend != "zlio":
-            return []
         truthy = ("1", "true", "yes", "on")
         lio = str(
             context.launch_configurations.get("use_lio_odometry", "False")
         ).strip().lower()
-        if lio not in truthy:
-            raise RuntimeError(
-                "odometry_frontend:=zlio 需要 use_lio_odometry:=True："
-                "ZLIO 只在纯 LIO 链路（--lio）启用；--gicp 支持见方案 §10（尚未接入）"
-            )
         slam = str(
             context.launch_configurations.get("slam", "False")
         ).strip().lower()
@@ -650,12 +653,9 @@ def generate_launch_description():
                 "slam 链路走 nav2_slam_launch.py，由 slam_toolbox 发 map->odom，"
                 "backend 模式不经过 localization_launch（同上：不能有两个 map->odom 所有者）"
             )
-        if slam in truthy:
+        if frontend == "zlio" and lio not in truthy and slam not in truthy:
             raise RuntimeError(
-                "odometry_frontend:=zlio 与 slam:=True 暂不兼容："
-                "slam 链路走 nav2_slam_launch.py，不经过 localization_launch，"
-                "zlio/zlio_bridge 不会被启动（方案 §10）。"
-                "建图请显式加 odometry_frontend:=point_lio（sim_slam_launch.py 已经这么做）"
+                "odometry_frontend:=zlio 需要 use_lio_odometry:=True 或 slam:=True"
             )
         return []
 

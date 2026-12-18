@@ -1830,3 +1830,96 @@ summary {
   .evalMetrics { grid-template-columns: 1fr; gap: 5px; }
   .evalMetric b { display: inline; font-size: 16px; margin-left: 10px; }
 }
+/* 仿真建图：浮窗和独立窗口共用同一个控制面板。 */
+#teleopDialog {
+  position: fixed;
+  z-index: 10;
+  width: min(344px, 100vw);
+  max-height: 100vh;
+  overflow: auto;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 36px #112a4033;
+  outline: none;
+}
+#teleopHandle {
+  position: sticky;
+  top: 0;
+  padding: 10px 12px;
+  gap: 6px;
+  background: #f4f8fc;
+  border-bottom: 1px solid var(--line);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+#teleopHandle:active { cursor: grabbing; }
+#teleopTitle { margin-right: auto; font-size: 14px; }
+#teleopTitle::before { content: '⠿'; margin-right: 6px; color: var(--muted); }
+.teleopDetached #teleopDialog { position: static; width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+.teleopDetached #teleopHandle { cursor: default; }
+.teleopDetached #teleopTitle::before { content: none; }
+.teleopPad { padding: 12px; }
+.teleopState {
+  padding: 8px 10px;
+  border-radius: 7px;
+  color: #81500a;
+  background: #fff5dd;
+  font-size: 13px;
+}
+.teleopState.online { color: #006b5e; background: #e3f7ef; }
+.teleopFrame { margin-top: 7px; gap: 4px; flex-wrap: wrap; }
+#teleopFrame { padding: 4px 6px; border-radius: 5px; color: var(--blue); background: #edf4ff; font-size: 12px; }
+#teleopTruth { font: 12px/1.5 var(--mono); }
+.teleopDetached .teleopPad { padding: 8px 10px; }
+.teleopDetached .teleopKeys button { min-height: 46px; }
+.teleopDetached .teleopKeys { margin: 7px 0; }
+.teleopDetached #teleopHandle { padding: 6px 10px; }
+.teleopDetached .teleopActions { margin-bottom: 4px; }
+.teleopKeys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 10px 0;
+}
+.teleopKeys button {
+  min-height: 54px;
+  border: 1px solid #cbd9e5;
+  border-radius: 8px;
+  background: #f7fbff;
+  font-weight: 700;
+  user-select: none;
+  touch-action: none;
+  transition: none;
+}
+.teleopKeys small { display: block; font-size: 11px; font-weight: 400; }
+.teleopKeys button.held { background: var(--blue); border-color: var(--blue); color: white; }
+.teleopKeys button.held small { color: white; }
+.teleopActions { margin-bottom: 8px; }
+#teleopStop {
+  flex: 1;
+  padding: 7px;
+  border-radius: 7px;
+  background: #fff1ef;
+  color: var(--red);
+  font-weight: 600;
+}
+#teleopStop:hover { background: #ffe2df; }
+.teleopSpeeds { display: flex; gap: 6px; margin-top: 7px; }
+.teleopSpeeds button { flex: 1; padding: 5px; font-size: 13px; border-radius: 6px; background: #eef3f8; }
+.teleopSpeeds button[aria-pressed=true] { color: white; background: var(--blue); font-weight: 600; }
+#exportFields, #priorFields { margin: 0; padding: 0; min-width: 0; border: 0; }
+#exportName, #priorName { display: block; margin-top: 7px; width: 100%; border: 1px solid #cbd9e5; padding: 10px; border-radius: 7px; }
+#exportFields .checkGrid { margin-top: 16px; }
+#exportPaths, #exportResult, #priorPath, #priorResult { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+#exportPaths, #priorPath { margin: 10px 0 16px; color: var(--muted); font: 13px/1.65 var(--mono); }
+#exportHint { color: #81500a; font-size: 13px; }
+#exportSubmit { flex: none; }
+#exportResult:not(:empty), #priorResult:not(:empty) { margin-top: 12px; padding: 10px; border-radius: 6px; background: #edf5ff; }
+#exportPriorRow { grid-column: 1 / -1; }
+#priorDialog, #saveMappingDialog { width: min(620px, 94vw); }
+#priorFields .launchGrid { margin: 16px 0; }
+#priorFields > .flex { margin-top: 12px; gap: 10px; }
+#priorSubmit { flex: none; }
+#priorSource { display: block; margin-top: 7px; }

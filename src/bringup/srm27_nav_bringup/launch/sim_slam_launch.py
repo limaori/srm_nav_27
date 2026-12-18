@@ -5,7 +5,7 @@
 本文件本身很薄：把 ``nav_srm_simulation_launch.py`` 固定成 ``slam:=True``，
 并把 RViz 配置和世界名透传下去。真正的建图节点都在下面这条链路里：
 
-  * ``nav2_slam_launch.py`` 起 **Point-LIO**（里程计 + 3D 建图）、slam_toolbox
+  * ``nav2_slam_launch.py`` 起 **Point-LIO 或 ZLIO**（里程计）、slam_toolbox
     （2D 栅格）、map_saver_server、pointcloud_to_laserscan；
   * ``navigation_launch.py`` 起 loam_interface / sensor_scan_generation
     （在 has_odometry_source 为真时把 publish_tf 置 True，发布 odom -> base_link）。
@@ -14,7 +14,8 @@ Point-LIO 退出时把累积点云落盘为 ``scans.pcd``，默认写入运行�
 ``~/srm_nav_27_data/generated_pcd/point_lio``；入口脚本通过运行期 ``SRM27_PCD_DIR`` 指定该目录。
 用 ``./scripts/bringup/start_sim_slam.sh --collect`` 把它收走。
 
-完整链路：
+ZLIO 用 zlio_bridge 替代 Point-LIO + loam_interface，输出相同的 registered_scan 和
+lidar_odometry，不生成 scans.pcd。Point-LIO 链路：
 
     Gazebo gpu_lidar ──bridge──> livox/lidar ──ign_sim_pointcloud_tool──> velodyne_points
                                                   livox/imu ─────────────────┤
@@ -35,7 +36,7 @@ Point-LIO 退出时把累积点云落盘为 ``scans.pcd``，默认写入运行�
 
 用法：
     ros2 launch srm27_nav_bringup sim_slam_launch.py
-    ros2 launch srm27_nav_bringup sim_slam_launch.py save_pcd:=false
+    ros2 launch srm27_nav_bringup sim_slam_launch.py mapping_frontend:=zlio
     ros2 launch srm27_nav_bringup sim_slam_launch.py rviz:=false
 """
 
@@ -59,6 +60,7 @@ def generate_launch_description():
     rviz = LaunchConfiguration("rviz")
     rviz_config_file = LaunchConfiguration("rviz_config_file")
     chassis_control = LaunchConfiguration("start_chassis_control")
+    mapping_frontend = LaunchConfiguration("mapping_frontend")
 
     # 1) Nav2 + 建图栈（slam:=True），Gazebo 不在这里起
     slam_stack = IncludeLaunchDescription(
@@ -73,12 +75,14 @@ def generate_launch_description():
             "params_file": params_file,
             "slam": "True",
             "use_pcd_localization": "False",
-            "use_lio_odometry": "False",
-            # 建图/SLAM 链路固定 Point-LIO：nav2_slam_launch.py 自己起 point_lio，
-            # 不经过 localization_launch，所以 ZLIO 在这里起不来（方案 §10 的边界）。
-            # 必须显式给，否则仿真入口的默认值 zlio 会撞上 nav2_stack_launch 的
-            # "zlio + slam 不兼容"校验，把建图入口直接打死。
-            "odometry_frontend": "point_lio",
+            "use_lio_odometry": "False",  # 建图前端由 nav2_slam 而非定位栈启动。
+            # SLAM 的 map->odom 由 slam_toolbox 唯一负责；ZLIO 只提供 odom，
+            # 不要让 nav2_stack 再拉起 zlocalization backend。
+            "use_zlocalization_backend": "False",
+            "odometry_frontend": mapping_frontend,
+            "use_fakeyaw_transform": "False",
+            "command_frame": "base_link",
+            "cmd_vel_nav_topic": "cmd_vel_nav",
             "start_simulation": "False",
             "start_chassis_control": chassis_control,
             # 建图时不做自转测试，避免把旋转揉进地图
@@ -103,12 +107,16 @@ def generate_launch_description():
                 default_value=os.path.join(
                     bringup_dir, "config", "simulation", "nav2_params_srm.yaml"
                 ),
-                description="仿真参数文件（含 point_lio / slam_toolbox 段）",
+                description="仿真参数文件（base_link/chassis SLAM 链路）",
+            ),
+            DeclareLaunchArgument(
+                "mapping_frontend", default_value="point_lio", choices=["point_lio", "zlio"],
+                description="建图里程计前端：point_lio 或 zlio",
             ),
             DeclareLaunchArgument("rviz", default_value="true", description="是否启动 RViz"),
             DeclareLaunchArgument(
                 "rviz_config_file",
-                default_value=os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"),
+                default_value=os.path.join(bringup_dir, "rviz", "sim_mapping.rviz"),
                 description="RViz 配置路径",
             ),
             DeclareLaunchArgument(

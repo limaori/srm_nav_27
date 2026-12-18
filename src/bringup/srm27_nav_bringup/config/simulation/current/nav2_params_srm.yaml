@@ -654,3 +654,45 @@ srm27_teleop_twist_joy_node:
       roll: 0.0                                           # 高速模式云台横滚速度比例
       pitch: -1.5                                         # 高速模式云台俯仰速度比例
       yaw: 3.5                                            # 高速模式云台偏航速度比例
+
+# ZLIO mapping frontend parameters. The mapping pipeline uses the same chassis-root
+# TF tree as Point-LIO; zlio_bridge owns registered_scan/lidar_odometry only.
+zlio:
+  ros__parameters:
+    reliable_imu: True
+    output_resolution: 0.035
+
+zlio_bridge:
+  ros__parameters:
+    use_sim_time: True
+    odom_frame: odom
+    base_frame: base_link
+    ground_frame: base_link
+    lidar_frame: front_mid360
+    frame_topic: zlio/frame
+    session_topic: zlio/session
+    planarize_pose: False
+    tf_timeout: 0.5
+    anchor_on_epoch_change: True
+    epoch_topic: zlio_bridge/epoch
+    matches_topic: zlio_bridge/matches
+    min_matches_warn: 30
+    floor_clip_enabled: False
+    floor_z: 0.0
+    floor_clip_margin: 0.15
+    max_frame_jump_pos: 1.0
+    max_frame_jump_yaw: 0.5
+    frame_jump_reference_period: 0.05
+    reject_implausible_jump: False
+    events_topic: zlio_bridge/events
+
+imu_saturation_guard:
+  ros__parameters:
+    use_sim_time: True
+    reliable_imu: True
+    input_topic: livox/imu
+    output_topic: livox/imu_saturated
+    max_acceleration: 30.0
+    max_hold_sec: 0.5
+    warn_throttle_sec: 2.0
+    report_interval_sec: 10.0

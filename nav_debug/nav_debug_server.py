@@ -6,7 +6,7 @@ Then open http://127.0.0.1:8765/.
 Only a typed, allow-listed configuration is accepted; the browser never sends a shell command.
 """
 from __future__ import annotations
-import atexit, json, math, os, re, shlex, signal, subprocess, sys, tempfile, threading, time
+import atexit, base64, functools, json, math, os, re, select, shlex, signal, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -43,6 +43,13 @@ RECORD_SAVED = RECORD_ROOT / "saved"
 RECORD_CONTROL = live_dir / "record-control.json"
 RECORD_STATUS = live_dir / "record-status.json"
 RECORD_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
+TELEOP_SCRIPT = ROOT / "scripts" / "manual" / "teleop_wasd.py"
+TELEOP_LOG = live_dir / "teleop.log"
+TELEOP_DEFAULT_NAMESPACE = os.environ.get("NAV_DEBUG_TELEOP_NAMESPACE", os.environ.get("ROBOT_NS", "red_standard_robot1"))
+TELEOP_SPEED = 0.5
+TELEOP_GEARS = {0.5: "7", 1.0: "8", 2.0: "9"}  # 1–6 已用于方向键释放。
+TELEOP_YAW_RATE = 0.5
+TELEOP_KEYS = frozenset("WASDQE123456 .")
 MAX_LOG_BYTES = 256 * 1024
 TAIL_LOG_BYTES = 64 * 1024
 live_lock = threading.Lock()
@@ -50,6 +57,11 @@ live_proc = None
 live_started_at = 0.0
 live_error = None
 record_lock = threading.Lock()
+teleop_lock = threading.RLock()
+teleop_proc = None
+teleop_frame = "body"
+teleop_speed = TELEOP_SPEED
+teleop_error = None
 
 lock = threading.Lock()
 proc = None
@@ -556,16 +568,21 @@ def behavior_trees():
             names.update(p.stem for p in d.glob("*.xml") if p.stem != "models")
     return sorted(names)
 
-def validate_model_prior(c, bundle):
+def _model_geometry(c):
     # 启动服务不依赖 ROS 环境；直接复用描述包中的 YAML 和描述子校验。
     description = str(ROOT / "src/simulation/srm27_robot_description")
     if description not in sys.path:
         sys.path.insert(0, description)
-    from srm27_robot_description import check_prior_height, load_geometry, scan_context_height
+    from srm27_robot_description import load_geometry
 
+    return load_geometry(model=c.get("robot_model", "legacy"), real=c["mode"] == "real",
+                         dongshao_mode=c.get("dongshao_mode") or "normal")
+
+
+def validate_model_prior(c, bundle):
+    geometry = _model_geometry(c)
+    from srm27_robot_description import check_prior_height, scan_context_height
     real = c["mode"] == "real"
-    geometry = load_geometry(model=c.get("robot_model", "legacy"), real=real,
-                             dongshao_mode=c.get("dongshao_mode", "normal"))
     if real and "real_scan_context_height" not in geometry["lidar"]:
         # 未标定的实车需在 ROS 启动时结合实际 livox_imu TF 校验。
         return
@@ -590,7 +607,7 @@ def validate(c):
     map_name = clean(c.get("map"))
     frontend = clean(c.get("localization_frontend"), "zlio")
     if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
-    mapping_frontend = clean(c.get("mapping_frontend"), frontend)
+    mapping_frontend = clean(c.get("mapping_frontend"), "point_lio" if task == "mapping" and mode == "sim" else frontend)
     if mapping_frontend not in FRONTENDS: raise ValueError("建图点云前端不支持")
     if task == "mapping":
         if mode == "real":
@@ -659,8 +676,9 @@ def build_command(c):
         name = clean(c.get("mapping_name"), clean(c.get("map"), "mapping"))
         if mode == "sim":
             world = clean(c.get("world"), clean(c.get("map"), "rmul_2027"))
-            # 仿真建图固定使用 Point-LIO，脚本没有 --lio-frontend 参数。
-            argv = [str(SCRIPT / "start_sim_slam.sh"), "-w", world]
+            mapping_frontend = clean(c.get("mapping_frontend"), "point_lio")
+            argv = [str(SCRIPT / "start_sim_slam.sh"), "-w", world,
+                    "--lio-frontend", mapping_frontend]
             if not c.get("rviz", True): argv.append("--no-rviz")
         else:
             argv = [str(SCRIPT / "start_real_slam.sh"), "--lio-frontend",
@@ -672,6 +690,16 @@ def build_command(c):
         return argv + common
     sim = mode == "sim"
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
+    if sim:
+        # 自定义图名没有同名 Gazebo 世界，沿用建图场地，但不能拿场地自带栅格替换用户地图。
+        world = _mapping_source(c['map']).get('world')
+        if world and world not in available_worlds():
+            raise ValueError(f'找不到建图时的仿真世界：{world}')
+        if world:
+            argv += ['-w', world]
+            scene = MAP_ROOT / world / 'simulation/sim.yaml'
+            if scene.is_file():
+                argv += ['--sim-config', str(scene)]
     locmode = c.get("localization_mode", "lio")
     frontend = c.get("localization_frontend", "zlio")
     backend = selected_backend(c)
@@ -733,13 +761,15 @@ def _running_locked():
 
 def _refresh_locked():
     """回收启动脚本进程；direct 模式下脚本可能先退出而把节点留在同一进程组里。"""
-    global proc, proc_exit_code, last_result
+    global proc, proc_exit_code, last_result, mapping_ended
     if proc is None: return
     rc = proc.poll()
     if rc is not None:
         proc_exit_code = rc
         if not _group_alive(proc.pid):
             proc = None
+            if mapping_dir:
+                mapping_ended = time.time()
             if rc != 0 and last_result not in {"stopped", "stopping"}:
                 last_result = "error"
 
@@ -772,9 +802,291 @@ def status():
         return {"state": state, "pid": proc.pid if alive else None,
                 "started_at": proc_started if alive else None, "command": shell_display(last_command),
                 "config": last_config, "log_tail": _tail_text(LOG), "error": error,
-                "exit_code": proc_exit_code}
+                "exit_code": proc_exit_code, "mapping_session": mapping_dir.name if mapping_dir else None,
+                "mapping_cloud": bool(mapping_dir and (alive or (mapping_dir / "scans.pcd").is_file()))}
 
+# 启动、停止、清理和导出互斥。不能在等前端退出写 PCD 时让另一个请求切换任务。
+launch_operation = threading.RLock()
+mapping_dir = None
+mapping_ended = None
+
+
+def _launch_operation(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        if not launch_operation.acquire(blocking=False):
+            raise ValueError("正在启停、保存建图或转换先验包，请等待操作完成")
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            launch_operation.release()
+    return run
+
+
+def _export_grid(name, directory, config):
+    # 采集器原子写入未经抽稀的 OccupancyGrid。仅接受本次建图的命名空间和时间段，
+    # 因此正常停止后也能导出最后一帧，且不会把上一场的地图误存为新地图。
+    grid = _read_json_file(LIVE_MAP) or {}
+    stamp = grid.get("version", 0) / 1000
+    namespace = os.environ.get("ROBOT_NS", "red_standard_robot1").strip("/")
+    if (stamp < proc_started or stamp > (mapping_ended or time.time())
+            or grid.get("namespace") != namespace or grid.get("frame") != "map"):
+        raise ValueError("还没有本次建图的 /map 数据，请等 RViz 出现地图后再试")
+    w, h, res, origin = grid["w"], grid["h"], grid["res"], grid["a"]
+    data = base64.b64decode(grid["values_b64"], validate=True)
+    if (w <= 0 or h <= 0 or len(data) != w * h or len(origin) != 3 or res <= 0
+            or not all(map(math.isfinite, [res, *origin])) or data.count(255) == len(data)):
+        raise ValueError("本次栅格地图无效或全为未知区域，未保存")
+    # OccupancyGrid 从左下角开始，PGM 从左上角开始；未知区域为灰色。
+    shades = bytes(254 if v <= 25 else 0 if 65 <= v <= 100 else 205 for v in range(256))
+    pixels = data.translate(shades)
+    meta = {"image": f"{name}.pgm", "mode": "trinary", "resolution": res,
+            "origin": origin, "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.25}
+    # 同一文件系统先写好两个文件，再一次性发布目录。
+    with tempfile.TemporaryDirectory(dir=MAP_ROOT) as tmp:
+        pgm, config_path = Path(tmp) / f"{name}.pgm", Path(tmp) / f"{name}.yaml"
+        with pgm.open("wb") as f:
+            f.write(f"P5\n{w} {h}\n255\n".encode("ascii"))
+            for row in reversed(range(h)):
+                f.write(pixels[row*w:(row+1)*w])
+        config_path.write_text(yaml.safe_dump(meta, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        if config.get('mode') == 'sim':
+            source = dict(mode='sim', world=config.get('world') or config.get('map'),
+                          robot_model=config.get('robot_model', 'legacy'),
+                          dongshao_mode=config.get('dongshao_mode') or 'normal',
+                          mapping_frontend=config.get('mapping_frontend', 'point_lio'))
+            if 'map_from_odom' in grid:
+                source['map_from_odom'] = grid['map_from_odom']
+            (Path(tmp) / 'nav_debug.json').write_text(json.dumps(source, ensure_ascii=False), encoding='utf-8')
+        Path(tmp).rename(directory)
+    return [f"maps/{name}/{file.name}" for file in (pgm, config_path)]
+
+
+def _check_binary_pcd(path):
+    # 两个前端均写 binary PCD。仅检查头部和长度，不把大点云读进服务进程。
+    with path.open("rb") as stream:
+        fields = {}
+        while stream.tell() < 4096:
+            parts = stream.readline(1024).split()
+            if not parts:
+                break
+            if parts[:2] == [b"#", b"frame:"]:
+                fields[b"frame:"] = parts[2:]
+            fields[parts[0]] = parts[1:]
+            if parts[0] == b"DATA":
+                break
+        sizes = list(map(int, fields.get(b"SIZE", [])))
+        counts = list(map(int, fields.get(b"COUNT", [1] * len(sizes))))
+        points = int(fields.get(b"POINTS", [0])[0])
+        stride = sum(a*b for a, b in zip(sizes, counts))
+        if (fields.get(b"DATA") != [b"binary"] or points <= 0 or stride <= 0
+                or len(sizes) != len(counts) or not {b"x", b"y", b"z"}.issubset(fields.get(b"FIELDS", []))
+                or stream.tell() + points * stride != os.fstat(stream.fileno()).st_size):
+            raise ValueError("点云数据不完整，请检查建图前端日志")
+        return fields
+
+
+def _mapping_name(value):
+    name = clean(value).strip()
+    if not re.fullmatch(r"[\w-]{1,64}", name) or name == "pcd" or name.startswith("-"):
+        raise ValueError("请填写 1–64 位地图名（中文、字母、数字、下划线、短横线；不能以 - 开头或使用 pcd）")
+    return name
+
+
+def _mapping_source(name):
+    source = _read_json_file(MAP_ROOT / name / 'nav_debug.json')
+    return source if isinstance(source, dict) else {}
+
+
+def _point_lio_inputs(name):
+    name = _mapping_name(name)
+    grid = MAP_ROOT / name / f"{name}.yaml"
+    cloud = PCD_DIR / f"{name}.pcd"
+    if (not grid.is_file() or not cloud.is_file() or grid.is_symlink() or cloud.is_symlink()
+            or grid.parent.is_symlink() or PCD_DIR.is_symlink()):
+        raise ValueError("需要同名的本地二维地图和 Point-LIO 原始 PCD")
+    meta = yaml.safe_load(grid.read_text(encoding="utf-8"))
+    image = grid.with_suffix('.pgm')
+    if (not isinstance(meta, dict) or not image.is_file() or image.is_symlink()
+            or (grid.parent / clean(meta.get('image'))).resolve() != image.resolve()):
+        raise ValueError("地图 YAML 必须引用同目录同名的 PGM")
+    fields = _check_binary_pcd(cloud)
+    # 本仓库 Point-LIO 保存 PointXYZINormal，ZLIO 的 XYZ 云已经重力对齐，不能再套安装角。
+    required = {b'intensity', b'normal_x', b'normal_y', b'normal_z', b'curvature'}
+    if b'frame:' in fields or not required.issubset(fields[b'FIELDS']):
+        raise ValueError("不是本工程 Point-LIO 原始点云，请勿选择 ZLIO 或已转换的点云")
+    return grid, cloud
+
+
+def point_lio_sources():
+    sources = {}
+    if yaml is not None:
+        for name in sorted(_maps_in_workspace()):
+            try:
+                _point_lio_inputs(name)
+            except (OSError, ValueError, IndexError, yaml.YAMLError):
+                continue
+            source = _mapping_source(name)
+            if source.get('mapping_frontend', 'point_lio') == 'point_lio':
+                sources[name] = source
+    return sources
+
+
+def _prior_step(label, argv, env, log):
+    with log.open('ab') as stream:
+        tool = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        try:
+            rc = tool.wait(timeout=900)
+        except subprocess.TimeoutExpired:
+            os.killpg(tool.pid, signal.SIGKILL)
+            tool.wait()
+            raise ValueError(f"{label}超时，已停止转换")
+    if rc:
+        tail = _tail_text(log, 1200).strip()
+        errors = [line for line in tail.splitlines() if line.startswith(('[错误]', 'ValueError:'))]
+        detail = '\n'.join(errors) or tail
+        raise ValueError(f"{label}失败：\n{detail}")
+
+
+@_launch_operation
+def build_mapping_prior(request):
+    with lock:
+        _refresh_locked()
+        if _running_locked():
+            raise ValueError("请先停止建图或导航，再转换先验包")
+    name = _mapping_name(request.get('name'))
+    output = _mapping_name(request.get('output', name))
+    mode, model = request.get('mode'), request.get('robot_model')
+    pose = request.get('dongshao_mode') or 'normal'
+    if mode not in ('sim', 'real') or model not in ROBOT_MODELS or pose not in ('normal', 'passage'):
+        raise ValueError("请选择建图时的仿真/实车、车模和姿态")
+    grid, cloud = _point_lio_inputs(name)
+    source = _mapping_source(name)
+    if source and (source.get('mapping_frontend') != 'point_lio' or source.get('mode') != mode
+                   or source.get('robot_model') != model or source.get('dongshao_mode') != pose):
+        raise ValueError('车模、姿态或前端与保存时不一致，请重新选择建图来源')
+    target = BUNDLE_DIR / output
+    if BUNDLE_DIR.is_symlink() or os.path.lexists(target):
+        raise ValueError(f"先验包 {output} 已存在或目录不安全，请换一个输出名")
+    geometry = _model_geometry(request)
+    from srm27_robot_description import scan_context_height, check_prior_height
+    lidar = geometry['lidar']
+    height = scan_context_height(geometry, real=mode == 'real')
+    env = dict(os.environ, SRM27_ROBOT_MODEL=model, SRM27_DONGSHAO_MODE=pose, SRM27_WS_DIR=str(ROOT),
+               OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1',
+               PYTHONUNBUFFERED='1', DRY_RUN='0', FORCE_BUNDLE='0')
+    tools = ROOT / 'scripts/mapping'
+    profile = ROOT / f'src/localization/backend/srm27_zlocalization_backend/config/srm27_localization_{mode}.yaml'
+    # loam_interface 用同一车模外参把 camera_init 变换至 odom。优先采用建图当时的
+    # map←odom，仍让工具校验实测残差。只有缺少 TF 的旧图才全局搜索。
+    alignment = []
+    if 'map_from_odom' in source:
+        dx, dy, yaw = map(float, source['map_from_odom'])
+        if not all(map(math.isfinite, (dx, dy, yaw))):
+            raise ValueError('建图时的 map←odom 无效')
+        alignment = ['--no-search', f'--yaw={math.degrees(yaw)}', f'--dx={dx}', f'--dy={dy}']
+    # 中间点云仅用于建包。脚本的替换操作永远只作用于临时目录，验证后才发布到先验列表。
+    BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PCD_DIR, prefix='.prior-') as work:
+        tmp = Path(work)
+        aligned, leveled = tmp / 'cloud_mapframe.pcd', tmp / 'cloud_mapframe_leveled.pcd'
+        bundle, log = tmp / 'bundle', tmp / 'conversion.log'
+        _prior_step('栅格对齐', [sys.executable, tools / 'pcd_to_mapframe.py', '--pcd', cloud,
+                    '--map', grid, '--out', aligned, '--level-mount', 'on', '--check-occupancy',
+                    '--mount-xyz', *map(str, lidar['xyz']), '--mount-rpy', *map(str, lidar['rpy']),
+                    *alignment], env, log)
+        _prior_step('地面校平', [sys.executable, tools / 'level_map_pcd.py', '--pcd', aligned,
+                    '--out', leveled], env, log)
+        _prior_step('生成 Z-Localization 先验包', [tools / 'build_zloc_map_bundle.sh', '--name', name,
+                    '--pcd', leveled, '--out-bundle', bundle, '--config', profile, '--sensor-z', str(height),
+                    *(['--simulation'] if mode == 'sim' else [])], env, log)
+        try:
+            with (bundle / 'keyframes.txt').open() as stream:
+                count = sum(1 for line in stream if line.strip() and not line.lstrip().startswith('#'))
+            if not count or not (bundle / 'map.pcd').stat().st_size:
+                raise ValueError('先验包的地图点云或关键帧为空')
+            for i in range(count):
+                if not (bundle / 'clouds' / f'{i:06d}.pcd').stat().st_size:
+                    raise ValueError(f'先验包第 {i} 帧点云为空')
+            check_prior_height(bundle, height)
+            # Scan Context v1: magic、version 之后是 uint32 关键帧数。
+            with (bundle / 'sc_descriptors.bin').open('rb') as stream:
+                stream.seek(8)
+                if int.from_bytes(stream.read(4), 'little') != count:
+                    raise ValueError('先验包的描述子与关键帧数量不匹配')
+        except FileNotFoundError as exc:
+            raise ValueError(f'先验包不完整，缺少 {Path(exc.filename).name}') from exc
+        if os.path.lexists(target):
+            raise ValueError('先验包已存在，未覆盖')
+        bundle.rename(target)
+    return {'bundle': _rel_asset(target), 'keyframes': count}
+
+
+@_launch_operation
+def save_mapping(request):
+    name = _mapping_name(request.get('name'))
+    grid, cloud = request.get("map") is True, request.get("pcd") is True
+    if not grid and not cloud:
+        raise ValueError("请至少选择地图或 PCD")
+    with lock:
+        _refresh_locked()
+        if not mapping_dir or request.get("session") != mapping_dir.name:
+            raise ValueError("仿真建图会话已切换，请重新打开保存窗口")
+        running = _running_locked()
+        source = mapping_dir / "scans.pcd"
+        config = last_config or {}
+    prior = request.get('prior') is True
+    if prior and not (grid and cloud and config.get('mode') == 'sim'
+                      and config.get('mapping_frontend', 'point_lio') == 'point_lio'):
+        raise ValueError("生成先验包需要同时保存 Point-LIO 二维地图与 PCD")
+    target = MAP_ROOT / name
+    pcd = PCD_DIR / f"{name}.pcd"
+    if grid and (os.path.lexists(target) or name in available_maps()):
+        raise ValueError(f"地图 {name} 已存在，请换名或只选 PCD")
+    if cloud and os.path.lexists(pcd):
+        raise ValueError(f"PCD {name}.pcd 已存在，请换名或只选二维地图")
+    if cloud:
+        if running and not grid:
+            # 单独导出 PCD 时也不要在前端尚未收到数据时误停建图。
+            live = _read_json_file(LIVE_JSON) or {}
+            rows = live.get("lidar") or []
+            if not rows or (live.get("session") or 0) + rows[-1][0] < proc_started * 1000:
+                raise ValueError("本次建图还没有激光里程计数据，请等待前端就绪后再保存 PCD")
+        PCD_DIR.mkdir(parents=True, exist_ok=True)
+    if grid:
+        MAP_ROOT.mkdir(parents=True, exist_ok=True)
+    files = _export_grid(name, target, config) if grid else []
+    warning = None
+    if cloud:
+        # 先存栅格再退出，校验完整性后发布本会话独立目录中的文件，绝不收取旧 scans.pcd。
+        if running:
+            stop()
+        try:
+            with lock:
+                still_running = _running_locked()
+            if still_running or not source.is_file():
+                raise ValueError("前端没有生成本次点云，请检查激光数据和建图日志")
+            _check_binary_pcd(source)
+            os.link(source, pcd)
+            source.unlink()
+            files.append(f"maps/pcd/{pcd.name}")
+        except (OSError, ValueError, IndexError) as exc:
+            warning = f"PCD 未保存：{exc}"
+    if prior and not warning:
+        try:
+            result = build_mapping_prior(dict(config, name=name, output=name,
+                                              robot_model=config.get('robot_model', 'legacy')))
+        except Exception as exc:  # 原件已保存，转换失败仍要将实际写入的文件返回给用户。
+            warning = f"先验包未生成，可在「先验转换」中重试：{exc}"
+        else:
+            return {"files": files, "warning": None, **result}
+    return {"files": files, "warning": warning}
+
+
+@_launch_operation
 def start(c, dry_run=False):
+    global mapping_dir, mapping_ended
     global proc, proc_started, proc_exit_code, last_config, last_command, last_result
     argv = build_command(c)
     c = dict(c, robot_model=c.get("robot_model", "legacy"),
@@ -788,14 +1100,26 @@ def start(c, dry_run=False):
     with lock:
         _refresh_locked()
         if _running_locked(): raise ValueError("已有一套启动实例在运行，请先停止")
-        last_config, last_command, last_result, proc_exit_code = c, argv, "", None
-        proc_started = 0.0
+        # 建图脚本意外退出时，不允许旧键盘控制进程跨任务持续发零速或运动指令。
+        if teleop_proc is not None and teleop_proc.poll() is None:
+            raise ValueError("上一套键盘控制尚未关闭，请先停止并清理")
         if dry_run:
             return {"state": "validated", "command": shell_display(argv), "config": c}
+        last_config, last_command, last_result, proc_exit_code = c, argv, "", None
+        if mapping_dir:
+            try:
+                mapping_dir.rmdir()  # 只清理空目录，不删除尚未命名导出的点云。
+            except OSError:
+                pass
+        mapping_dir = mapping_ended = None
+        proc_started = 0.0
         # 新起一套栈前，先停掉上一套栈遗留的航点任务，避免旧任务连到新导航栈。
         stop_waypoint_mission()
         LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy(); env.update({"OPEN_MODE": "direct", "DRY_RUN": "0", "PREKILL": "1", "PYTHONUNBUFFERED": "1"})
+        if c["mode"] == "sim" and c["task"] == "mapping":
+            mapping_dir = Path(tempfile.mkdtemp(prefix="mapping-", dir=live_dir))
+            env["SRM27_SIM_MAPPING_DIR"] = str(mapping_dir)
         # Real scripts historically opened terminals. The server passes direct; patched scripts honor it.
         try:
             with LOG.open("a") as out:
@@ -803,6 +1127,7 @@ def start(c, dry_run=False):
                 out.flush()
                 proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         except Exception:
+            mapping_dir = None
             last_result = "error"
             raise
         proc_started = time.time()
@@ -840,8 +1165,10 @@ def _terminate_group(pgid):
             alive = _running_locked()
         if not alive: return
 
+@_launch_operation
 def stop():
     global proc, last_result
+    stop_teleop()
     try:
         stop_waypoint_mission()
     except Exception:
@@ -872,9 +1199,11 @@ def stop():
             last_result = "stopped"
     return status()
 
+@_launch_operation
 def cleanup():
     """一次性清理 Gazebo / RViz / Nav2 栈；如果调试服务托管的实例在跑，先按安全顺序停掉。"""
     global proc, last_result
+    stop_teleop()
     try:
         stop_waypoint_mission()
     except Exception:
@@ -900,6 +1229,175 @@ def cleanup():
                 proc = None
             last_result = "stopped"
     return status()
+
+def _teleop_allowed_locked():
+    config = last_config or {}
+    return (
+        _running_locked()
+        and proc_exit_code is None and last_result not in {"stopping", "error"}
+        and config.get("mode") == "sim"
+        and config.get("task") == "mapping"
+    )
+
+
+def teleop_status():
+    with teleop_lock:
+        proc_local = teleop_proc
+        running = proc_local is not None and proc_local.poll() is None
+        error = teleop_error
+        frame = teleop_frame
+        speed = teleop_speed
+    with lock:
+        allowed = _teleop_allowed_locked()
+        config = dict(last_config or {})
+    if not allowed and running:
+        stop_teleop()
+        running = False
+    return {
+        "allowed": allowed,
+        "running": running,
+        "namespace": TELEOP_DEFAULT_NAMESPACE,
+        "frame": frame,
+        "speed": speed,
+        "yaw_rate": TELEOP_YAW_RATE,
+        "error": error,
+        "reason": None if allowed else "仅在调试台启动的仿真建图任务中启用键盘控制",
+        "config": {"mode": config.get("mode"), "task": config.get("task")},
+    }
+
+
+def _teleop_setup_command():
+    setup = _ros_setup_path()
+    ws_setup = ROOT / "install" / "setup.bash"
+    if setup is None or not ws_setup.is_file():
+        raise ValueError("找不到 ROS 工作空间环境：请先构建并 source install/setup.bash")
+    if not TELEOP_SCRIPT.is_file():
+        raise ValueError(f"找不到键盘控制脚本: {TELEOP_SCRIPT}")
+    return (
+        f"cd {shlex.quote(str(ROOT))} && source {shlex.quote(str(setup))} && "
+        f"source {shlex.quote(str(ws_setup))} && exec python3 {shlex.quote(str(TELEOP_SCRIPT))} "
+        f"--namespace {shlex.quote(TELEOP_DEFAULT_NAMESPACE)} --speed {TELEOP_SPEED:g} "
+        f"--yaw-rate {TELEOP_YAW_RATE:g} --heartbeat-timeout 1.0"
+    )
+
+
+def start_teleop(frame="body"):
+    global teleop_proc, teleop_error, teleop_frame, teleop_speed
+    if frame not in ("body", "world"):
+        raise ValueError("遥控参考系必须是 body 或 world")
+    with lock:
+        _refresh_locked()
+        if not _teleop_allowed_locked():
+            raise ValueError("键盘控制只允许用于调试台启动的仿真建图")
+    with teleop_lock:
+        if teleop_proc is None or teleop_proc.poll() is not None:
+            command = _teleop_setup_command() + f" --sim-frame {frame}"
+            TELEOP_LOG.parent.mkdir(parents=True, exist_ok=True)
+            out = TELEOP_LOG.open("a")
+            read_fd, write_fd = os.pipe()
+            try:
+                teleop_proc = subprocess.Popen(
+                    ["bash", "-lc", command], cwd=ROOT,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1", "SRM_TELEOP_READY_FD": str(write_fd)},
+                    stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                    start_new_session=True, pass_fds=(write_fd,),
+                )
+                teleop_frame = frame
+                teleop_speed = TELEOP_SPEED
+                # Popen 并不代表 ROS 已完成发现，等速度订阅者和所需航向都就绪。
+                os.close(write_fd)
+                write_fd = None
+                if not select.select([read_fd], [], [], 8)[0] or os.read(read_fd, 1) != b"1":
+                    raise ValueError("底盘尚未就绪，请检查 Gazebo 和 cmd_mux 后重新连接")
+            except Exception as exc:
+                if teleop_proc is not None:
+                    stop_teleop()
+                teleop_error = f"启动键盘控制失败: {exc}"
+                raise
+            finally:
+                if write_fd is not None:
+                    os.close(write_fd)
+                os.close(read_fd)
+                out.close()
+            teleop_error = None
+        elif frame != teleop_frame:
+            raise ValueError("请先关闭当前遥控再切换参考系")
+    return teleop_status()
+
+
+def _write_teleop_key(key, speed=None):
+    global teleop_speed
+    with lock:
+        if not _teleop_allowed_locked():
+            raise ValueError("当前任务不允许键盘控制")
+    with teleop_lock:
+        if teleop_proc is None or teleop_proc.poll() is not None:
+            raise ValueError("键盘控制尚未启用")
+        try:
+            teleop_proc.stdin.write(key.encode("ascii"))
+            teleop_proc.stdin.flush()
+            if speed is not None:
+                teleop_speed = speed
+        except (BrokenPipeError, OSError) as exc:
+            raise ValueError(f"键盘控制进程已退出: {exc}") from exc
+    return teleop_status()
+
+
+def set_teleop_speed(speed):
+    if type(speed) not in (int, float) or speed not in TELEOP_GEARS:
+        raise ValueError("平移速度只能选择 0.5、1 或 2 m/s")
+    return _write_teleop_key(TELEOP_GEARS[speed], speed)
+
+
+def teleop_key(key):
+    if not isinstance(key, str) or key not in TELEOP_KEYS:
+        raise ValueError("key 必须是单个允许的键位")
+    return _write_teleop_key(key)
+
+
+def teleop_heartbeat():
+    return _write_teleop_key(".")
+
+
+def stop_teleop():
+    global teleop_proc, teleop_error
+    with teleop_lock:
+        p = teleop_proc
+        teleop_proc = None
+        teleop_error = None
+        if p is None:
+            return teleop_status()
+        try:
+            if p.poll() is None and p.stdin:
+                p.stdin.write(b" ")
+                p.stdin.flush()
+                p.stdin.close()  # EOF makes the teleop finally block publish zero too.
+        except (BrokenPipeError, OSError):
+            pass
+    if p.poll() is None:
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    return teleop_status()
+
+
+def _stop_teleop_on_exit():
+    try:
+        stop_teleop()
+    except Exception:
+        pass
+
 
 def _ros_setup_path():
     candidates = []
@@ -997,8 +1495,11 @@ def live_snapshot():
                 'task', 'robot_model', 'dongshao_mode', 'localization_mode', 'localization_frontend', 'localization_backend',
                 'backend_enabled', 'start_chassis')}
             if last_config.get('task') == 'mapping':
-                data['launch']['localization_frontend'] = ('point_lio' if data['mode'] == 'sim'
-                                                            else last_config.get('mapping_frontend'))
+                mapping_frontend = last_config.get('mapping_frontend')
+                if not mapping_frontend:
+                    mapping_frontend = 'point_lio' if data['mode'] == 'sim' else last_config.get('localization_frontend')
+                data['launch']['mapping_frontend'] = mapping_frontend
+                data['launch']['localization_frontend'] = mapping_frontend
     data["error"] = read_error or live_error_snapshot
     data["collector"] = {"running": running or fresh}
     return data
@@ -1022,6 +1523,7 @@ def _stop_live_collector():
                 pass
 
 atexit.register(_stop_live_collector)
+atexit.register(_stop_teleop_on_exit)
 
 def _atomic_write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1309,6 +1811,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path, query = parsed.path, parse_qs(parsed.query)
         if path == "/api/launch/status": return self.send_json(status())
+        if path == "/api/teleop/status": return self.send_json(teleop_status())
         if path == "/api/waypoints/options": return self.send_json(waypoint_options())
         if path == '/api/waypoints/capture':
             try:
@@ -1383,6 +1886,7 @@ class Handler(BaseHTTPRequestHandler):
                 "behavior_trees": behavior_trees(),
             }
             payload.update(pcd_options())
+            payload["point_lio_sources"] = point_lio_sources()
             return self.send_json(payload)
         if path == '/api/version':
             return self.send_json({'name': 'nav_debug', 'version': VERSION})
@@ -1410,7 +1914,14 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         try:
             n=int(self.headers.get("Content-Length", "0")); c=json.loads(self.rfile.read(n) or b"{}")
+            if path == "/api/mapping/prior": return self.send_json(build_mapping_prior(c))
+            if path == "/api/mapping/save": return self.send_json(save_mapping(c))
             if path == "/api/launch/validate": return self.send_json({"valid": True, "command": shell_display(build_command(c))})
+            if path == "/api/teleop/start": return self.send_json(start_teleop(c.get("frame", "body")))
+            if path == "/api/teleop/speed": return self.send_json(set_teleop_speed(c.get("speed")))
+            if path == "/api/teleop/key": return self.send_json(teleop_key(c.get("key")))
+            if path == "/api/teleop/heartbeat": return self.send_json(teleop_heartbeat())
+            if path == "/api/teleop/stop": return self.send_json(stop_teleop())
             if path == "/api/launch/start": return self.send_json(start(c, bool(c.get("dry_run"))), 200)
             if path == "/api/launch/stop": return self.send_json(stop())
             if path == "/api/launch/cleanup": return self.send_json(cleanup())

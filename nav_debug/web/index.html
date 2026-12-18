@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>SRM 27 · 导航调试台 v1.1 正式版</title>
+    <title>SRM 27 · 导航调试台 v1.2 正式版</title>
     <link rel="stylesheet" href="ui.css" />
   </head>
   <body>
@@ -19,7 +19,7 @@
           >
             <path d="M4 31 17 4 32 31 18 24Z" />
             <circle cx="18" cy="17" r="1.5" /></svg
-          >SRM 27 <span>导航调试台</span><small class="release" title="v1.1 正式版">v1.1</small>
+          >SRM 27 <span>导航调试台</span><small class="release" title="v1.2 正式版">v1.2</small>
         </div>
         <nav>
           <button class="on" id="pageDesk" data-page="desk">回放工作台</button><button data-page="tools">调试工具</button
@@ -42,6 +42,9 @@
           ><button class="outline" id="startBackend">启动后端</button
           ><button class="outline" id="launchOptions">启动选项</button
           ><button class="outline" id="waypointOptions" title="录制路径点或运行 missions 下的任务">路径点</button
+          ><button class="outline" id="teleopOptions" hidden title="仿真建图键盘控制">键盘控制</button
+          ><button class="outline" id="saveMapping" hidden>保存地图 / PCD</button
+          ><button class="outline" id="priorOptions" title="Point-LIO 建图转 ZLIO 后端先验地图包">先验转换</button
           ><button class="outline" id="cleanupStack" aria-label="清理 Gazebo / RViz / Nav2 栈" title="清理 Gazebo / RViz / Nav2 栈；若调试服务托管的实例在运行，会先按当前模式安全停止">清理栈</button
           ><button class="outline" id="recordToggle" hidden title="录制当前实时导航数据为调试台回放包">开始录制</button
           ><button class="primary" id="openBag">
@@ -185,12 +188,81 @@
         </div><div class="launchGrid"><label id="frontendRow">定位前端<select name="localizationFrontend"><option value="zlio">ZLIO</option><option value="point_lio">Point-LIO</option></select></label><label id="backendRow">定位后端<select name="localizationBackend"><option value="none">无 / 静态 map→odom</option><option value="zloc_backend" selected>Z-Localization backend</option><option value="small_gicp">small_gicp</option></select></label><label class="switchField" id="backendSwitchRow"><span>启动后端</span><span><input type="checkbox" name="backendEnabled" checked> 启用定位后端</span><small>关闭后使用静态 map→odom 或真值</small></label></div><label id="priorPcdRow" hidden>small_gicp 重定位先验 PCD<select name="priorPcd" id="priorPcd"><option value="">（无默认，请选择）</option></select></label><label id="backendOptimizationRow">后端优化<select name="backendOptimization"><option value="none">无</option><option value="prior">先验约束</option><option value="loop">回环优化</option><option value="uwb">UWB 融合</option><option value="prior_loop">先验 + 回环</option></select></label><small class="fieldHint">后端优化选择“无”时，不启用额外先验、回环或 UWB 约束。</small><label id="zlocPriorMapRow" hidden>ZLIO 后端先验地图包（含 map.pcd）<select name="zlocPriorMap" id="zlocPriorMap"><option value="">（无默认，请选择）</option></select></label><small class="fieldHint" id="pcdDefaultHint" hidden>当前地图有默认 PCD/先验地图包时会自动选中；没有默认时请手动选择。</small>
           <h3>规划与控制</h3><div class="launchGrid"><label>规划前端<select name="plannerFrontend"><option value="yastar">YAstar</option><option value="theta_star">Theta*</option></select></label><label>路径平滑器<select name="plannerBackend"><option value="minimum_snap">Minimum Snap</option><option value="none">不使用（关闭）</option></select></label><label>控制器<select name="controller"><option value="minco_mpc">MINCO + MPC</option><option value="pid_pursuit">PID Pursuit（OmniPidPursuitController）</option></select></label></div>
         </section>
-        <section id="mappingLaunchFields" hidden><h3>建图选项</h3><div class="launchGrid"><label id="mappingFrontendRow">点云前端<select name="mappingFrontend"><option value="zlio">ZLIO</option><option value="point_lio">Point-LIO</option></select></label><label id="mappingNameRow">输出地图会话名<input name="mappingName" value="rmul_2027"></label></div><div class="checkGrid" id="mappingRealChecks"><label><input type="checkbox" name="savePcd"> 保存 PCD</label><label><input type="checkbox" name="recordBag"> 录制 bag</label><label><input type="checkbox" name="startChassis"> 启动底盘/串口</label></div><small class="fieldHint" id="mappingSimHint" hidden>仿真建图固定使用 Point-LIO；退出后用 start_sim_slam.sh --collect 收集点云地图。</small></section>
+        <section id="mappingLaunchFields" hidden><h3>建图选项</h3><div class="launchGrid"><label id="mappingFrontendRow">点云前端<select name="mappingFrontend"><option value="point_lio" selected>Point-LIO</option><option value="zlio">ZLIO</option></select></label><label id="mappingNameRow">输出地图会话名<input name="mappingName" value="rmul_2027"></label></div><div class="checkGrid" id="mappingRealChecks"><label><input type="checkbox" name="savePcd"> 保存 PCD</label><label><input type="checkbox" name="recordBag"> 录制 bag</label><label><input type="checkbox" name="startChassis"> 启动底盘/串口</label></div><small class="fieldHint" id="mappingSimHint" hidden>两种前端均支持保存地图与 PCD。建图过程中即可保存二维地图，完成后再保存 PCD。</small></section>
         <section><h3>图形与安全</h3><div class="checkGrid"><label><input type="checkbox" name="rviz" checked> RViz</label><label id="gazeboGuiRow"><input type="checkbox" name="gazeboGui" checked> Gazebo GUI</label><label id="behaviorRow"><input type="checkbox" name="behavior"> 决策 / 行为树</label><label id="joyRow"><input type="checkbox" name="joy"> 手柄</label></div><p class="fieldHint">实车启动默认不启动底盘；实车导航会弹出二次确认。启动前会执行项目清理逻辑。</p></section>
         <section><h3>启动摘要</h3><pre id="launchPreview" class="launchPreview"></pre></section>
         <div class="flex launchActions"><span id="launchStatus" class="muted">正在检测本机启动服务…</span><div><button type="button" class="outline close">取消</button><button type="button" id="launchValidate" class="outline">校验</button><button type="button" id="launchStop" class="outline">停止并发零速</button><button type="submit" class="primary">真正启动</button></div></div>
       </form>
     </dialog>
+    <dialog id="saveMappingDialog" aria-labelledby="exportTitle">
+      <div class="head flex"><h2 id="exportTitle">保存仿真建图结果</h2><button class="close" aria-label="关闭">×</button></div>
+      <form class="launchForm" id="saveMappingForm">
+        <fieldset id="exportFields">
+          <label for="exportName">地图名</label>
+          <input id="exportName" type="text" maxlength="64" required placeholder="例如：老哨兵_绕桩_01" autocomplete="off">
+          <small class="fieldHint">中文、字母、数字、下划线或短横线，不加扩展名。不会覆盖同名文件。</small>
+          <div class="checkGrid">
+            <label><input id="exportGrid" type="checkbox" checked> 二维地图 · YAML + PGM</label>
+            <label><input id="exportCloud" type="checkbox" checked> 累积点云 · PCD</label>
+            <label id="exportPriorRow" hidden><input id="exportPrior" type="checkbox"> 同时生成 ZLIO 后端先验包（需同时保存地图和 PCD）</label>
+          </div>
+          <div id="exportPaths"></div>
+          <div class="flex"><span id="exportHint"></span><button type="submit" class="primary" id="exportSubmit">保存</button></div>
+        </fieldset>
+        <div id="exportResult" role="status"></div>
+      </form>
+    </dialog>
+    <dialog id="priorDialog" aria-labelledby="priorTitle">
+      <div class="head flex"><h2 id="priorTitle">Point-LIO → ZLIO 后端先验包</h2><button class="close" aria-label="关闭">×</button></div>
+      <form class="launchForm" id="priorForm">
+        <fieldset id="priorFields">
+          <label>已保存的 Point-LIO 地图与 PCD<select id="priorSource" required></select></label>
+          <small class="fieldHint">只列出同名的原始 PCD 和二维地图。请先停止建图或导航。</small>
+          <div class="launchGrid">
+            <label>建图环境<select id="priorMode" required><option value="">请选择</option><option value="sim">仿真</option><option value="real">实车</option></select></label>
+            <label>建图车模<select id="priorModel" required></select></label>
+            <label id="priorPoseRow" hidden>洞哨姿态<select id="priorPose"><option value="normal">正常</option><option value="passage">过洞</option></select></label>
+          </div>
+          <label for="priorName">输出先验包名</label>
+          <input id="priorName" type="text" required maxlength="64" autocomplete="off" placeholder="默认与地图同名">
+          <small class="fieldHint">同名包会随地图自动选中。已有先验包时请换名，不会覆盖原文件。</small>
+          <div class="flex"><span id="priorPath"></span><button id="priorSubmit" class="primary" type="submit">生成先验包</button></div>
+        </fieldset>
+        <div id="priorResult" role="status"></div>
+      </form>
+    </dialog>
+    <section id="teleopDialog" role="dialog" aria-labelledby="teleopTitle" tabindex="-1" hidden>
+      <div class="flex" id="teleopHandle" title="拖动标题栏移动控制窗">
+        <h2 id="teleopTitle">仿真建图 · 键盘控制</h2>
+        <button type="button" id="teleopPop" class="plain">独立窗口 ↗</button>
+        <button type="button" class="close" id="teleopClose" aria-label="停车并关闭">×</button>
+      </div>
+      <div class="teleopPad">
+        <div class="teleopState" id="teleopState" role="status"></div>
+        <div class="flex teleopFrame">
+          <button type="button" id="teleopFrame" title="切换场地 / 车头方向，切换时停车">场地 ↑ +X ⇄</button>
+          <span id="teleopTruth">等待 Gazebo 真值…</span>
+        </div>
+        <div class="teleopSpeeds" role="group" aria-label="平移速度（m/s）">
+          <button type="button" data-speed="0.5" title="快捷键 0">0.5 m/s</button>
+          <button type="button" data-speed="1" title="快捷键 1">1 m/s</button>
+          <button type="button" data-speed="2" title="快捷键 2">2 m/s</button>
+        </div>
+        <div class="teleopKeys" aria-label="按住移动，松开停车">
+          <button type="button" data-teleop-key="q">Q<small>逆时针</small></button>
+          <button type="button" data-teleop-key="w">W / ↑<small data-world="向上" data-body="前进">向上</small></button>
+          <button type="button" data-teleop-key="e">E<small>顺时针</small></button>
+          <button type="button" data-teleop-key="a">A / ←<small data-world="向左" data-body="左移">向左</small></button>
+          <button type="button" data-teleop-key="s">S / ↓<small data-world="向下" data-body="后退">向下</small></button>
+          <button type="button" data-teleop-key="d">D / →<small data-world="向右" data-body="右移">向右</small></button>
+        </div>
+        <div class="flex teleopActions">
+          <button type="button" id="teleopStop">立即停车 · 空格</button>
+          <button type="button" class="primary" id="teleopStart" hidden>重新连接</button>
+        </div>
+        <small>松开或切窗即停 · 点回本窗再按</small>
+      </div>
+    </section>
     <dialog id="waypointDialog">
       <div class="head flex">
         <h2>路径点</h2>
@@ -286,6 +358,7 @@
     <script src="vendor/wasm.js"></script>
     <script src="examples.js"></script>
     <script src="bag.js"></script>
+    <script src="teleop.js"></script>
     <script src="app.js"></script>
     <script src="evaluation.js"></script>
     <script src="tools.js"></script>

@@ -197,6 +197,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 WS_DIR="${SRM27_WS_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 DATA_DIR="${SRM27_DATA_DIR:-$HOME/srm_nav_27_data}"
+
+# ---------- 环境消毒 ----------
+# MVS SDK 自带的旧 libusb 会抢在系统 libusb 前被 PCL 加载，导致
+# Z-Localization backend（以及 Point-LIO）在启动瞬间以 exit 127 退出：
+#   libpcl_io.so.1.12: undefined symbol: libusb_set_option
+# 后端一死就不会发布 map->odom，RViz/代价地图表现为“map 和 TF 都没有”。
+# 与 start_real_nav.sh、start_sim_slam.sh 使用同一份保护。
+. "$SCRIPT_DIR/../lib/srm_lib_path_guard.sh"
 PKG_SRC="$WS_DIR/src/bringup/srm27_nav_bringup"
 SIM_SRC="$WS_DIR/src/simulation/srm27_gazebo_simulator"
 

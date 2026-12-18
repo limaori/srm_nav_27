@@ -1,4 +1,4 @@
-# 导航调试台 v1.1 · 本机启动服务
+# 导航调试台 v1.2 · 本机启动服务
 
 ```bash
 # 在仓库根目录执行
@@ -23,6 +23,8 @@ PID Pursuit（项目实际 `--controller omni`）。实车默认不启动底盘�
 导航时分别给出仿真/实车可用地图；仿真建图时下拉切换为“仿真世界”，从算例的 `simulation/sim.yaml`
 和仿真器的世界文件里发现。地图/世界选项在每次打开启动弹窗时重新读取，新增地图无需改服务端代码。
 成功启动后页面会自动切到“实时”视图，避免仍停留在回放画面。
+
+仿真建图的“点云前端”支持 `point_lio`（默认）和 `zlio`。服务端校验 `mapping_frontend`，并以 `start_sim_slam.sh --lio-frontend <point_lio|zlio>` 启动；脚本再透传为 `sim_slam_launch.py` 的 `mapping_frontend:=...` 参数。
 
 定位相关的先验文件也由服务端扫描：
 
@@ -97,3 +99,38 @@ MINCO 轨迹、位姿/速度、定位与导航状态、诊断、关键事件，�
   没有点保存的临时录制仍保留在 `pending/`，可以继续保存或手动丢弃。
 
 相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，兼容保留；实时视图已不轮询）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
+
+
+### 仿真建图键盘控制接口
+
+调试台只在自身托管的 `mode=sim, task=mapping` 任务运行时允许键盘控制。
+打开控制窗时调用 `POST /api/teleop/start` 启动受限的 `scripts/manual/teleop_wasd.py`。
+请求体 `{"frame":"world"}` 固定场地方向（网页默认），`{"frame":"body"}` 跟随车头（省略参数时的接口默认值）。
+启动时最多等待 8 秒，确认两路速度都有订阅者；场地模式还要收到 `chassis_odometry_gt` 的航向，
+仅用于把遥控速度转到车体系，不替代建图里程计或 TF。切换参考系须先停止再启动。
+
+用 `POST /api/teleop/speed` 传入 `{"speed":1}` 在线切换 0.5、1、2 m/s 档位，不改变转速。
+用 `POST /api/teleop/key` 发送状态事件：按下用大写 `W/S/A/D/Q/E`，松开分别用
+`1/2/3/4/5/6`，空格是立即停车；`POST /api/teleop/heartbeat` 续期按住键时的 1 秒
+看门狗，`POST /api/teleop/stop` 立即停车并退出控制进程。浏览器方向键映射为 WASD。平移发布到
+`/red_standard_robot1/cmd_vel_nav`，自转发布到 `/red_standard_robot1/rotation_cmd`，
+不直接写 mux 独占的 `cmd_vel_sim`。浮窗和独立窗口共用同一控制进程，失焦时发送空格清零，回焦后需重新按键。关闭控制窗、关闭调试台、停止仿真/清理栈时控制进程会被停止。
+
+### 仿真建图导出接口
+
+`POST /api/mapping/save` 只接受调试台当前托管的仿真建图会话，请求体为
+`{"name":"地图名","session":"mapping-...","map":true,"pcd":true}`。
+`name` 支持中文、字母、数字、下划线和短横线，服务端不会覆盖已有同名结果。
+`map:true` 保存当前 `/map` 快照为 `maps/<名字>/<名字>.yaml` 与 `.pgm`，建图可以继续。
+`pcd:true` 会先安全停止建图，等待前端正常退出并校验完整的 binary PCD，再保存为
+`maps/pcd/<名字>.pcd`。Point-LIO 和 ZLIO 都支持此出口。调试台的“保存地图 / PCD”按钮会自动传入会话标识，避免保存上一场任务的数据。正常停止后在启动下一任务或重启服务前也可以补存。返回的 `files` 是实际已发布的文件，若 PCD 保存失败，`warning` 会说明原因，已写入的栅格保留。
+
+### Point-LIO → ZLIO 先验转换
+
+`GET /api/launch/options` 额外返回 `point_lio_sources`，其中只包含可配对的同名二维地图和 Point-LIO 原始 binary PCD。`POST /api/mapping/prior` 请求体为：
+
+```json
+{"name":"地图名","output":"先验包名","mode":"sim","robot_model":"legacy","dongshao_mode":"normal"}
+```
+
+服务端只调用仓库内固定的三个转换工具，不接受浏览器传入路径或 shell 命令；中间文件放在 `maps/pcd` 临时目录，检查关键帧、局部点云、Scan Context 描述子和描述子高度后才原子发布到 `maps/pcd/map_bundles/<先验包名>`。同名包不会覆盖，转换失败会保留原始 PCD/地图。仿真保存接口的 `prior:true` 是同一流程的快捷入口，要求 `map:true`、`pcd:true` 且建图前端为 Point-LIO。

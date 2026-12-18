@@ -221,10 +221,16 @@ def _resolve_simulation_scene(context):
         raise ValueError("先验地图、回环、UWB 和后端配置要求 use_zlocalization_backend:=True")
     if _as_bool(settings["zlocalization_prior_initialization_only"]) and not prior:
         raise ValueError("zlocalization_prior_initialization_only 需要启用先验定位")
-    if lio and settings["odometry_frontend"] == "zlio":
+    if (lio or slam) and settings["odometry_frontend"] == "zlio":
         get_package_prefix("frontend")
         lidar = geometry["lidar"]
         zlio = load_yaml(settings["zlio_config"])
+        default_zlio = Path(bringup) / "config/simulation/zlio_mid360.yaml"
+        if (slam and settings.get("robot_model") == "legacy"
+                and Path(settings["zlio_config"]).resolve() == default_zlio.resolve()):
+            # 老哨兵倾装雷达在沿墙行驶时，远处端墙的回波稀疏；恢复 ZLIO
+            # 上游的 0.5 m 根体素，让跨线回波能拟面，约束沿墙方向。
+            zlio["map"]["voxel_size"] = 0.5
         zlio["sensor"].update(minimum_range=float(lidar["range_min"]),
                               maximum_range=float(lidar["range_max"]))
         zlio["sensor"]["body_from_lidar"]["translation"] = [0.0, 0.0, float(lidar.get("scan_offset_z", 0.03))]
@@ -306,7 +312,7 @@ def _find_node_section(cfg, node_name):
 
 
 def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
-                        cmd_vel_nav_topic, mux_nav_topic):
+                        cmd_vel_nav_topic, mux_nav_topic, slam=False):
     """启动时核对并打印最终速度链与 TF owner（方案 §4.4、§4.6 的记录要求）。
 
     这里做的是**读参数文件核对**，不做任何改写：
@@ -318,14 +324,18 @@ def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
     messages = []
     warnings = []
     if not _as_bool(use_fakeyaw):
-        # 独立自转链已于 2026-10-19 删除：没有 fakeyaw 就没有合法的仿真导航链路
-        # （导航输出会在 base_link 系里含 wz，而 base_link 随底盘自转，代价地图与路径
-        # 会被自转拖着转），所以这里直接失败而不是退回旧行为。
-        raise RuntimeError(
-            "use_fakeyaw_transform=False 已不支持：独立自转链（rotation_controller / "
-            "rotation_velocity）已删除，仿真导航必须走 fakeyaw 迁移链。"
-            "请用 params_file:=.../nav2_params_srm_fakeyaw.yaml。"
-        )
+        if not _as_bool(slam):
+            raise RuntimeError(
+                "非 SLAM 仿真导航必须走 fakeyaw 链（独立自转链已删除）；只有 slam:=True 建图允许 chassis/base_link。"
+            )
+        if command_frame != "base_link":
+            raise RuntimeError(
+                f"chassis 仿真链 command_frame 必须是 base_link，实际是 {command_frame!r}"
+            )
+        return [LogInfo(msg=(
+            "[速度链] chassis/base_link: Nav2 与键盘输入直接进入 "
+            f"srm_cmd_mux[{mux_nav_topic}] -> cmd_vel_sim -> Gazebo"
+        ))]
     if command_frame != "gimbal_yaw_fake":
         raise RuntimeError(
             f"fakeyaw 链上 command_frame 必须是 gimbal_yaw_fake，实际是 {command_frame!r}："
@@ -654,8 +664,11 @@ def generate_launch_description():
         " and not ", use_lio_odometry,
     ])
 
-    # mux 的 nav_topic 固定是 fake 转换器的输出（唯一链路）。
-    mux_nav_topic = PythonExpression(["'", FAKEYAW_MUX_TOPIC, "'"])
+    # 建图直接接 mux；导航走 fake_vel_transform 的输出。
+    mux_nav_topic = PythonExpression([
+        "'", FAKEYAW_MUX_TOPIC, "' if ", use_fakeyaw_transform,
+        " else '", cmd_vel_nav_topic, "'",
+    ])
     # 决策层底盘自转输入（只取 angular.z）：与实车链同一个话题名。
     mux_spin_topic = LaunchConfiguration("mux_spin_topic")
 
@@ -729,12 +742,18 @@ def generate_launch_description():
             "robot_model": LaunchConfiguration("robot_model"),
             "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "gimbal_spin_rate": effective_gimbal_rate,
-            # 云台系：vx/vy 按云台系解释（插件按关节角旋到底盘），真值里程计发 odom->gimbal_yaw。
-            "velocity_command_frame": "gimbal",
-            "gimbal_driver": PythonExpression([
-                "'external' if '", use_lio_odometry, "'.lower() in ('true', '1') else 'system'",
+            # 建图 chassis 模式：URDF 与 Gazebo odom 都以底盘为根；导航仍可
+            # 显式选择 fakeyaw 云台链，但 sim_slam_launch 会关闭该选项。
+            "velocity_command_frame": PythonExpression([
+                "'gimbal' if ", use_fakeyaw_transform, " else 'chassis'",
             ]),
-            "odom_link": "gimbal_yaw",
+            "gimbal_driver": PythonExpression([
+                "'external' if '", use_fakeyaw_transform, "'.lower() in ('true', '1') and '",
+                use_lio_odometry, "'.lower() in ('true', '1') else 'system'",
+            ]),
+            "odom_link": PythonExpression([
+                "'gimbal_yaw' if ", use_fakeyaw_transform, " else 'base_link'",
+            ]),
             "config_file": sim_config_file,
             "world": world,
             "robot_name": namespace,
@@ -766,8 +785,7 @@ def generate_launch_description():
         # 桥接已使用仿真时间戳，适配器无需订阅高频 /clock。
         parameters=[
             {"use_sim_time": False},
-            # 云台系导航：真值里程计发布 odom -> gimbal_yaw（与导航参考系一致）。
-            # z 由节点按云台高度（chassis_top）补偿回地面，下游 z 阈值不用改。
+            # 仅真值导航启用，发布 odom -> gimbal_yaw。
             {"base_frame": "gimbal_yaw",
              "robot_model": LaunchConfiguration("robot_model"),
              "dongshao_mode": LaunchConfiguration("dongshao_mode")},
@@ -874,7 +892,7 @@ def generate_launch_description():
                 ),
                 speed_limits_file,
             ),
-            # mux 的输入就是 fake_vel_transform 的输出（唯一链路）。
+            # fakeyaw 时是转换器输出；chassis 时与 Nav2/键盘输入相同。
             "nav_topic": mux_nav_topic,
             # 决策层底盘自转（只取 angular.z）：与实车链同名同义。仿真里
             # --chassis-spin / scripts/manual/spin_control.sh 发的就是这个话题。
@@ -961,7 +979,7 @@ def generate_launch_description():
             ]),
             description=(
                 "纯 LIO 仿真默认用 zlio；真值/GICP 模式默认用 point_lio。"
-                "zlio 只在 use_lio_odometry:=True 时生效，并会同时起 zlio_bridge "
+                "zlio 在 use_lio_odometry:=True 或 slam:=True 时生效，并会同时起 zlio_bridge "
                 "做坐标系改写与换代锚定。启动脚本开关: --lio-frontend"
             ),
         )
@@ -1051,10 +1069,7 @@ def generate_launch_description():
         )
     )
     # --- wz 控制迁移 / fakeyaw（方案 §4.4）-------------------------------------
-    # 三个开关的默认值**跟随参数文件**：文件名里带 fakeyaw 的迁移配置默认开启迁移链路，
-    # 旧基线（nav2_params_srm.yaml / nav2_params_srm_minco.yaml）默认保持旧行为。
-    # 这样"用哪份配置"与"走哪条链"只有一处真相，不会出现"参数是 fakeyaw、链路是旧链路"。
-    # 唯一链路：默认恒为 True（独立自转链已删除，False 会在启动核对时直接报错）。
+    # 导航固定用 fakeyaw；sim_slam_launch 显式指定 chassis 链和话题。
     fakeyaw_default = "True"
     ld.add_action(
         DeclareLaunchArgument(
@@ -1063,7 +1078,7 @@ def generate_launch_description():
             description=(
                 "是否启用 fake_vel_transform（fakeyaw 迁移链路）。True 时 Nav2 输出 "
                 "cmd_vel_nav_fake，经 fake 转换成为 cmd_vel_nav_body 后进入 mux。"
-                "默认按 params_file 文件名自动选择（含 fakeyaw 即为 True）。"
+                "仅建图可以关闭。"
             ),
         )
     )
@@ -1095,8 +1110,7 @@ def generate_launch_description():
             "cmd_vel_nav_topic",
             default_value=FAKEYAW_NAV_TOPIC,
             description=(
-                "导航链路最终速度出口话题（fakeyaw 链上是 fake_vel_transform 的输入）。"
-                "必须与参数文件里 fake_vel_transform.input_cmd_vel_topic 一致。"
+                "导航最终速度出口；fakeyaw 链使用 cmd_vel_nav_fake，chassis 链直接接 cmd_vel_nav。"
             ),
         )
     )
@@ -1224,6 +1238,7 @@ def generate_launch_description():
             perform_substitutions(
                 context, normalize_to_list_of_substitutions(_mux_nav_topic)
             ),
+            context.launch_configurations.get("slam", "False"),
         )
 
     ld.add_action(
