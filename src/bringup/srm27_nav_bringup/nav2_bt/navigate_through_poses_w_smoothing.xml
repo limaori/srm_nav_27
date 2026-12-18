@@ -24,11 +24,11 @@
                   number_of_retries="3">
       <PipelineSequence name="NavigateWithReplanning">
         <!-- 每个 BT 周期按顺序删点；不能等到下一次全局重规划才检查是否经过。
-             过洞锁存只看原始请求，正常删点不是新任务抢占。 -->
+             通过半径与 waypoint_mission 默认值一致。过洞锁存只看原始请求，正常删点不是新任务抢占。 -->
         <RemovePassedGoalsByRoute input_goals="{goals}"
                                   output_goals="{goals}"
                                   route_request="{route_request}"
-                                  radius="0.60"
+                                  radius="0.80"
                                   approach_radius="1.0"
                                   route_margin="0.30"
                                   keep_last="true"/>
@@ -56,7 +56,11 @@
                           smoothed_path="{candidate_path}"
                           max_smoothing_duration="1.0"
                           check_for_collisions="false"/>
-              <SetBlackboard value="{candidate_path}" output_key="smoothed_path"/>
+              <Fallback name="PreserveTurnDirection">
+                <KeepRouteOnDetour request="{route_request}" goals="{goals}"
+                                   active="{smoothed_path}" candidate="{candidate_path}"/>
+                <SetBlackboard value="{candidate_path}" output_key="smoothed_path"/>
+              </Fallback>
             </Sequence>
           </ReactiveFallback>
         </RateController>

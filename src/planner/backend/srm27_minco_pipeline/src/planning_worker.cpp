@@ -236,7 +236,9 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
   // is truncated at the hard threshold and repeatedly creates invalid curves.
   const auto reference_path = improvePathClearance(
     _request.path, *_request.esdf,
-    path_config.required_clearance + _request.minco_config.optimization_clearance_margin,
+    // Keep a tracking reserve without consuming the full displacement budget.
+    path_config.required_clearance +
+    std::max(0.10, _request.minco_config.optimization_clearance_margin),
     std::max(
       _request.path_centering_max_displacement,
       _request.minco_config.optimization_clearance_margin));

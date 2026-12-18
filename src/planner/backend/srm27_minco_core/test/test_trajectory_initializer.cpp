@@ -629,3 +629,30 @@ TEST(TrajectoryInitializerTest, BuildInitialTrajectory_RejectsMalformedGuess)
   EXPECT_TRUE(minco::TrajectoryInitializer::buildInitialTrajectory(guess, trajectory));
   EXPECT_FALSE(trajectory.empty());
 }
+
+TEST(TrajectoryInitializerTest, HighSpeedApproachSlowsBeforeBend)
+{
+  minco::TrajectoryInitializer::Config config;
+  config.max_speed = 4.0;
+  config.max_accel = config.max_brake = 7.0;
+  config.min_turn_vel_ratio = 0.0;
+  config.min_turn_vel = 0.9;
+  config.corner_chord_window = 1.0;
+  config.turn_angle_saturation = 0.95;
+  config.decay_power = 4.0;
+  config.resample_step = 0.1;
+  minco::TrajectoryInitialGuess guess;
+  const Eigen::Vector2d head(2.0, 0.0);
+  for (const double direction : {-1.0, 0.0, 1.0}) {
+    ASSERT_TRUE(minco::TrajectoryInitializer::initialize(
+      {{0, 0}, {2, 0}, {direction == 0.0 ? 5.0 : 2.0, 3 * direction}},
+      head, config, guess, nullptr));
+    ASSERT_FALSE(guess.speed_limits.empty());
+    if (direction == 0.0) {
+      EXPECT_DOUBLE_EQ(guess.speed_limits.front(), 4.0);
+    } else {
+      EXPECT_GE(guess.speed_limits.front(), head.norm());
+      EXPECT_LT(guess.speed_limits.front(), 3.5);
+    }
+  }
+}

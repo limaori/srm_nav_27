@@ -1759,7 +1759,8 @@ function launchConfig() {
       mapping_name: val('mappingName'),
       save_pcd: checked('savePcd'),
       record_bag: checked('recordBag'),
-      start_chassis: checked('startChassis'),
+      start_chassis: val('launchMode') === 'real' &&
+        checked(val('launchTask') === 'navigation' ? 'navChassis' : 'startChassis'),
       rviz: checked('rviz'),
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
@@ -1835,6 +1836,7 @@ function launchConfig() {
     $('mappingRealChecks').hidden = false;
     $('mappingRecordRow').hidden = sim;
     $('mappingChassisRow').hidden = sim;
+    $('navChassisRow').hidden = sim || !nav;
     $('mappingSimHint').hidden = !mappingSim;
     $('gazeboGuiRow').hidden = !sim;
     form.elements.gazeboGui.disabled = !sim;
@@ -1929,7 +1931,7 @@ function launchConfig() {
   form.onsubmit = async (e) => {
     e.preventDefault();
     const v = values();
-    if (v.mode === 'real' && !confirm('即将启动实车链路。默认未启动底盘，但请确认急停可用，继续吗？')) return;
+    if (v.mode === 'real' && !confirm(`即将启动实车链路。底盘串口将${v.start_chassis ? '启动' : '保持关闭'}，请确认急停可用。继续吗？`)) return;
     const submit = form.querySelector('button[type="submit"]');
     if (submit.disabled) return;
     submit.disabled = true;

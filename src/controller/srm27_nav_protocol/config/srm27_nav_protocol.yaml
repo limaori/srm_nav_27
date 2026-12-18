@@ -22,13 +22,13 @@
     # 协议建议 500 ms。
     cmd_timeout_sec: 0.5
 
-    # ---- 串口速度与加速度上限（当前下位机 100 W 档）----
+    # ---- 串口速度与加速度上限（软件限幅，硬件能力待实测）----
     # 在速度对齐之后、写入串口帧之前生效。平移合速度和合加速度都按 XY 向量模长限制。
     # 180 W 档参考：max_vx/max_vy/max_linear_speed=3.5，max_linear_accel=12.0，
     #              max_wz=12.0，max_angular_accel=40.0。
-    max_vx: 2.60             # m/s，X 单轴上限
-    max_vy: 2.60             # m/s，Y 单轴上限
-    max_linear_speed: 2.60   # m/s，平移合速度上限
+    max_vx: 4.00             # m/s，X 单轴上限
+    max_vy: 4.00             # m/s，Y 单轴上限
+    max_linear_speed: 4.00   # m/s，平移合速度上限
     max_linear_accel: 7.0    # m/s²，平移合加速度上限
     max_wz: 12.0             # rad/s，底盘角速度上限（2026-11-27: 8.5 → 12.0）
     max_angular_accel: 25.0  # rad/s²，底盘角加速度上限

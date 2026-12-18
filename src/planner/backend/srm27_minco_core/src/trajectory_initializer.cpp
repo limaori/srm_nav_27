@@ -247,14 +247,23 @@ bool TrajectoryInitializer::initialize(
       const double local_vmax = curvatureDecay(
         angle, _config.max_speed, _config.turn_angle_deadzone, _config.turn_angle_saturation,
         turn_min_vel, _config.decay_power);
-      speed_limit[index] = std::max(kZeroSpeed, std::min(speed_limit[index], local_vmax));
-      // 转向发生在窗口中点附近：把上限也铺到窗口后半段，避免上限只落在一个采样点上，
-      // 被后续的等时间取点跳过。
-      for (int k = i; k <= next; ++k) {
+      // 夹角来自 prev 和 i 的切向，弯心在二者之间。覆盖入弯侧，
+      // 以免分段取最大值时仍把直线速度带到弯心。
+      for (int k = prev; k <= next; ++k) {
         speed_limit[static_cast<std::size_t>(k)] =
           std::max(kZeroSpeed, std::min(speed_limit[static_cast<std::size_t>(k)], local_vmax));
       }
     }
+  }
+
+  // 弯前预减速同时作用于分段限速和初始时间分配。给横向转向和底盘
+  // 跟踪留出余量，不改变直道上限、终点停车模型或校验器制动参数。
+  constexpr double kApproachDecel = 2.5;  // m/s²
+  const double approach_decel = std::min(_config.max_brake, kApproachDecel);
+  for (std::size_t i = sample_count - 1; i > 0; --i) {
+    const double reachable = std::sqrt(
+      speed_limit[i] * speed_limit[i] + 2.0 * approach_decel * segment_length[i - 1]);
+    speed_limit[i - 1] = std::min(speed_limit[i - 1], reachable);
   }
 
   // 逐段上限的可达化（与 navi_minco_bit `utils::VelPropogation` 同序：先后向制动扫描、
@@ -264,11 +273,6 @@ bool TrajectoryInitializer::initialize(
   // 这里把上限本身做成“减速度可达”的剖面，并把起点抬到不低于实测速度。
   const double head_speed = std::min(_head_velocity.norm(), _config.max_speed);
   std::vector<double> limit_profile = speed_limit;
-  for (std::size_t i = sample_count - 1; i > 0; --i) {
-    const double reachable = std::sqrt(
-      limit_profile[i] * limit_profile[i] + 2.0 * _config.max_brake * segment_length[i - 1]);
-    limit_profile[i - 1] = std::min(limit_profile[i - 1], reachable);
-  }
   limit_profile.front() = std::max(limit_profile.front(), head_speed);
   for (std::size_t i = 1; i < sample_count; ++i) {
     const double reachable = std::sqrt(
@@ -377,7 +381,7 @@ bool TrajectoryInitializer::initialize(
   for (double & duration : _guess.durations) {
     duration = clampToRange(duration, _config.min_piece_duration, _config.max_piece_duration);
   }
-  // 逐段速度上限 = 段内所有采样点局部上限的最小值。优化器用这个值当该段的速度软约束
+  // 逐段速度上限 = 段内可达化上限的最大值。优化器用这个值当该段的速度软约束
   // 阈值，转角降速才会真正留在最优解里，而不是被最优解改回全局上限。
   _guess.speed_limits.assign(static_cast<std::size_t>(pieces), _config.max_speed);
   const bool corner_limited = turn_min_vel < _config.max_speed;

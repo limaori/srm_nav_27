@@ -394,3 +394,58 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return result;
 }
+
+TEST(RemovePassedGoalsByRouteTreeTest, DefersRecordedFourthPoleLoopOnlyOnce)
+{
+  BT::BehaviorTreeFactory factory;
+  factory.registerFromPlugin("libsrm27_remove_passed_goals_bt_node.so");
+  auto bb = BT::Blackboard::create();
+  auto tree = factory.createTreeFromText(R"(
+    <root main_tree_to_execute="Main"><BehaviorTree ID="Main">
+      <KeepRouteOnDetour request="{request}" goals="{goals}"
+                         candidate="{candidate}" active="{active}"/>
+    </BehaviorTree></root>)", bb);
+  auto path = [](XY points) {
+      nav_msgs::msg::Path result;
+      result.header.frame_id = "map";
+      for (const auto & xy : points) {
+        Pose pose;
+        pose.header = result.header;
+        pose.pose.position.x = xy.first;
+        pose.pose.position.y = xy.second;
+        result.poses.push_back(pose);
+      }
+      return result;
+    };
+  const auto goals = path({{-3.904, 0.135}, {-4.087, 0.789}}).poses;
+  const auto prior = path({{-3.04, 0.26}, {-3.39, 0.16}, {-3.89, 0.16}});
+  const auto loop = path({{-3.13, 0.05}, {-2.89, 0.31}, {-2.89, 0.86},
+    {-3.24, 1.21}, {-3.69, 1.21}, {-3.99, 0.91}, {-4.04, 0.81}, {-3.89, 0.16}});
+  bb->set("goals", goals);
+  bb->set("request", goals);
+  bb->set("candidate", prior);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::FAILURE);
+  bb->set("active", prior);
+  bb->set("candidate", loop);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::FAILURE);
+  bb->set("active", loop);
+  bb->set("request", prior.poses);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::FAILURE);
+
+  // 05:14:06: a stale #14 sends the robot back down the previous lane.
+  const auto remaining = path({{-1.22, -0.37}, {-1.94, -0.15}, {-3.17, 6.50}}).poses;
+  const auto original = path({{-2.10, -0.04}, {-1.22, -0.37}, {-1.94, -0.15},
+    {-1.29, 5.67}, {-1.78, 6.84}, {-2.42, 4.08}, {-3.43, 0.05}, {-3.17, 6.50}});
+  const auto extra_lap = path({{-1.78, 6.84}, {-2.29, 6.46}, {-0.69, 0.16},
+    {-1.22, -0.37}, {-1.94, -0.15}, {-1.29, 5.67}, {-1.78, 6.84},
+    {-2.42, 4.08}, {-3.43, 0.05}, {-3.17, 6.50}});
+  bb->set("request", remaining);
+  bb->set("goals", remaining);
+  bb->set("candidate", original);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::FAILURE);
+  bb->set("active", original);
+  bb->set("candidate", extra_lap);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(tree.tickRoot(), BT::NodeStatus::FAILURE);
+}

@@ -92,13 +92,12 @@ std::vector<Eigen::Vector2d> improvePathClearance(
       if (remaining <= kEpsilon) {
         break;
       }
-      // _target_clearance 只是"至少要拉到这么远"的软门槛：达到之后仍沿梯度继续推进，
-      // 真正的停止条件是"净空不再增加"或位移配额用尽 —— 否则窄道里路径会一直
-      // 贴着净空硬门槛走，控制器稍有一点跟踪误差就被判死。
-      double length = std::min(kMaxStepLength, remaining);
-      if (query.distance < _target_clearance) {
-        length = std::min(length, _target_clearance - query.distance);
+      // 净空满足跟踪余量后保留原路线，避免把开阔侧的弯道推到位移上限。
+      const double deficit = _target_clearance - query.distance;
+      if (deficit <= kMinGain) {
+        break;
       }
+      double length = std::min({kMaxStepLength, remaining, deficit});
       bool improved = false;
       for (int trial = 0; trial < 6 && length > kEpsilon; ++trial) {
         const Eigen::Vector2d next = result[i] + length * query.gradient.normalized();
@@ -171,9 +170,10 @@ Eigen::Vector2d forwardPathDirection(
   return direction;
 }
 
-LocalPathResult extractLocalPath(
+static LocalPathResult clipRoute(
   const std::vector<Eigen::Vector2d> & _path, const Eigen::Vector2d & _position,
-  const srm27_map_core::Esdf2D & _esdf, const LocalPathConfig & _config, bool _path_ends_at_goal)
+  const srm27_map_core::Esdf2D & _esdf, const LocalPathConfig & _config, bool _path_ends_at_goal,
+  bool allow_rejoin)
 {
   LocalPathResult result;
   if (
@@ -244,6 +244,35 @@ LocalPathResult extractLocalPath(
       const Eigen::Vector2d point = from + direction * (take * j / count);
       const auto failure = pointFailure(point, _esdf, _config.required_clearance);
       if (failure != LocalPathEnd::kInvalid) {
+        // Try to reconnect before a short blocked prefix forces a full stop.
+        // Only consider the same nearby branch and check the entire shortcut.
+        const double prefix = accumulated + (last_safe - from).norm();
+        if (failure == LocalPathEnd::kBlocked && prefix < 0.35)
+        {
+          result.end = failure;
+          if (allow_rejoin) {
+            double arc = accumulated;
+            for (std::size_t k = i; k < route.size(); ++k) {
+              arc += (route[k] - route[k - 1]).norm();
+              if (arc > std::min(0.60, horizon)) {
+                break;
+              }
+              if ((route[k] - _position).norm() < prefix + 0.10 ||
+                !clearSegment(_position, route[k], _esdf, _config.required_clearance, step))
+              {
+                continue;
+              }
+              std::vector<Eigen::Vector2d> retry{_position};
+              retry.insert(retry.end(), route.begin() + k, route.end());
+              return clipRoute(retry, _position, _esdf, _config, _path_ends_at_goal, false);
+            }
+          }
+          // A blocked millimetre prefix must not reset the planner failure counter.
+          if (prefix < 0.02) {
+            result.points.resize(1);
+            return result;
+          }
+        }
         appendPoint(result.points, last_safe);
         result.end = failure;
         return result;
@@ -304,6 +333,13 @@ LocalPathResult extractLocalPath(
     result.terminal_speed = speed;
   }
   return result;
+}
+
+LocalPathResult extractLocalPath(
+  const std::vector<Eigen::Vector2d> & _path, const Eigen::Vector2d & _position,
+  const srm27_map_core::Esdf2D & _esdf, const LocalPathConfig & _config, bool _path_ends_at_goal)
+{
+  return clipRoute(_path, _position, _esdf, _config, _path_ends_at_goal, true);
 }
 
 }  // namespace srm27_minco_pipeline

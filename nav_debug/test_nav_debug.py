@@ -119,9 +119,16 @@ class LaunchModelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '二维地图与 Z-Localization 先验不匹配'):
                     server.build_command(config)
 
+    def test_real_chassis_defaults(self):
+        with patch.object(server, 'available_maps', return_value={'arena'}):
+            config = dict(mode='real', task='navigation', map='arena')
+            self.assertIn('--chassis', server.build_command(config))
+            self.assertIn('--no-chassis', server.build_command(dict(config, start_chassis=False)))
+            self.assertIn('--no-chassis', server.build_command(dict(config, task='mapping')))
+
     def test_launch_form_defaults(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
-        for marker in ('value="legacy" selected', 'value="lio" checked',
+        for marker in ('name="navChassis" checked', 'name="startChassis">', 'value="legacy" selected', 'value="lio" checked',
                        'value="zloc_backend" selected', 'name="backendEnabled" checked',
                        'name="gazeboGui" checked'):
             self.assertIn(marker, page)

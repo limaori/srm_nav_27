@@ -246,6 +246,90 @@ BT::NodeStatus RemovePassedGoalsByRoute::tick()
   return BT::NodeStatus::SUCCESS;
 }
 
+// A near waypoint can be reached by a long loop around the wrong side of a pole.
+// Defer one replacement only. FollowPath still validates against the live ESDF.
+class KeepRouteOnDetour : public BT::ConditionNode
+{
+  using Goals = std::vector<geometry_msgs::msg::PoseStamped>;
+  using Path = nav_msgs::msg::Path;
+
+public:
+  using BT::ConditionNode::ConditionNode;
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<Goals>("request"), BT::InputPort<Goals>("goals"),
+      BT::InputPort<Path>("active"), BT::InputPort<Path>("candidate")};
+  }
+
+  BT::NodeStatus tick() override
+  {
+    const auto request = getInput<Goals>("request");
+    const auto goals = getInput<Goals>("goals");
+    const auto active = getInput<Path>("active");
+    const auto candidate = getInput<Path>("candidate");
+    if (!request || !goals || !candidate || request->empty() || goals->empty()) {
+      accepted_ = Path{};
+      return BT::NodeStatus::FAILURE;
+    }
+    if (active && !accepted_.poses.empty() && *active == accepted_ &&
+      *request == request_ && goals->size() > 1 &&
+      candidate->header.frame_id == active->header.frame_id &&
+      candidate->header.frame_id == goals->front().header.frame_id &&
+      (detours(*candidate, goals->front()) || addsLoop(*active, *candidate)))
+    {
+      accepted_ = Path{};
+      return BT::NodeStatus::SUCCESS;
+    }
+    request_ = *request;
+    accepted_ = *candidate;
+    return BT::NodeStatus::FAILURE;
+  }
+
+private:
+  // A stale waypoint can add an entire lap even when the path to that
+  // waypoint is direct. Compare against the whole old path (conservative).
+  static bool addsLoop(const Path & active, const Path & candidate)
+  {
+    if (candidate.poses.size() < 2 || active.poses.size() < 2) {return false;}
+    const auto length = [](const Path & path) {
+        double total = 0.0;
+        for (size_t i = 1; i < path.poses.size(); ++i) {
+          const auto & a = path.poses[i - 1].pose.position;
+          const auto & b = path.poses[i].pose.position;
+          total += std::hypot(b.x - a.x, b.y - a.y);
+        }
+        return total;
+      };
+    const auto & a = active.poses.back().pose.position;
+    const auto & b = candidate.poses.back().pose.position;
+    if (std::hypot(a.x - b.x, a.y - b.y) > 0.15) {return false;}
+    const double previous = length(active);
+    return length(candidate) > previous + std::max(3.0, previous * 0.15);
+  }
+
+  static bool detours(const Path & path, const Goals::value_type & head)
+  {
+    if (path.poses.empty()) {return false;}
+    const auto distance = [](const auto & a, const auto & b) {
+        return std::hypot(a.pose.position.x - b.pose.position.x,
+          a.pose.position.y - b.pose.position.y);
+      };
+    const double direct = distance(path.poses.front(), head);
+    if (direct < 0.15 || direct > 1.20) {return false;}
+    double length = 0.0;
+    for (size_t i = 1; i < path.poses.size(); ++i) {
+      length += distance(path.poses[i - 1], path.poses[i]);
+      if (distance(path.poses[i], head) < 0.15) {
+        return length > 2.0 * direct + 0.40;
+      }
+    }
+    return false;
+  }
+
+  Goals request_;
+  Path accepted_;
+};
+
 // 新目标必须先取得自己的路径，避免暂时搜索失败时恢复上一个目标的路径。
 class PreparePathValidation : public BT::ConditionNode
 {
@@ -294,5 +378,6 @@ BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<srm27_nav_plugins::RemovePassedGoalsByRoute>(
     "RemovePassedGoalsByRoute");
+  factory.registerNodeType<srm27_nav_plugins::KeepRouteOnDetour>("KeepRouteOnDetour");
   factory.registerNodeType<srm27_nav_plugins::PreparePathValidation>("PreparePathValidation");
 }

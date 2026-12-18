@@ -199,6 +199,17 @@ TEST(LocalPathClearanceTest, ImprovesCloseWallSeedWithoutMovingEndpoints)
   EXPECT_LE((improved[1] - path[1]).norm(), 0.15 + 1.0e-9);
 }
 
+TEST(LocalPathClearanceTest, StopsAtReserveEvenWithNonzeroGradient)
+{
+  const auto map = makeMap(6.0, 1.0);
+  const std::vector<Point> path{Point(0, -1), Point(0.65, 0), Point(0, 1)};
+  const double initial = map.query(0.65, 0).distance;
+  const auto improved = pipeline::improvePathClearance(path, map, initial + 0.08, 0.30);
+  EXPECT_NEAR((improved[1] - path[1]).norm(), 0.08, 0.002);
+  const auto clear = pipeline::improvePathClearance(path, map, initial - 0.01, 0.30);
+  EXPECT_TRUE(clear[1].isApprox(path[1]));
+}
+
 TEST(LocalPathClearanceTest, ClearReferenceIsUnchanged)
 {
   const std::vector<Point> path{Point(0, -1), Point(0, 0), Point(0, 1)};
@@ -225,4 +236,49 @@ TEST(LocalPathClearanceTest, AdjustedSeedStillCannotCrossSolidWall)
   const auto clipped = pipeline::extractLocalPath(improved, path.front(), map, config(), true);
   EXPECT_EQ(clipped.end, pipeline::LocalPathEnd::kBlocked);
   EXPECT_DOUBLE_EQ(clipped.terminal_speed, 0.0);
+}
+
+TEST(LocalPathTest, MillimetreBlockedPrefixCannotMasqueradeAsProgress)
+{
+  const auto wall = makeMap(6.0, 1.0);
+  const Point start(0.60, 0);
+  auto cfg = config();
+  cfg.required_clearance = wall.query(start.x(), start.y()).distance - 0.006;
+  const auto stuck = pipeline::extractLocalPath(
+    {start, Point(0.604, 0), Point(0.8, 0)}, start, wall, cfg, true);
+  EXPECT_EQ(stuck.end, pipeline::LocalPathEnd::kBlocked);
+  EXPECT_EQ(stuck.points.size(), 1u);
+  const auto clear = pipeline::extractLocalPath(
+    {start, Point(0.604, 0), Point(0.63, 0), Point(0.45, 0.2), Point(0.45, 1)},
+    start, wall, cfg, true);
+  EXPECT_EQ(clear.end, pipeline::LocalPathEnd::kGlobalGoal);
+  ASSERT_EQ(clear.points.size(), 3u);
+  EXPECT_TRUE(clear.points[1].isApprox(Point(0.45, 0.2)));
+  const auto goal = pipeline::extractLocalPath(
+    {start, Point(0.604, 0)}, start, wall, cfg, true);
+  EXPECT_EQ(goal.end, pipeline::LocalPathEnd::kGlobalGoal);
+  EXPECT_EQ(goal.points.size(), 2u);
+}
+
+TEST(LocalPathTest, RejoinsBeforeStoppingOnShortBlockedPrefix)
+{
+  const auto wall = makeMap(6.0, 1.0);
+  const Point start(0.4, 0.0);
+  auto cfg = config();
+  cfg.required_clearance = wall.query(0.6, 0.0).distance;
+  const Point blocked(0.63, 0.0);
+  const Point clear(0.55, 0.34);
+  const auto joined = pipeline::extractLocalPath(
+    {start, blocked, clear, Point(0.45, 1.0)}, start, wall, cfg, true);
+  ASSERT_EQ(joined.end, pipeline::LocalPathEnd::kGlobalGoal);
+  ASSERT_EQ(joined.points.size(), 3u);
+  EXPECT_TRUE(joined.points[1].isApprox(clear));
+  // A remote branch must not be selected. Keep the usable braking prefix.
+  const auto stop = pipeline::extractLocalPath(
+    {start, blocked, Point(0.45, 1.0)}, start, wall, cfg, true);
+  ASSERT_EQ(stop.end, pipeline::LocalPathEnd::kBlocked);
+  ASSERT_EQ(stop.points.size(), 2u);
+  EXPECT_GT(stop.points.back().x(), 0.55);
+  EXPECT_LE(stop.points.back().x(), 0.60);
+  EXPECT_DOUBLE_EQ(stop.terminal_speed, 0.0);
 }

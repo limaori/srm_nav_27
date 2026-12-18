@@ -784,7 +784,7 @@ def build_command(c):
         argv += ["--behavior", clean(c.get("behavior_tree"), c["map"])]
     if not c.get("rviz", True): argv += ["--no-rviz"]
     if not sim:
-        if not c.get("start_chassis", False): argv += ["--no-chassis"]
+        argv.append("--chassis" if c.get("start_chassis", True) is True else "--no-chassis")
         if not c.get("joy", False): argv += ["--no-joy"]
     return argv + common
 
