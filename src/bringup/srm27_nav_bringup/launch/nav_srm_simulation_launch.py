@@ -226,10 +226,10 @@ def _resolve_simulation_scene(context):
         lidar = geometry["lidar"]
         zlio = load_yaml(settings["zlio_config"])
         default_zlio = Path(bringup) / "config/simulation/zlio_mid360.yaml"
-        if (slam and settings.get("robot_model") == "legacy"
+        if (settings.get("robot_model") == "legacy"
                 and Path(settings["zlio_config"]).resolve() == default_zlio.resolve()):
-            # 老哨兵倾装雷达在沿墙行驶时，远处端墙的回波稀疏；恢复 ZLIO
-            # 上游的 0.5 m 根体素，让跨线回波能拟面，约束沿墙方向。
+            # 老哨兵倾装雷达的远处端墙回波稀疏，建图和导航都用 0.5 m 根体素，
+            # 让跨线回波能拟面，约束沿墙方向。
             zlio["map"]["voxel_size"] = 0.5
         zlio["sensor"].update(minimum_range=float(lidar["range_min"]),
                               maximum_range=float(lidar["range_max"]))

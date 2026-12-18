@@ -199,6 +199,47 @@ def resolve_zloc_map(value):
         return None
     return path
 
+def _zloc_bundle_source_map(bundle):
+    """Return the saved 2-D map name associated with a prior bundle, if known.
+
+    New bundles carry ``nav_debug.json``.  Older dashboard bundles did not, so
+    retain the historical same-name convention as a safe fallback.  This is
+    deliberately only a compatibility check: a bundle whose output name was
+    changed is accepted when its metadata records the original map.
+    """
+    path = Path(bundle)
+    metadata = _read_json_file(path / "nav_debug.json")
+    if isinstance(metadata, dict):
+        for key in ("map_name", "source_map", "source"):
+            value = metadata.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,128}", value):
+                return Path(value).stem
+    # The first dashboard implementation emitted bundle/map with the same
+    # name and no metadata.  Only use this fallback if that map really exists.
+    name = path.name
+    if re.fullmatch(r"[\w.-]{1,128}", name):
+        candidate = MAP_ROOT / name / f"{name}.yaml"
+        if candidate.is_file():
+            return name
+    return None
+
+
+def _validate_zloc_map_pair(config, bundle):
+    """Reject a silent 2-D-map / 3-D-prior mismatch before ROS is started."""
+    if config.get("mode") != "sim":
+        return
+    selected = Path(clean(config.get("map"))).stem
+    source = _zloc_bundle_source_map(bundle)
+    if not selected or not source or selected == source:
+        return
+    # Only reject when both map assets are present locally.  This avoids
+    # imposing a naming convention on externally managed/real-robot bundles.
+    if (MAP_ROOT / source / f"{source}.yaml").is_file() and selected in available_maps("sim"):
+        raise ValueError(
+            f"二维地图与 Z-Localization 先验不匹配：当前选择 {selected}，"
+            f"但先验包对应 {source}。请把“地图”改为 {source}，"
+            f"或选择与 {selected} 同源的先验包；不能把不同建图结果混用。")
+
 def _gicp_pcd_paths():
     paths = {}
     for folder in (PCD_DIR, MAP_ROOT, *PCD_PKG_REAL_DIRS):
@@ -300,6 +341,7 @@ def pcd_options():
         "pcd_defaults": {name: _default_map_pcd(name) for name in maps},
         "zloc_maps": zloc_values,
         "zloc_labels": {value: f"{zloc_paths[value].name}（map.pcd）" for value in zloc_values},
+        "zloc_sources": {value: _zloc_bundle_source_map(zloc_paths[value]) for value in zloc_values},
         "zloc_defaults": {name: _default_zloc_map(name) for name in maps},
     }
 
@@ -647,6 +689,7 @@ def validate(c):
                     "Z-Localization 先验约束需要选择有效的先验地图包"
                     "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
             validate_model_prior(c, bundle)
+            _validate_zloc_map_pair(c, bundle)
     planner = clean(c.get("planner_frontend"), "yastar")
     if planner not in PLANNERS: raise ValueError("规划前端不支持")
     if clean(c.get("planner_backend"), "minimum_snap") not in SMOOTHERS: raise ValueError("规划后端不支持")
@@ -829,8 +872,11 @@ def _export_grid(name, directory, config):
     grid = _read_json_file(LIVE_MAP) or {}
     stamp = grid.get("version", 0) / 1000
     namespace = os.environ.get("ROBOT_NS", "red_standard_robot1").strip("/")
+    grid_namespace = grid.get("namespace", "")
+    # 实车根命名空间通常为空，仿真才使用 ROBOT_NS（例如 red_standard_robot1）。
+    namespace_ok = grid_namespace == namespace or (config.get("mode") == "real" and not grid_namespace)
     if (stamp < proc_started or stamp > (mapping_ended or time.time())
-            or grid.get("namespace") != namespace or grid.get("frame") != "map"):
+            or not namespace_ok or grid.get("frame") != "map"):
         raise ValueError("还没有本次建图的 /map 数据，请等 RViz 出现地图后再试")
     w, h, res, origin = grid["w"], grid["h"], grid["res"], grid["a"]
     data = base64.b64decode(grid["values_b64"], validate=True)
@@ -850,14 +896,13 @@ def _export_grid(name, directory, config):
             for row in reversed(range(h)):
                 f.write(pixels[row*w:(row+1)*w])
         config_path.write_text(yaml.safe_dump(meta, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        if config.get('mode') == 'sim':
-            source = dict(mode='sim', world=config.get('world') or config.get('map'),
-                          robot_model=config.get('robot_model', 'legacy'),
-                          dongshao_mode=config.get('dongshao_mode') or 'normal',
-                          mapping_frontend=config.get('mapping_frontend', 'point_lio'))
-            if 'map_from_odom' in grid:
-                source['map_from_odom'] = grid['map_from_odom']
-            (Path(tmp) / 'nav_debug.json').write_text(json.dumps(source, ensure_ascii=False), encoding='utf-8')
+        source = dict(mode=config.get('mode', 'sim'), world=config.get('world') or config.get('map'),
+                      robot_model=config.get('robot_model', 'legacy'),
+                      dongshao_mode=config.get('dongshao_mode') or 'normal',
+                      mapping_frontend=config.get('mapping_frontend', 'point_lio'))
+        if 'map_from_odom' in grid:
+            source['map_from_odom'] = grid['map_from_odom']
+        (Path(tmp) / 'nav_debug.json').write_text(json.dumps(source, ensure_ascii=False), encoding='utf-8')
         Path(tmp).rename(directory)
     return [f"maps/{name}/{file.name}" for file in (pgm, config_path)]
 
@@ -911,10 +956,11 @@ def _point_lio_inputs(name):
             or (grid.parent / clean(meta.get('image'))).resolve() != image.resolve()):
         raise ValueError("地图 YAML 必须引用同目录同名的 PGM")
     fields = _check_binary_pcd(cloud)
-    # 本仓库 Point-LIO 保存 PointXYZINormal，ZLIO 的 XYZ 云已经重力对齐，不能再套安装角。
-    required = {b'intensity', b'normal_x', b'normal_y', b'normal_z', b'curvature'}
-    if b'frame:' in fields or not required.issubset(fields[b'FIELDS']):
-        raise ValueError("不是本工程 Point-LIO 原始点云，请勿选择 ZLIO 或已转换的点云")
+    # Point-LIO 保存 PointXYZINormal，ZLIO 保存已重力对齐的 XYZ 云。
+    # 两者都可以作为同一张二维栅格的先验转换输入，具体外参口径由保存时的前端元数据决定。
+    fields_set = set(fields[b'FIELDS'])
+    if not {b'x', b'y', b'z'}.issubset(fields_set):
+        raise ValueError("点云缺少 x/y/z 字段")
     return grid, cloud
 
 
@@ -927,7 +973,7 @@ def point_lio_sources():
             except (OSError, ValueError, IndexError, yaml.YAMLError):
                 continue
             source = _mapping_source(name)
-            if source.get('mapping_frontend', 'point_lio') == 'point_lio':
+            if source.get('mapping_frontend', 'point_lio') in FRONTENDS:
                 sources[name] = source
     return sources
 
@@ -963,7 +1009,7 @@ def build_mapping_prior(request):
         raise ValueError("请选择建图时的仿真/实车、车模和姿态")
     grid, cloud = _point_lio_inputs(name)
     source = _mapping_source(name)
-    if source and (source.get('mapping_frontend') != 'point_lio' or source.get('mode') != mode
+    if source and (source.get('mapping_frontend', 'point_lio') not in FRONTENDS or source.get('mode') != mode
                    or source.get('robot_model') != model or source.get('dongshao_mode') != pose):
         raise ValueError('车模、姿态或前端与保存时不一致，请重新选择建图来源')
     target = BUNDLE_DIR / output
@@ -1010,6 +1056,16 @@ def build_mapping_prior(request):
                 if not (bundle / 'clouds' / f'{i:06d}.pcd').stat().st_size:
                     raise ValueError(f'先验包第 {i} 帧点云为空')
             check_prior_height(bundle, height)
+            # Record the source map inside the bundle.  The output directory may
+            # be renamed in the conversion dialog, so the basename alone is not
+            # sufficient to detect a later map/prior mix-up.
+            _atomic_write_json(bundle / 'nav_debug.json', {
+                'map_name': name,
+                'source_map': name,
+                'mode': mode,
+                'robot_model': model,
+                'dongshao_mode': pose,
+            })
             # Scan Context v1: magic、version 之后是 uint32 关键帧数。
             with (bundle / 'sc_descriptors.bin').open('rb') as stream:
                 stream.seek(8)
@@ -1037,9 +1093,9 @@ def save_mapping(request):
         source = mapping_dir / "scans.pcd"
         config = last_config or {}
     prior = request.get('prior') is True
-    if prior and not (grid and cloud and config.get('mode') == 'sim'
-                      and config.get('mapping_frontend', 'point_lio') == 'point_lio'):
-        raise ValueError("生成先验包需要同时保存 Point-LIO 二维地图与 PCD")
+    if prior and not (grid and cloud and config.get('mode') in ('sim', 'real')
+                      and config.get('mapping_frontend', 'point_lio') in FRONTENDS):
+        raise ValueError("生成先验包需要同时保存二维地图与 PCD")
     target = MAP_ROOT / name
     pcd = PCD_DIR / f"{name}.pcd"
     if grid and (os.path.lexists(target) or name in available_maps()):
@@ -1117,9 +1173,14 @@ def start(c, dry_run=False):
         stop_waypoint_mission()
         LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy(); env.update({"OPEN_MODE": "direct", "DRY_RUN": "0", "PREKILL": "1", "PYTHONUNBUFFERED": "1"})
-        if c["mode"] == "sim" and c["task"] == "mapping":
+        if c["task"] == "mapping":
             mapping_dir = Path(tempfile.mkdtemp(prefix="mapping-", dir=live_dir))
             env["SRM27_SIM_MAPPING_DIR"] = str(mapping_dir)
+            # Both frontends write their complete cloud only during orderly shutdown.
+            # Give the real launcher the same isolated per-session destination used by sim.
+            if c["mode"] == "real":
+                argv += ["--save-pcd", "--save-pcd-path", str(mapping_dir / "scans.pcd")]
+                last_command = argv
         # Real scripts historically opened terminals. The server passes direct; patched scripts honor it.
         try:
             with LOG.open("a") as out:
@@ -1216,6 +1277,24 @@ def cleanup():
             last_result = "cleaning"
     if active:
         stop()
+    # 实车建图用户通常直接点“清理栈”。若已勾选保存 PCD，停止后自动发布本次会话的完整点云，
+    # 避免临时会话目录被误认为没有产物。二维栅格仍可在“保存地图 / PCD”中导出。
+    with lock:
+        config = dict(last_config or {})
+        session_dir = mapping_dir
+    if (config.get('task') == 'mapping' and config.get('mode') == 'real'
+            and config.get('save_pcd') and session_dir is not None):
+        source = session_dir / 'scans.pcd'
+        try:
+            if source.is_file() and source.stat().st_size > 0:
+                name = _mapping_name(config.get('mapping_name') or config.get('map'))
+                target = PCD_DIR / f'{name}.pcd'
+                if not os.path.lexists(target):
+                    _check_binary_pcd(source)
+                    PCD_DIR.mkdir(parents=True, exist_ok=True)
+                    os.link(source, target)
+        except (OSError, ValueError, IndexError):
+            pass
     try:
         # stop() 对仿真已经执行过三个 kill 脚本；实车 stop 走项目停止入口，仍再补一遍
         # 保证残留的 gzb / rviz / nav2 也被清掉。

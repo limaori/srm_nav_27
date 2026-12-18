@@ -96,6 +96,29 @@ class LaunchModelTests(unittest.TestCase):
                               {'localization_frontend': 'point_lio'}):
                 self.assertNotIn('--zloc-backend', server.build_command(dict(config, **overrides)))
 
+    def test_zloc_prior_rejects_mismatched_simulation_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            maps = root / 'maps'
+            source = maps / '227_UL_sim'
+            source.mkdir(parents=True)
+            (source / '227_UL_sim.yaml').write_text('image: 227_UL_sim.pgm\n', encoding='utf-8')
+            bundle = maps / 'pcd' / 'map_bundles' / 'renamed_prior'
+            (bundle / 'clouds').mkdir(parents=True)
+            (bundle / 'keyframes.txt').write_text('', encoding='utf-8')
+            (bundle / 'sc_descriptors.bin').write_bytes(b'')
+            (bundle / 'nav_debug.json').write_text(
+                '{"source_map":"227_UL_sim"}', encoding='utf-8')
+            config = dict(mode='sim', task='navigation', map='rmul_slalom',
+                          localization_frontend='zlio', localization_mode='lio',
+                          backend_enabled=True, localization_backend='zloc_backend',
+                          backend_optimization='prior', zloc_prior_map=str(bundle))
+            with patch.object(server, 'MAP_ROOT', maps), \
+                    patch.object(server, 'available_maps', return_value={'rmul_slalom', '227_UL_sim'}), \
+                    patch.object(server, 'validate_model_prior'):
+                with self.assertRaisesRegex(ValueError, '二维地图与 Z-Localization 先验不匹配'):
+                    server.build_command(config)
+
     def test_launch_form_defaults(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
         for marker in ('value="legacy" selected', 'value="lio" checked',

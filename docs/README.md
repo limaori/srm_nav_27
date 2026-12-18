@@ -65,6 +65,7 @@
 - [2026-11-26 仓库清理：诊断目录与样例图](records/2026-11-26-repo-cleanup.md) —— `.diag_tmp`/`.dsh_run` 等一次性诊断目录出索引、零引用示例图删除、`.gitignore` 去重分栏；索引 1442 → 1246。
 - [2026-12-14 导航 P0–P2 实施与离线验收](records/2026-12-14-nav-upgrade.md) —— 安装阻塞、定位执行许可、断边盲测、规划与 MPC 耗时。
 - [2026-12-15 控制器编译、Gazebo 闭环与整栈性能验收](records/2026-12-15-nav-acceptance.md) —— 无通道静态场地、断流停车与续行、两种轨迹来源和 50/100 Hz 对照。
+- [2026-12-19 老哨兵仿真：Gazebo 车动、RViz 几乎不动](records/2026-12-19-legacy-zlio-voxel.md) —— ZLIO 沿墙位移低估，导航默认根体素从 0.2 m 调至 0.5 m，用户复测确认恢复。
 - [MINCO 迁移实施记录](records/minco迁移实施记录%28ai%29.md)
 - [MINCO 实车迁移实施记录与上电验收清单](records/minco实车迁移实施记录%28ai%29.md)
 - [MINCO 脱困机制迁移实施记录](records/minco脱困机制迁移实施记录%28ai%29.md)

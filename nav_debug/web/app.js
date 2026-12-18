@@ -1831,7 +1831,10 @@ function launchConfig() {
     $('navLaunchFields').hidden = !nav;
     $('mappingLaunchFields').hidden = nav;
     $('mappingNameRow').hidden = sim;
-    $('mappingRealChecks').hidden = sim;
+    // 保存 PCD 对仿真和实车都可用。录包与底盘串口仍只属于实车入口。
+    $('mappingRealChecks').hidden = false;
+    $('mappingRecordRow').hidden = sim;
+    $('mappingChassisRow').hidden = sim;
     $('mappingSimHint').hidden = !mappingSim;
     $('gazeboGuiRow').hidden = !sim;
     form.elements.gazeboGui.disabled = !sim;
@@ -1859,6 +1862,19 @@ function launchConfig() {
         zlocSelect.value = (o.zloc_defaults || {})[currentMap] || '';
     };
     syncPcdDefaults();
+    const priorHint = $('pcdDefaultHint');
+    if (priorHint && zlocPrior) {
+      const prior = form.elements.zlocPriorMap?.value || '';
+      const sourceMap = launchApi.options?.zloc_sources?.[prior] || '';
+      if (sourceMap && sourceMap !== val('map')) {
+        priorHint.hidden = false;
+        priorHint.textContent = `⚠ 当前二维地图“${val('map')}”与先验包对应的地图“${sourceMap}”不一致；请改选同名地图和先验包，否则会出现地图、TF、点云错位。`;
+        priorHint.classList.add('warning');
+      } else {
+        priorHint.textContent = '当前地图有默认 PCD/先验地图包时会自动选中；没有默认时请手动选择。';
+        priorHint.classList.remove('warning');
+      }
+    }
     const behavior = form.elements.behavior;
     const trees = launchApi.options?.behavior_trees;
     if (nav && Array.isArray(trees)) {
@@ -2051,9 +2067,10 @@ function updateMapExport() {
   $('exportCloud').disabled = !available;
   if (!available) $('exportCloud').checked = false;
   const grid = $('exportGrid').checked, cloud = $('exportCloud').checked;
-  const pointLio = (launchApi.status?.config?.mapping_frontend || 'point_lio') === 'point_lio';
-  $('exportPriorRow').hidden = !pointLio;
-  $('exportPrior').disabled = !pointLio || !grid || !cloud;
+  const mappingFrontend = launchApi.status?.config?.mapping_frontend || 'point_lio';
+  const supportedFrontend = mappingFrontend === 'point_lio' || mappingFrontend === 'zlio';
+  $('exportPriorRow').hidden = !supportedFrontend;
+  $('exportPrior').disabled = !supportedFrontend || !grid || !cloud;
   if ($('exportPrior').disabled) $('exportPrior').checked = false;
   const finishing = cloud && launchApi.status?.state === 'running';
   $('exportPaths').textContent = [
@@ -2062,8 +2079,8 @@ function updateMapExport() {
     $('exportPrior').checked && `maps/pcd/map_bundles/${name}/map.pcd`,
   ].filter(Boolean).join('\n');
   $('exportHint').textContent = finishing
-    ? '完整 PCD 在退出时写入。确认后将停车并结束本次仿真建图。'
-    : launchApi.status?.state === 'running' ? '只保存当前栅格快照，不中断建图。' : '导出最近一次仿真建图的结果。';
+    ? '完整 PCD 在退出时写入。确认后将停车并结束当前建图。'
+    : launchApi.status?.state === 'running' ? '只保存当前栅格快照，不中断建图。' : '导出最近一次建图的结果。';
   $('exportSubmit').textContent = finishing ? '保存并结束建图' : '保存';
   $('exportSubmit').disabled = !grid && !cloud;
 }
