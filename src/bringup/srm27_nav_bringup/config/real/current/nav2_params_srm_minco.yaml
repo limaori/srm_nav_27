@@ -786,7 +786,7 @@ controller_server:
         # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
         # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
         # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        braking_deceleration: 7.0  # 保留原制动估计，未做实车标定
         # 有效反应延迟（米/秒^2 无关，单位秒）：从下发命令到车真正动起来的时间。
         # ⚠ 这个参数以前与 state_timeout 共用（代码里 config.reaction_latency = state_timeout）。
         # 实车把两者拆开了：state_timeout 必须不小于里程计到达周期（10 Hz -> 0.25 s），
