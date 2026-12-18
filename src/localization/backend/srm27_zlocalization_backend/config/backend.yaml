@@ -202,6 +202,8 @@ recovery:
     max_rotation_deg: 0.0
   # 初始化阶段允许的最大描述子距离；0 表示不设门。
   initial_max_descriptor_distance: 0.8
+  # 无位置先验的首次描述子定位额外 RMSE 上限，米。0 仅使用 registration.max_rmse。
+  initial_descriptor_max_rmse: 0.0
   # SUSPECT/LOST 恢复允许的最大描述子距离；0 表示不设门。
   descriptor_distance_limit: 0.8
   # 无可信航向时一周内均匀生成的 yaw 假设数量。

@@ -185,6 +185,7 @@
 | `source.max_translation` | 浮点，m | `1.5` | 参与累积的历史帧相对当前帧的最大位移；须 `≥0`，`0` 不限 |
 | `source.max_rotation_deg` | 浮点，° | `0.0` | 参与累积的历史帧相对当前帧的最大转角；须 `≥0`，`0` 不限 |
 | `initial_max_descriptor_distance` | 浮点，无量纲 | `0.8` | 初始定位时允许的最大描述子差异；越小越严格，须 `≥0`，`0` 关闭此筛选 |
+| `initial_descriptor_max_rmse` | 浮点，米 | `0.0` | 首次无位置先验的描述子匹配附加门槛，实车配置为 0.15。与 registration.max_rmse 取较严者，0 关闭附加门槛 |
 | `descriptor_distance_limit` | 浮点，无量纲 | `0.8` | `SUSPECT` / `LOST` 恢复时允许的最大描述子差异；须 `≥0`，`0` 关闭此筛选 |
 | `yaw_sweep_count` | 整数，方向 | `6` | 需要搜索航向时，在整周均匀尝试的方向数；须 `≥1` |
 | `parallel_candidates` | 整数，工作线程 | `16` | 同时验证恢复候选的工作线程数上限；须 `≥0`，`0` 按硬件线程数选择 |

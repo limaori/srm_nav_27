@@ -263,7 +263,16 @@ CandidateVerificationResult Search::runCandidateVerification(
         return out;
     }
 
-    Registration corrector(config_.point_to_plane_config, &target_cache_.preparedTargets());
+    // Restrict each unseeded startup hypothesis before ranking. A rejected
+    // descriptor seed must still allow other yaw hypotheses and fallback.
+    auto registration = config_.point_to_plane_config;
+    const double limit = config_.initial_descriptor_max_rmse;
+    if (initializing_ && !request_.position_prior && limit > 0.0) {
+        registration.max_rmse = registration.max_rmse > 0.0
+                                    ? std::min(registration.max_rmse, limit)
+                                    : limit;
+    }
+    Registration corrector(registration, &target_cache_.preparedTargets());
     if (!corrector.setTarget(input.target, input.hit.index)) {
         return out;
     }

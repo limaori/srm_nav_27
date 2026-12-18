@@ -11,3 +11,7 @@ registration:
   voxel_resolution: 0.12
   max_correspondence_distance: 0.40
   max_plane_neighbor_distance: 0.50
+
+recovery:
+  # 仿真沿用通用配准门槛，实车启动门槛只用实车数据标定。
+  initial_descriptor_max_rmse: 0.0

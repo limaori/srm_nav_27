@@ -25,6 +25,8 @@ output:
   planar_map_to_odom: true
 
 recovery:
+  # ul_wzxt 现场误匹配 0.249 m，邻近两次启动约 0.08 m。
+  initial_descriptor_max_rmse: 0.15
   # ★ 2026-11-26 实车复盘（bag real_zloc_1126_215042 / 21:30 那次）：
   #
   # 上游把恢复搜索压到 2 m 靠的是 UWB（uwb.recovery_search_radius: 2.0）。本车没有 UWB，

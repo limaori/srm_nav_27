@@ -140,3 +140,14 @@ def test_disabled_prior_needs_no_map_and_enabled_prior_requires_one(tmp_path):
     for flag in ('prior_enabled', 'loop_enabled', 'uwb_enabled'):
         with pytest.raises(ValueError):
             launch_actions(config, **{flag: 'maybe'})
+
+
+def test_real_startup_rmse_gate_matches_ul_wzxt_logs():
+    """05:27 的错误匹配曾通过通用门槛，前后两次正常匹配应继续保留。"""
+    config = Path(__file__).resolve().parents[2] / 'config'
+    real = backend_launch.load_params(config / 'srm27_localization_real.yaml')
+    sim = backend_launch.load_params(config / 'srm27_localization_sim.yaml')
+    limit = real['recovery']['initial_descriptor_max_rmse']
+    assert max(0.0881083, 0.0786964) <= limit < 0.249257
+    assert 0.249257 <= real['registration']['max_rmse']
+    assert sim['recovery']['initial_descriptor_max_rmse'] == 0.0

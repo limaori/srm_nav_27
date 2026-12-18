@@ -83,6 +83,7 @@ struct RelocalizationConfig {
     int relocalization_submap_keyframes = 12;
     double relocalization_submap_radius = 12.0;
     RegistrationConfig point_to_plane_config;
+    double initial_descriptor_max_rmse = 0.0;  // m, 0 disables the extra startup gate
 };
 
 /// 回环几何验收和成对一致性检查参数。

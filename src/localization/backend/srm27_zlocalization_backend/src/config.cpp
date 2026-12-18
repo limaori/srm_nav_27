@@ -201,7 +201,8 @@ void normalizeKeyframeNumerics(KeyframePolicy& config, const KeyframePolicy& def
 void normalizeRelocalizationNumerics(RelocalizationConfig& config,
                                      const RelocalizationConfig& defaults) {
     fields(config, defaults,
-           {&RelocalizationConfig::initial_relocalization_max_descriptor_distance,
+           {&RelocalizationConfig::initial_descriptor_max_rmse,
+            &RelocalizationConfig::initial_relocalization_max_descriptor_distance,
             &RelocalizationConfig::relocalization_descriptor_distance_limit,
             &RelocalizationConfig::relocalization_submap_radius},
            nonnegativeOr);

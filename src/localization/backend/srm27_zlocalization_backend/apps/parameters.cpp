@@ -234,6 +234,8 @@ void ParameterReader::loadRecovery() {
     getParam<double>("recovery/source/max_rotation_deg", recovery_source_max_rotation_deg, 0.0);
     parameters_.runtime.recovery.source.max_rotation_rad =
         degreesToRadians(recovery_source_max_rotation_deg);
+    getParam("recovery/initial_descriptor_max_rmse",
+             parameters_.runtime.relocalization.initial_descriptor_max_rmse);
     getParam("recovery/initial_max_descriptor_distance",
              parameters_.runtime.relocalization.initial_relocalization_max_descriptor_distance);
     getParam("recovery/descriptor_distance_limit",
