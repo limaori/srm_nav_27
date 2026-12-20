@@ -84,7 +84,8 @@ def adapt_geometry(cad, mode):
         raise ValueError(f'洞哨姿态只能是 normal 或 passage，收到 {mode!r}')
     share = Path(get_share_directory())
     with (share / 'config/srm27_sentry_dong_modes.yaml').open() as handle:
-        selected = yaml.safe_load(handle)[mode]
+        modes = yaml.safe_load(handle)
+        selected = modes[mode]
     with (share / 'config/srm27_sentry_cos_geometry.yaml').open() as handle:
         config = yaml.safe_load(handle)
     positions = selected['positions']
@@ -106,7 +107,7 @@ def adapt_geometry(cad, mode):
     lo, hi = np.array(base['bounds'])
     config.update(robot={'name': 'srm_sentry', 'base_link': 'base_link'},
                   cad_visuals=True, dongshao={'mode': mode, 'cad': deepcopy(cad),
-                                             'positions': dict(positions)})
+                                             'positions': dict(positions), 'lowered': modes['passage']['positions']})
     config['chassis'].update(size_xy=(2*np.maximum(abs(lo[:2]), abs(hi[:2]))).tolist(),
         corner_cut_m=0.0, length=float(hi[2]-lo[2]), center_z=float((hi[2]+lo[2])/2),
         radius=float(np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))),
@@ -201,12 +202,13 @@ def build_runtime_urdf(config, gimbal_is_root=False, gimbal_axis_sign=1.0, *,
     for name in ('big_pitch', 'small_pitch'):
         joint = robot.find(f"joint[@name='{name}_joint']")
         set_origin(joint, joint_transform(cad['joints'][name], positions[name + '_joint']))
-        _fix(joint)
-    # Keep the real sensor TF connected until small-yaw state telemetry is
-    # wired into the joint-state stream. Simulation and standalone preview keep
-    # the normal-mode small yaw articulated.
-    if real or settings['mode'] == 'passage':
-        _fix(robot.find("joint[@name='small_yaw_joint']"))
+        if real or settings['mode'] == 'passage':
+            _fix(joint)
+        else:
+            limit = joint.find('limit')
+            for key in ('lower', 'upper'):
+                limit.set(key, str(float(limit.get(key)) - positions[name + '_joint']))
+    _fix(robot.find("joint[@name='small_yaw_joint']"))
     yaw = robot.find("joint[@name='gimbal_yaw_joint']")
     pivot = np.array(cad['joints']['gimbal_yaw']['xyz'])
     yaw_preset = positions['gimbal_yaw_joint'] if settings['mode'] == 'passage' else 0.0
@@ -336,16 +338,16 @@ def adapt_sdf(scaffold, config):
     for ray in model.findall("link/sensor[@type='gpu_lidar']/ray"):
         ET.SubElement(ray, 'visibility_mask').text = '1'
     if config['dongshao']['mode'] == 'normal':
-        # Keep the head centred during big-yaw spin while preserving a movable
-        # small-yaw joint for later commands through Gazebo Transport.
-        hold = ET.SubElement(model, 'plugin',
-            filename='ignition-gazebo-joint-position-controller-system',
-            name='ignition::gazebo::systems::JointPositionController')
-        ET.SubElement(hold, 'joint_name').text = 'small_yaw_joint'
-        ET.SubElement(hold, 'initial_position').text = '0'
-        ET.SubElement(hold, 'use_velocity_commands').text = 'true'
-        ET.SubElement(hold, 'cmd_max').text = str(
-            config['dongshao']['cad']['joints']['small_yaw']['velocity_estimate'])
+        settings = config['dongshao']
+        names = ('big_pitch_joint', 'small_pitch_joint', 'gimbal_yaw_joint')
+        for name in names:
+            limit = model.find(f"joint[@name='{name}']/axis/limit")
+            # Simulation position servos need sufficient holding torque under gravity.
+            limit.find('effort').text = '100'
+            limit.find('velocity').text = '6'
+        driver = model.find('plugin[command_in_gimbal_frame]')
+        ET.SubElement(driver, 'passage_angles').text = vector([
+            settings['lowered'][name] - settings['positions'][name] for name in names])
     if config['dongshao']['mode'] == 'passage':
         for plugin in list(model.findall('plugin')):
             if plugin.find('joint_name') is not None and plugin.find('joint_name').text == 'gimbal_yaw_joint':

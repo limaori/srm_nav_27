@@ -249,7 +249,7 @@ int main(int argc, char ** argv)
     nh->declare_parameter<std::vector<double>>("passage_model", std::vector<double>{}),
     nh->declare_parameter<std::vector<double>>(
       "passage_surfaces",
-      std::vector<double>{}), vehicleHeight);
+      std::vector<double>{}), nh->declare_parameter<double>("passage_vehicle_height", vehicleHeight));
   const auto passage_obstacle_intensity =
     nh->declare_parameter<double>("passage_obstacle_intensity", 0.1);
 

@@ -272,6 +272,7 @@ void PassageExecutor::deactivate(const rclcpp::Time & stamp)
 
 void PassageExecutor::cleanup()
 {
+  heading_active_ = false;
   heading_pub_.reset();
   heading_sub_.reset();
   std::atomic_store(&heading_feedback_, HeadingFeedback::ConstSharedPtr{});
@@ -368,6 +369,7 @@ void PassageExecutor::publishHeading(
   request.yaw = yaw;
   request.lower_gimbal = enabled && lower_gimbal;
   heading_pub_->publish(request);
+  heading_active_ = enabled;
 }
 
 void PassageExecutor::publishOccupancy(const Passage & lane, const rclcpp::Time & stamp)
@@ -429,7 +431,8 @@ bool PassageExecutor::isUnderAnyBeam(const Eigen::Vector2d & position, double cl
 
 void PassageExecutor::release(const rclcpp::Time & stamp)
 {
-  if (!preview_ && !locked_) {
+  // 梁下保护可以在预览和锁存都已释放后单独接管航向。
+  if (!preview_ && !locked_ && !heading_active_) {
     return;
   }
   publishHeading(stamp, heading_, false, false);
@@ -508,6 +511,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
           input.path_version, now);
       }
     }
+    if (!under_any_beam && !preview_ && heading_active_) {
+      release(stamp);
+    }
     if (wait_for_exit_plan) {
       publishState(
         stamp, PassageStateMsg::PHASE_IDLE, static_cast<int>(egress_->completed.lane),
@@ -522,7 +528,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
 
     // 决策在洞外显式取消准备时立刻撤回预告并交还普通导航。
     if (!candidate || (decision_action == PassageCommandMsg::ACTION_ABORT_OUTSIDE && !under_any_beam)) {
-      release(stamp);
+      if (preview_ || !under_any_beam) {
+        release(stamp);
+      }
       if (under_any_beam) {
         // 即使当前没有穿洞路径，只要车身仍在梁/侧壁包络内仍需保持机械安全锁。
         publishHeading(stamp, yaw, true, lower_gimbal_enabled_);

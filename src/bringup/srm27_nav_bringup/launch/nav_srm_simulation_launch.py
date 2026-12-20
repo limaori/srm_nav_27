@@ -111,6 +111,12 @@ def _as_bool(value):
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _passage_geometry(scene, geometry):
+    if scene.get("passage_model") and geometry.get("dongshao", {}).get("mode") == "normal":
+        return load_geometry(model="dongshao", dongshao_mode="passage")
+    return geometry
+
+
 def _scene_for_robot(scene, geometry):
     """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
     config = dict(scene)
@@ -121,6 +127,8 @@ def _scene_for_robot(scene, geometry):
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
+    folded = _passage_geometry(scene, geometry)["collision"]
+    height = folded.get("terrain_vehicle_height", folded["overall_height"])
     surfaces = config.get("passage_surfaces", [])
     if any(len(row) >= 2 and row[1] <= height for row in surfaces):
         config.pop("passage_model", None)
@@ -551,8 +559,15 @@ class SimPlannerSmootherParams(RewrittenYaml):
                       for name in ("local_costmap", "global_costmap")
                       if "inflation_layer" in config[name][name]["ros__parameters"]]
             radii = [layer.get("inflation_radius") for layer in layers]
-            configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
+            passage_geometry = _passage_geometry(scene_config, geometry)
+            configure_passages(config, passages, passage_geometry, scene_config.get("passage_surfaces", []),
                                float(scene_config.get("passage_static_half_width", 0.0)))
+            if passage_geometry is not geometry:
+                follow["passage"]["lower_gimbal"] = True
+                for name in ("terrain_analysis", "terrain_analysis_ext"):
+                    if name in config:
+                        terrain = config[name]["ros__parameters"]
+                        terrain["passage_vehicle_height"] = terrain["vehicleHeight"]
             for layer, configured_radius in zip(layers, radii):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius

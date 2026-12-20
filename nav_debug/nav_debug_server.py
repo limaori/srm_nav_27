@@ -712,7 +712,7 @@ def build_command(c):
     mode, task = c["mode"], c["task"]
     common = ["--robot-model", c.get("robot_model", "legacy")]
     if c.get("robot_model") == "dongshao":
-        common += ["--dongshao-mode", c.get("dongshao_mode", "normal")]
+        common += ["--dongshao-mode", "normal"]
     if mode == "sim":
         common.append("--gui" if c.get("gazebo_gui", True) else "--no-gui")
     if task == "mapping":

@@ -160,6 +160,7 @@ private:
   std::optional<Registration> registration_;
   bool locked_{false};
   bool occupied_{false};
+  bool heading_active_{false};
   double heading_{0.0};
   double pose_stamp_{-1.0};
   double yaw_{0.0};

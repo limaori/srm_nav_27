@@ -1625,8 +1625,7 @@ function launchDetailText(j, connected) {
   if (!connected) return '未连接本机启动服务：请在仓库根目录运行 ./nav_debug/start_nav_debug.sh';
   if (!j) return '已连接本机启动服务。';
   if (j.state === 'running') {
-    const posture = j.config?.robot_model === 'dongshao'
-      ? (j.config.dongshao_mode === 'passage' ? ' · 过洞姿态' : ' · 常态') : '';
+    const posture = j.config?.robot_model === 'dongshao' ? ' · 姿态随过洞状态切换' : '';
     return `运行中：${launchOptionLabels[j.config?.robot_model] || '未指定模型'}${posture} · PID ${j.pid ?? '—'}${j.started_at ? ' · 启动于 ' + new Date(j.started_at * 1000).toLocaleTimeString() : ''}`;
   }
   if (j.state === 'stopping') return '正在停止并清理进程…';
@@ -1738,7 +1737,8 @@ function launchConfig() {
     return {
       mode: val('launchMode'),
       robot_model: val('robotModel'),
-      dongshao_mode: val('robotModel') === 'dongshao' ? val('dongshaoMode') : undefined,
+      // 洞哨统一以常态启动，过洞时由 passage/state 驱动仿真姿态切换。
+      dongshao_mode: val('robotModel') === 'dongshao' ? 'normal' : undefined,
       task: val('launchTask'),
       map: val('map'),
       world: mappingSim ? val('map') : undefined,
@@ -1779,11 +1779,8 @@ function launchConfig() {
     }
     const sim = val('launchMode') === 'sim';
     const dongshao = val('robotModel') === 'dongshao';
-    $('dongshaoModeRow').hidden = !dongshao;
     $('dongshaoModeNotice').hidden = !dongshao;
-    $('dongshaoModeNotice').textContent = val('dongshaoMode') === 'passage'
-      ? '过洞姿态固定双 pitch 和小 yaw。大 yaw 限位尚未标定，当前模型保持截图角度并关闭连续自转。姿态切换需停止后重新启动，不发送实车变形指令。'
-      : '常态固定双 pitch，大 yaw 支持连续旋转。仿真小 yaw 默认保持零位，实车小 yaw 在状态反馈接入前暂固定零位。CAD 安装外参与动力学仍待标定。姿态切换需停止后重新启动。';
+    $('dongshaoModeNotice').textContent = '洞哨默认以常态启动，检测到过洞请求时仿真自动切换过洞姿态，驶出通道后恢复常态。实车仍需经过机构标定后接入执行器。';
     const mappingSim = task === 'mapping' && sim;
     const mappingReal = task === 'mapping' && !sim;
     if (!sim && form.elements.localizationMode.value === 'ground_truth')

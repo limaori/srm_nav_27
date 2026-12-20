@@ -72,6 +72,12 @@ class SrmVelocitySystemPrivate
   public: int64_t headingFeedbackPubNs{0};
   public: double headingIntegral{0.0};
   public: double gimbalLowerProgress{0.0};
+  public: ignition::gazebo::Entity bigPitchJoint{ignition::gazebo::kNullEntity};
+  public: ignition::gazebo::Entity smallPitchJoint{ignition::gazebo::kNullEntity};
+  public: bool articulated{false};
+  public: bool lowering{false};
+  public: bool atPassagePose{false};
+  public: ignition::math::Vector3d passageAngles;
   public: bool headingAligned{false};
   public: bool lastReadyPublished{false};
   public: std::optional<Heading> latestHeadingReq;
@@ -83,6 +89,7 @@ class SrmVelocitySystemPrivate
     rclcpp::MessageInfo info;
     while (headingSub->take(req, info)) {
       latestHeadingReq = req;
+      if (!req.enabled) {lowering = false;}
     }
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
     const double dt = headingSampleNs > 0 ? std::clamp((ns - headingSampleNs) * 1e-9, 0.0, 0.05) : 0.002;
@@ -105,6 +112,7 @@ class SrmVelocitySystemPrivate
 
     const auto & activeReq = *latestHeadingReq;
     const bool wantLower = activeReq.lower_gimbal;
+    lowering = wantLower;
     if (wantLower) {
       gimbalLowerProgress = std::min(1.0, gimbalLowerProgress + dt / kGimbalActuationTime);
     } else {
@@ -126,7 +134,7 @@ class SrmVelocitySystemPrivate
     // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
     headingAligned = std::abs(error) < 0.05 &&
       (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
-    const bool gimbalLowered = gimbalLowerProgress >= 0.99;
+    const bool gimbalLowered = articulated ? (wantLower && atPassagePose) : gimbalLowerProgress >= 0.99;
     const bool ready = headingAligned && (!wantLower || gimbalLowered);
     const double wzCmd = std::clamp(5.5 * error + headingIntegral - 0.32 * yawRate, -4.5, 4.5);
 
@@ -388,6 +396,13 @@ void SrmVelocitySystem::Configure(
   if (_sdf && _sdf->HasElement("gimbal_joint"))
   {
     gimbalJointName = _sdf->Get<std::string>("gimbal_joint");
+  }
+  if (_sdf && _sdf->HasElement("passage_angles"))
+  {
+    this->dataPtr->articulated = true;
+    this->dataPtr->passageAngles = _sdf->Get<ignition::math::Vector3d>("passage_angles");
+    this->dataPtr->bigPitchJoint = model.JointByName(_ecm, "big_pitch_joint");
+    this->dataPtr->smallPitchJoint = model.JointByName(_ecm, "small_pitch_joint");
   }
   if (_sdf && _sdf->HasElement("gimbal_spin_rate"))
   {
@@ -745,6 +760,34 @@ void SrmVelocitySystem::PreUpdate(
         rotation.RotateVector({0.0, 0.0, this->dataPtr->yawInertia * yawAcceleration}));
   }
 
+  auto &drive = *this->dataPtr;
+  if (drive.articulated)
+  {
+    // Hold the last posture across stale heading packets. Only an explicit
+    // release may raise the assembly while the chassis is stopped.
+    const auto servo = [&](ignition::gazebo::Entity joint, double angle)
+    {
+      using namespace ignition::gazebo::components;
+      if (joint == ignition::gazebo::kNullEntity) {return false;}
+      auto *pos = _ecm.Component<JointPosition>(joint);
+      if (!pos) {
+        _ecm.CreateComponent(joint, JointPosition());
+        return false;
+      }
+      if (pos->Data().empty() || !std::isfinite(pos->Data()[0])) {return false;}
+      const double error = std::remainder(
+        (drive.lowering ? angle : 0.0) - pos->Data()[0], 2.0 * M_PI);
+      const double velocity = std::clamp(40.0 * error, -4.0, 4.0);
+      _ecm.SetComponentData<JointVelocityCmd>(joint, {velocity});
+      return std::abs(error) < 0.002;
+    };
+    const bool big = servo(drive.bigPitchJoint, drive.passageAngles.X());
+    const bool small = servo(drive.smallPitchJoint, drive.passageAngles.Y());
+    const bool yaw = servo(drive.gimbalJoint, drive.passageAngles.Z());
+    drive.atPassagePose = drive.lowering && big && small && yaw;
+    return;
+  }
+
   // 云台匀速自转：每个物理步都写一次 JointVelocityCmd，等价于"恒速电机"。
   // 它与底盘速度完全独立 —— 底盘可以不动、云台照样转（小陀螺的语义）。
   if (!this->dataPtr->gimbalExternalDriver &&
@@ -775,6 +818,8 @@ void SrmVelocitySystem::PreUpdate(
       this->dataPtr->gimbalSpinLogged = true;
     }
   }
+
+
 }
 
 //////////////////////////////////////////////////

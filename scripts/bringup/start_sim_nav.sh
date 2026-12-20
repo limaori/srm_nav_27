@@ -1092,6 +1092,7 @@ prekill_leftovers() {
 }
 
 # ---------- 终端 ----------
+direct_core_pids=()
 open_term() {
   local title="$1"
   local cmd="$2"
@@ -1120,6 +1121,9 @@ open_term() {
     local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
     echo "[direct] $title -> $direct_log_file"
     bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
+    case "$title" in
+      "SRM27 Gazebo 仿真"|"SRM27 导航 + 速度出口 + RViz") direct_core_pids+=("$!") ;;
+    esac
     return 0
   fi
 
@@ -1913,5 +1917,18 @@ fi
 # ---------- direct 模式：脚本作为宿主托管全部子进程 ----------
 if [ "$OPEN_MODE" = "direct" ] && [ "$DRY_RUN" != "1" ]; then
   echo "[direct] 宿主模式：本脚本保持运行以托管子进程；结束仿真 = 结束本脚本（或其进程组）。"
+  # 调试台由宿主退出码判断状态。任一核心 launch 退出时，不能让另一方独自留在后台。
+  if [ "${#direct_core_pids[@]}" -eq 2 ]; then
+    rc=0
+    wait -n "${direct_core_pids[@]}" || rc=$?
+    echo "[direct] 导航或 Gazebo 已退出（返回码 $rc），清理本次仿真。" >&2
+    for log in "$WS_DIR"/.sim_run/logs/SRM27_{Gazebo_*,*RViz}.log; do
+      tail -n 30 "$log" | grep -E 'Caught exception|ERROR.*launch' >&2 || true
+    done
+    for script in kill_nav.sh kill_gzb.sh kill_rviz.sh; do
+      "$SCRIPT_DIR/$script" || true
+    done
+    exit "$rc"
+  fi
   wait
 fi
