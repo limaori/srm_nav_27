@@ -30,6 +30,7 @@
 #include <ignition/gazebo/components/AngularVelocity.hh>
 #include <ignition/gazebo/components/Inertial.hh>
 #include <ignition/gazebo/components/JointPosition.hh>
+#include <ignition/gazebo/components/JointPositionReset.hh>
 #include <ignition/gazebo/components/JointVelocity.hh>
 #include <ignition/gazebo/components/JointVelocityCmd.hh>
 #include <ignition/gazebo/components/LinearVelocity.hh>
@@ -777,6 +778,13 @@ void SrmVelocitySystem::PreUpdate(
       if (pos->Data().empty() || !std::isfinite(pos->Data()[0])) {return false;}
       const double error = std::remainder(
         (drive.lowering ? angle : 0.0) - pos->Data()[0], 2.0 * M_PI);
+      // Normal pitch is baked into the joint origin. Lock at q=0 only
+      // after returning smoothly, and never constrain the big yaw here.
+      if (!drive.lowering && joint != drive.gimbalJoint && std::abs(error) < 0.002) {
+        _ecm.SetComponentData<JointVelocityCmd>(joint, {0.0});
+        _ecm.SetComponentData<JointPositionReset>(joint, {0.0});
+        return true;
+      }
       const double velocity = std::clamp(40.0 * error, -4.0, 4.0);
       _ecm.SetComponentData<JointVelocityCmd>(joint, {velocity});
       return std::abs(error) < 0.002;
