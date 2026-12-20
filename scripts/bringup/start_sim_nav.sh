@@ -147,6 +147,9 @@
 #                                 不显示二维地图与代价地图
 #       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
 #       --dongshao-mode normal|passage  洞哨姿态，重启生效，不发送实车变形指令
+#       --ul-passage                 UL 2027 完整形态考核过洞预设。等价于
+#                                    --world rmul_2027 --map rmul_2027
+#                                    --robot-model dongshao --dongshao-mode passage
 #       --robot-model legacy|cos|dongshao  老哨兵（默认）、COS 哨兵或洞哨
 #       --gui / --no-gui          Gazebo 是否带 GUI (默认带)
 #       --run / --no-run          Gazebo 是否直接开始运行 (默认直接运行, 即 gz sim -r;
@@ -322,6 +325,15 @@ ROBOT_MODEL=""
 DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --ul-passage)
+                  WORLD_FROM_USER="rmul_2027"
+                  MAP_FILE="rmul_2027"
+                  ROBOT_MODEL="dongshao"
+                  DONGSHAO_MODE="passage"
+                  GIMBAL_SPIN_GIVEN=1
+                  GIMBAL_SPIN_WZ="0"
+                  echo "[预设] UL 2027 完整形态过洞：dongshao/passage + rmul_2027" >&2
+                  shift ;;
     --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
     --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     -w|--world)   WORLD_FROM_USER="${2:?--world 需要一个世界名}"; shift 2 ;;
@@ -1083,6 +1095,13 @@ prekill_leftovers() {
 open_term() {
   local title="$1"
   local cmd="$2"
+  # Large terrain clouds need a receive queue that can hold a complete UDP burst.
+  # Preserve an explicitly configured DDS profile and pass the default to GUI tabs too.
+  if [ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ] && [ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]; then
+    local sensor_profile
+    printf -v sensor_profile '%q' "$SCRIPT_DIR/config/fastdds_sensor_udp.xml"
+    cmd="export FASTRTPS_DEFAULT_PROFILES_FILE=$sensor_profile; ${cmd}"
+  fi
   # 先 cd 到工作空间并 source 环境; 命令结束后保留 shell 便于查看输出。
   local full_cmd="cd '$WS_DIR' && source install/setup.bash && ${cmd}; exec bash"
 

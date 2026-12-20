@@ -299,7 +299,12 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
         })
         path = _nav2_include_arguments(includes, context)["params_file"]
-        return yaml.safe_load(Path(path).read_text())
+        generated = yaml.safe_load(Path(path).read_text())
+        original = yaml.safe_load(FAKEYAW_PARAMS.read_text())
+        for name in ("local_costmap", "global_costmap"):
+            expected = original[name][name]["ros__parameters"]["inflation_layer"]
+            assert generated[name][name]["ros__parameters"]["inflation_layer"] == expected
+        return generated
 
     collision = load_geometry()["collision"]
     height = collision.get("terrain_vehicle_height", collision["overall_height"])

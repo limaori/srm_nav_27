@@ -167,6 +167,7 @@ void IntensityVoxelLayer::matchSize()
 void IntensityVoxelLayer::reset()
 {
   ObstacleLayer::reset();
+  last_observation_time_ = 0.0;
   // Nav2 脱困会重置整个代价地图，即使图层声明不可清除也会进入这里。
   // 感知缓存仍按观测时限过期，避免脱困结束后抢在下一帧点云前驶向同一障碍。
 }
@@ -289,9 +290,12 @@ void IntensityVoxelLayer::updateBounds(
   bool current = true;
   std::vector<Observation> observations;
   current = getMarkingObservations(observations) && current;
-  last_observation_time_ = 0.0;
   for (const auto & obs : observations) {
     if (obs.cloud_) {
+      // updateBounds() runs on the costmap timer, which is not synchronized with
+      // the point-cloud callback. Keep the newest valid stamp across empty ticks.
+      // The passage controller applies a strict age limit, so a stopped sensor
+      // still causes a safe hold once this retained stamp expires.
       last_observation_time_ = std::max(
         last_observation_time_, rclcpp::Time(obs.cloud_->header.stamp).seconds());
     }

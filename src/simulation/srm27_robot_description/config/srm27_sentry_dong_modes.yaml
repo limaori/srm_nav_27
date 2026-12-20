@@ -1,4 +1,4 @@
-# Angles read from the user's 2026-12-17 screenshots, in radians.
+# Screenshot angles in radians: normal 2026-12-17, passage 2026-12-20 (latest).
 # These are CAD-relative preview poses, not calibrated motor encoder targets.
 normal:
   positions:
@@ -11,14 +11,14 @@ normal:
   big_yaw_full_turn: true
 passage:
   positions:
-    gimbal_yaw_joint: 0.527
+    gimbal_yaw_joint: -0.153
     small_yaw_joint: 0.0
-    big_pitch_joint: 0.212
-    small_pitch_joint: -0.110
+    big_pitch_joint: 0.178
+    small_pitch_joint: -0.178
   hold_pitch: true
   hold_small_yaw: true
   big_yaw_full_turn: false
-  # Unknown mechanical bounds. 0.527 is a screenshot pose, not a limit.
+  # Unknown mechanical bounds. The preset yaw is a pose, not a limit.
   big_yaw_limits_rad: null
 cad:
   positions:

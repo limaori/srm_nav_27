@@ -138,7 +138,7 @@ class DongshaoDescriptionTest(unittest.TestCase):
 
     def test_mode_angles_and_pitch_holds(self):
         modes = yaml.safe_load((DESCRIPTION / 'config/srm27_sentry_dong_modes.yaml').read_text())
-        for mode, expected in [('normal', [-1.299, 1.265]), ('passage', [.212, -.110])]:
+        for mode, expected in [('normal', [-1.299, 1.265]), ('passage', [.178, -.178])]:
             mappings, parameters, notice = preview_settings(modes, mode)
             for joint, angle in zip(['big_pitch_joint', 'small_pitch_joint'], expected):
                 self.assertEqual(parameters[f'zeros.{joint}'], angle)
@@ -164,7 +164,7 @@ class DongshaoDescriptionTest(unittest.TestCase):
         modes = yaml.safe_load((DESCRIPTION / 'config/srm27_sentry_dong_modes.yaml').read_text())
         mappings, parameters, notice = preview_settings(modes, 'passage')
         self.assertIsNone(modes['passage']['big_yaw_limits_rad'])
-        self.assertEqual(parameters['dependent_joints.gimbal_yaw_joint.offset'], .527)
+        self.assertEqual(parameters['dependent_joints.gimbal_yaw_joint.offset'], -.153)
         self.assertIn('unknown', notice)
         # Test values exercise the bounded variant and are not hardware limits.
         mappings, parameters, notice = preview_settings(modes, 'passage', '-0.2', '0.8')
@@ -175,7 +175,7 @@ class DongshaoDescriptionTest(unittest.TestCase):
         self.assertNotIn('dependent_joints.gimbal_yaw_joint.parent', parameters)
         self.assertEqual(parameters['held_positions.small_yaw_joint'], 0.)
         self.assertFalse(notice)
-        for lower, upper in [('', '1'), ('nan', '1'), ('0.8', '0.2'), ('-4', '4'), ('-1', '0')]:
+        for lower, upper in [('', '1'), ('nan', '1'), ('0.8', '0.2'), ('-4', '4'), ('0', '1')]:
             with self.subTest(lower=lower, upper=upper), self.assertRaises(ValueError):
                 preview_settings(modes, 'passage', lower, upper)
         with self.assertRaises(ValueError):
@@ -203,7 +203,7 @@ def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
     import xml.etree.ElementTree as ET
     import numpy as np
     from srm27_robot_description import load_geometry
-    from srm27_robot_description.dongshao_runtime import cad_transforms, transform
+    from srm27_robot_description.dongshao_runtime import cad_transforms, transform, vertices
     from srm27_robot_description.model_builder import build_sdf, build_urdf
 
     for mode in ('normal', 'passage'):
@@ -265,8 +265,22 @@ def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
         if mode == 'passage':
             assert not any(p.find('gimbal_spin_rate') is not None and float(p.find('gimbal_spin_rate').text)
                            for p in model.findall('plugin'))
-            assert geometry['dongshao']['positions']['gimbal_yaw_joint'] == 0.527
-            assert geometry['collision']['overall_height'] < 0.25
+            assert positions == {
+                'gimbal_yaw_joint': -0.153, 'small_yaw_joint': 0.0,
+                'big_pitch_joint': 0.178, 'small_pitch_joint': -0.178,
+            }
+            # Check the preview mesh separately from the millimetre-rounded navigation bound.
+            preview = forward_kinematics(expanded(), positions)
+            top = max(
+                (vertices(v['mesh']) @ preview[name][2, :3]).max() + preview[name][2, 3]
+                for name, link in cad['links'].items() for v in link['visuals']
+            )
+            assert 0.244 < top < 0.245
+            assert geometry['collision']['overall_height'] == 0.245
+            offset = geometry['collision']['passage_lateral_offset']
+            assert math.isclose(offset, 0.04883, abs_tol=0.0001)
+            assert math.isclose(geometry['collision']['passage_forward_yaw'], math.pi)
+            assert np.allclose(geometry['collision']['passage_size_xy'], [0.736, 0.6945], atol=0.002)
 
 
 def test_real_dongshao_description_keeps_sensor_tree_connected():
@@ -327,7 +341,7 @@ def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
                       if p.find('command_in_gimbal_frame') is not None)
         if mode == 'passage':
             angle = float(plugin.findtext('gimbal_fixed_yaw'))
-            assert angle == 0.527
+            assert angle == geometry['dongshao']['positions']['gimbal_yaw_joint']
             assert plugin.find('gimbal_joint') is None
             assert np.allclose([math.cos(angle), math.sin(angle)],
                               transform(rpy=(0, 0, angle))[:2, 0])

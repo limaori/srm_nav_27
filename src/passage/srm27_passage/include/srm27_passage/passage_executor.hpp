@@ -136,6 +136,8 @@ private:
   double costmap_period_{0.0};
   double static_half_width_{0.0};
   double corner_cut_{0.0};
+  double lateral_offset_{0.0};
+  double forward_yaw_{0.0};
   bool lower_gimbal_enabled_{true};
 
   uint64_t heading_id_{0};

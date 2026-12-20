@@ -528,9 +528,6 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     if geometry.get("cad_visuals", False) and "intensity_voxel_layer" in costmap:
                         # CAD 雷达自身已经遮罩了车体区域；若再清除膨胀后的规划足迹，会在刹车后把紧贴车体外的真实障碍擦掉。
                         costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
-                    if "inflation_layer" in costmap:
-                        inflation = costmap["inflation_layer"]
-                        inflation["inflation_radius"] = max(radius, inflation.get("inflation_radius", 0.55))
 
         if _as_bool(context.launch_configurations.get("localization_guard", "False")):
             if follow.get("plugin") != "srm27_minco_controller::MincoMpcController":
@@ -542,12 +539,24 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if passages := scene_config.get("passage_model"):
             if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
+            resolution = scene_config.get("passage_costmap_resolution")
+            if resolution is not None:
+                resolution = float(resolution)
+                if not math.isfinite(resolution) or not 0.01 <= resolution <= 0.05:
+                    raise ValueError("通道代价地图分辨率必须在 0.01–0.05 m")
+                for name in ("local_costmap", "global_costmap"):
+                    config[name][name]["ros__parameters"]["resolution"] = resolution
+            # 通道配置会按外接圆抬高膨胀半径。仿真保留 YAML 膨胀层，车体包络仍用于碰撞检查。
+            layers = [config[name][name]["ros__parameters"]["inflation_layer"]
+                      for name in ("local_costmap", "global_costmap")
+                      if "inflation_layer" in config[name][name]["ros__parameters"]]
+            radii = [layer.get("inflation_radius") for layer in layers]
             configure_passages(config, passages, geometry, scene_config.get("passage_surfaces", []),
                                float(scene_config.get("passage_static_half_width", 0.0)))
-            # PassageLayer 必须在两份 costmap 中保留：0.8 m 宽的洞在 robot_radius=0.458 m
-            # 的膨胀后会整段变成 253（INSCRIBED），YAstar 的 252 阈值会把它当成障碍，
-            # 于是全局搜索只能绕洞。该层按真实矩形车体轮廓把通道中心格降回 252，
-            # 既保留侧壁碰撞约束，又让 YAstar 的通道中心线候选能通过 pathIsFree 校验。
+            for layer, configured_radius in zip(layers, radii):
+                if configured_radius is not None:
+                    layer["inflation_radius"] = configured_radius
+
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))

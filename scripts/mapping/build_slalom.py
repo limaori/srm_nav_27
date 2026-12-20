@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import cv2
 import yaml
 from PIL import Image, ImageDraw
 
@@ -31,8 +32,29 @@ def build(tunnel):
     sim.mkdir(parents=True, exist_ok=True)
     tree = ET.parse(BASE)
     world = tree.find('world')
-    grid = Image.new('L', (10 * SCALE, 7 * SCALE), 254)
+    # Align the scanned room with the course by rigid motion only.
+    ref = ROOT / 'maps/ul_wzxt/ul_wzxt.yaml'
+    meta = yaml.safe_load(ref.read_text())
+    scan = cv2.imread(str(ref.with_name(meta['image'])), cv2.IMREAD_GRAYSCALE)
+    _, free = cv2.threshold(scan, 255 * (1 - meta['free_thresh']), 255, cv2.THRESH_BINARY)
+    contours, _ = cv2.findContours(free, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    room = max(contours, key=cv2.contourArea)
+    center, _, angle = cv2.minAreaRect(room)
+    # Offset the wall centerline outward by one scan cell (half wall thickness).
+    outline = cv2.dilate(free, cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
+    contours, _ = cv2.findContours(outline, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    edge = cv2.approxPolyDP(max(contours, key=cv2.contourArea), 0.85, True)
+    transform = cv2.getRotationMatrix2D(center, angle - 90, meta['resolution'])
+    transform[:, 2] -= center
+    # Rotate the previous alignment 180 degrees about the course center (5, 3.5).
+    boundary = [(4.8 + x, 3.05 - y) for x, y in
+                cv2.transform(edge.astype('float64'), transform)[:, 0]]
+
+    origin_y = -1.0
+    grid = Image.new('L', (10 * SCALE, 8 * SCALE), 0)
     draw = ImageDraw.Draw(grid)
+    top = origin_y + grid.height / SCALE
+    draw.polygon([(x * SCALE, (top - y) * SCALE) for x, y in boundary], fill=254)
     link = ET.SubElement(ET.SubElement(world, 'model', name=name), 'link', name='field')
     ET.SubElement(world[-1], 'static').text = 'true'
 
@@ -53,32 +75,25 @@ def build(tunnel):
                     ET.SubElement(material, tag).text = color + ' 1'
         if solid and z - (size[2] / 2 if size else 0.6) < 0.246:
             w, h = size[:2] if size else (2 * RADIUS, 2 * RADIUS)
+            if key.startswith('wall_'):
+                c, s = math.cos(yaw), math.sin(yaw)
+                corners = [(x + u*c - v*s, y + u*s + v*c)
+                           for u, v in [(-w/2, -h/2), (w/2, -h/2), (w/2, h/2), (-w/2, h/2)]]
+                draw.polygon([(a*SCALE, (top-b)*SCALE) for a, b in corners], fill=0)
+                return
             # Conservatively mark all cells intersecting the footprint, flipping map Y.
-            bounds = (math.floor((x-w/2)*SCALE), math.floor((7-y-h/2)*SCALE),
-                      math.ceil((x+w/2)*SCALE)-1, math.ceil((7-y+h/2)*SCALE)-1)
+            bounds = (math.floor((x-w/2)*SCALE), math.floor((top-y-h/2)*SCALE),
+                      math.ceil((x+w/2)*SCALE)-1, math.ceil((top-y+h/2)*SCALE)-1)
             (draw.rectangle if size else draw.ellipse)(bounds, fill=0)
 
     for i, (x, y) in enumerate(POLES, 1):
         shape(f'pole{i}', x, y, .6, None, '0.02 0.02 0.02')
-    # 房间边界：不再使用四面平直薄墙，而是由连续相接、深浅交替的墙段组成。
-    # 每个墙段向场地内侧有不同程度的凸出，形成可碰撞的凹凸墙面；房间内不放置其它物体。
-    wall_color = '0.25 0.32 0.4'
-    depths = [0.04, 0.10, 0.025, 0.075, 0.05, 0.12, 0.03, 0.085]
-    wall_h = 0.8
-    seg = 0.5
-    # 下/上墙：20 段；左/右墙：14 段。段间略微重叠，避免碰撞缝隙。
-    for side, y0, inward in (('bottom', 0.05, 1), ('top', 6.95, -1)):
-        for i in range(20):
-            depth = depths[i % len(depths)]
-            x = (i + 0.5) * seg
-            shape(f'wall_{side}_{i}', x, y0 + inward * depth / 2, wall_h / 2,
-                  (seg + 0.012, 0.10 + depth, wall_h), wall_color)
-    for side, x0, inward in (('left', 0.05, 1), ('right', 9.95, -1)):
-        for i in range(14):
-            depth = depths[(i + 3) % len(depths)]
-            y = (i + 0.5) * seg
-            shape(f'wall_{side}_{i}', x0 + inward * depth / 2, y, wall_h / 2,
-                  (0.10 + depth, seg + 0.012, wall_h), wall_color)
+    for i, ((x, y), (xx, yy)) in enumerate(zip(boundary, boundary[1:] + boundary[:1])):
+        length = math.hypot(xx - x, yy - y)
+        shade = 0.32 + 0.035 * (i % 3)
+        shape(f'wall_{i}', (x + xx)/2, (y + yy)/2, 0.4,
+              (round(length + 0.02, 6), 0.1, 0.8),
+              f'{shade:.3f} {shade+.05:.3f} {shade+.1:.3f}', math.atan2(yy-y, xx-x))
     for label,x,y,color in [('start',2,1.5,'0.05 0.65 0.24'), ('finish',8,5.5,'0.95 0.35 0.05')]:
         shape(label,x,y,.002,(.8,.8,.001),color,solid=False)
     config = dict(world=name, world_sdf='world.sdf', gui_config='', gui=True,
@@ -88,15 +103,17 @@ def build(tunnel):
                   navigation_map=f'../{name}.yaml', trajectory_source='topic',
                   map_to_odom=dict(x=2., y=1.5, yaw=0.), terrain_vehicle_height=.246)
     if tunnel:
+        half_width = 0.800 / 2  # 两侧墙内表面之间的净宽
+        wall = 0.06
         for side in (-1, 1):
-            shape(f'side{side}',5,3.5+side*.43,.125,(.35,.06,.25),'0.1 0.32 0.55')
-        shape('roof',5,3.5,.275,(.35,.92,.05),'0.95 0.55 0.08')
-        config.update(passage_model=[[4.5,3.5,5.5,3.5,.50,0.0,1.0,.325,.675]],
-                      passage_static_half_width=.4, passage_surfaces=[[0.,.25]])
+            shape(f'side{side}',5,3.5+side*(half_width+wall/2),.125,(.35,wall,.25),'0.1 0.32 0.55')
+        shape('roof',5,3.5,.275,(.35,2*(half_width+wall),.05),'0.95 0.55 0.08')
+        config.update(passage_costmap_resolution=.02, passage_model=[[4.5,3.5,5.5,3.5,half_width,.325,.675,.325,.675]],
+                      passage_static_half_width=half_width, passage_surfaces=[[0.,.25]])
     ET.indent(tree)
     tree.write(sim/'world.sdf', encoding='utf-8', xml_declaration=True)
     grid.save(folder/f'{name}.pgm')
-    metadata = dict(image=f'{name}.pgm', resolution=1/SCALE, origin=[0.,0.,0.],
+    metadata = dict(image=f'{name}.pgm', resolution=1/SCALE, origin=[0.,origin_y,0.],
                     mode='trinary', negate=0, occupied_thresh=.65, free_thresh=.196)
     for path, data in [(folder/f'{name}.yaml', metadata), (sim/'sim.yaml', config)]:
         path.write_text(yaml.safe_dump(data, sort_keys=False))

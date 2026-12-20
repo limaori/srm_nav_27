@@ -25,6 +25,9 @@ namespace
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kPoseTimeout = 0.25;
+// Terrain processing and the costmap tick add latency beyond the pose stream.
+// The actual observation age is also included in every braking sweep below.
+constexpr double kPointCloudTimeout = 0.35;
 constexpr double kAxialSafetyMargin = 0.06;
 constexpr double kDecisionCmdTimeout = 0.50;
 
@@ -200,6 +203,12 @@ void PassageExecutor::configure(
   if (!std::isfinite(static_half_width_) || static_half_width_ < 0.0) {
     throw std::invalid_argument("侧壁标定半宽必须为有限非负数");
   }
+  const auto forward = plugin_name + ".passage.forward_yaw";
+  nav2_util::declare_parameter_if_not_declared(node, forward, rclcpp::ParameterValue(0.0));
+  forward_yaw_ = node->get_parameter(forward).as_double();
+  if (!std::isfinite(forward_yaw_)) {
+    throw std::invalid_argument("过洞前向角必须为有限值");
+  }
   const auto gimbal = plugin_name + ".passage.lower_gimbal";
   nav2_util::declare_parameter_if_not_declared(node, gimbal, rclcpp::ParameterValue(true));
   lower_gimbal_enabled_ = node->get_parameter(gimbal).as_bool();
@@ -222,6 +231,12 @@ void PassageExecutor::configure(
     throw std::invalid_argument("通道足迹半尺寸无效");
   }
   half_size_ = {size[0], size[1]};
+  const auto lateral = plugin_name + ".passage.lateral_offset";
+  nav2_util::declare_parameter_if_not_declared(node, lateral, rclcpp::ParameterValue(0.0));
+  lateral_offset_ = node->get_parameter(lateral).as_double();
+  if (!std::isfinite(lateral_offset_) || std::abs(lateral_offset_) >= half_size_.y()) {
+    throw std::invalid_argument("过洞横向偏置必须小于车体半宽");
+  }
   const auto corner = plugin_name + ".passage.corner_cut";
   nav2_util::declare_parameter_if_not_declared(node, corner, rclcpp::ParameterValue(0.0));
   corner_cut_ = node->get_parameter(corner).as_double();
@@ -360,7 +375,7 @@ void PassageExecutor::publishOccupancy(const Passage & lane, const rclcpp::Time 
   if (!occupancy_pub_) {
     return;
   }
-  const double pad = half_size_.norm() + 0.06;
+  const double pad = std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + 0.06;
   const double begin = lane.wall_begin - pad;
   const double end = lane.wall_end + pad;
   const double width = lane.half_width;
@@ -467,7 +482,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     return hold("通道定位或地图暂不可用");
   }
 
-  const double rotation_clearance = half_size_.norm() + 0.06;
+  const double rotation_clearance = std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + 0.06;
   const bool under_any_beam = isUnderAnyBeam(position, rotation_clearance);
 
   // 读取决策层下发的过洞协同指令（新鲜窗口 0.5 s）。
@@ -537,7 +552,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       candidate->direction != preview_->direction) {
       const double lane_heading = std::atan2(lane.axis.y(), lane.axis.x());
       heading_id_ = std::max(heading_id_ + 1, static_cast<uint64_t>(stamp.nanoseconds()));
-      heading_ = yaw - std::remainder(yaw - lane_heading, kPi);
+      // A designated leading wheel removes the 180-degree symmetry.
+      heading_ = forward_yaw_ == 0.0 ? yaw - std::remainder(yaw - lane_heading, kPi) :
+        std::remainder(lane_heading + (candidate->direction < 0 ? kPi : 0.0) - forward_yaw_, 2.0 * kPi);
       registration_.reset();
       progress_.begin(candidate->direction * lane.project(position).x(), now);
     }
@@ -648,7 +665,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const Eigen::Vector2d base_position = to_planning * position + translation;
   const Eigen::Vector2d axis = to_planning * lane.axis;
   const Eigen::Vector2d normal(-axis.y(), axis.x());
-  const Eigen::Vector2d body_axis = to_planning * Eigen::Vector2d(std::cos(yaw), std::sin(yaw));
+  const double footprint_yaw = yaw + forward_yaw_;
+  const Eigen::Vector2d body_axis =
+    to_planning * Eigen::Vector2d(std::cos(footprint_yaw), std::sin(footprint_yaw));
   auto * grid = costmap_ros_->getCostmap();
   if (!grid || !base_position.allFinite() || !axis.allFinite() || !costmap_ros_->isCurrent()) {
     return hold("通道定位或地图暂不可用");
@@ -687,10 +706,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     dynamic_cast<const srm27_nav_costmap::IntensityVoxelLayer *>(observed_grid.get());
   if (lidar_layer) {
     const double sampled = lidar_layer->lastObservationTime();
-    if (sampled <= 0.0 || now - sampled > kPoseTimeout) {
+    const double observation_age = now - sampled;
+    if (sampled <= 0.0 || observation_age < -0.05 || observation_age > kPointCloudTimeout) {
       return hold("通道近场点云暂不可用");
     }
-    reaction_time += std::max(0.0, now - sampled) + costmap_period_;
+    reaction_time += std::max(0.0, observation_age) + costmap_period_;
   }
   const double registration_range = 0.5 * lane.half_width;
   // 简化洞内穿行策略：进洞前（align 期）完成双侧配准并锁定中线；进入洞内（traverse/reverse）且已获得
@@ -771,7 +791,10 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     center_shift = walls.pair ? walls.pair->shift : 0.0;
   }
 
-  const double lateral_error = sl.y() - center_shift;
+  // Track the footprint centre. The heading stays fixed during a reverse exit.
+  const Eigen::Vector2d body_left(-body_axis.y(), body_axis.x());
+  const Eigen::Vector2d footprint_center = base_position - lateral_offset_ * body_left;
+  const double lateral_error = sl.y() - center_shift - lateral_offset_ * normal.dot(body_left);
   const double wall_heading = registration_ ? registration_->heading_offset : 0.0;
   const double yaw_error = std::remainder(yaw - heading_ - wall_heading, 2.0 * kPi);
   const bool chassis_ready = feedback_ready;
@@ -803,7 +826,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
   const double predicted_yaw_error = std::min(kPi / 2, std::abs(yaw_rate_) * reaction_time);
   const Eigen::Vector2d half_size =
-    half_size_.array() + half_size_.norm() * std::sin(predicted_yaw_error);
+    half_size_.array() + std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) * std::sin(predicted_yaw_error);
   const double wall_end_pad = 1.5 * grid->getResolution();
   const double observed_inner_band =
     std::max(0.25, lane.half_width - std::sqrt(2.0) * grid->getResolution());
@@ -823,6 +846,8 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
                        double decel_override = -1.0) {
     const double decel = decel_override >= 0.0 ? decel_override : input.brake_deceleration;
     const Eigen::Vector2d perpendicular(-heading_vec.y(), heading_vec.x());
+    // Rotate the eccentric footprint about base_link for each sampled heading.
+    const Eigen::Vector2d center = base_position - lateral_offset_ * perpendicular;
     const Eigen::Vector2d prior_size =
       size + kAxialSafetyMargin * Eigen::Vector2d(
                                     std::abs(axis.dot(heading_vec)),
@@ -831,11 +856,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (!map_bias) {
       blocking_grid = "合成图";
       return sweepClear(
-        *grid, base_position, heading_vec, prior_size, velocity, reaction_time,
+        *grid, center, heading_vec, prior_size, velocity, reaction_time,
         decel, &obstacle, corner_cut_, true, permit_separation);
     }
     if (!sweepClear(
-          *observed_grid, base_position, heading_vec, size, velocity, reaction_time,
+          *observed_grid, center, heading_vec, size, velocity, reaction_time,
           decel, &obstacle, corner_cut_, false, permit_separation,
           &observed_wall)) {
       blocking_grid = "实时图";
@@ -847,6 +872,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       return false;
     }
     const Eigen::Vector2d map_axis = to_planning.inverse() * heading_vec;
+    const Eigen::Vector2d map_center = position - lateral_offset_ * Eigen::Vector2d(-map_axis.y(), map_axis.x());
     const Eigen::Vector2d map_velocity = to_planning.inverse() * velocity;
     const ObservedWall original_wall{
       nullptr,
@@ -859,7 +885,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (
       registration_->single_wall &&
       !sweepClear(
-        *prior_grid, position, map_axis, prior_size, map_velocity, reaction_time,
+        *prior_grid, map_center, map_axis, prior_size, map_velocity, reaction_time,
         decel, &obstacle, corner_cut_, true, permit_separation, &original_wall)) {
       blocking_grid = "单侧配准的原位先验图";
       obstacle = to_planning * obstacle + translation;
@@ -875,7 +901,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       lane.wall_end - sample_s + prior_end_pad,
       0,
       static_half_width_};
-    const Eigen::Vector2d shifted = position - *map_bias * lane.normal();
+    const Eigen::Vector2d shifted = map_center - *map_bias * lane.normal();
     const bool ok = sweepClear(
       *prior_grid, shifted, map_axis, prior_size, map_velocity, reaction_time,
       decel, &obstacle, corner_cut_, true, permit_separation, &prior_wall);
@@ -939,7 +965,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   double traverse_speed =
     std::clamp(std::max(0.0, axial_reference) + increment, 0.0, input.effective_speed_limit);
   // 出洞移交 MINCO 前轻微收紧巡航上限，防止下坡重力将实测速度推高到 MINCO 2% 超速拒收线以上。
-  if (exit - along <= half_size_.norm() + brake_distance) {
+  if (exit - along <= std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + brake_distance) {
     traverse_speed = std::min(traverse_speed, 0.95 * input.effective_speed_limit);
   }
   double forward_probe_speed = traverse_speed;
@@ -959,7 +985,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       half_size.norm() * (std::abs(yaw_error) + reaction_time * std::abs(yaw_rate_)));
   if (
     current_phase == PassagePhase::traverse && input.request_external_plan &&
-    exit - along <= half_size_.norm() + brake_distance) {
+    exit - along <= std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + brake_distance) {
     input.request_external_plan();
   }
   if (current_phase == PassagePhase::clear) {
@@ -1027,7 +1053,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   } else if (current_phase == PassagePhase::traverse || ready) {
     expected_longitudinal = chassis_ready ? traverse_speed : 0.0;
   } else {
-    const double alignment_room = yaw_ready ? 0.0 : half_size_.norm() - half_size_.x();
+    const double alignment_room = yaw_ready ? 0.0 : std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) - half_size_.x();
     const double room = std::max(0.0, align_entry - along - 0.06 - alignment_room);
     expected_longitudinal = std::min(traverse_speed, speedForRoom(room));
     if (std::abs(lateral_error) >= 0.045) {
@@ -1052,7 +1078,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   Eigen::Vector2d desired = selection.value_or(Eigen::Vector2d::Zero());
   const bool velocity_unsafe = input.velocity.norm() >= 0.04 && !safe(input.velocity, true);
   if (velocity_unsafe || !selection) {
-    const double blocked_side = normal.dot(obstacle - base_position);
+    const double blocked_side = normal.dot(obstacle - footprint_center);
     const bool side_wall_grazing =
       velocity_unsafe && selection && current_phase == PassagePhase::traverse &&
       std::abs(blocked_side) >= 0.75 * half_size.y() &&

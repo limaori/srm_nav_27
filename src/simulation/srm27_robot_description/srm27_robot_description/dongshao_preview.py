@@ -61,7 +61,7 @@ def preview_settings(modes, mode, passage_yaw_lower='', passage_yaw_upper=''):
                 and lower < upper and upper - lower < 2 * math.pi):
             raise ValueError('Passage yaw interval must be finite with width between 0 and 2*pi')
         if not lower <= yaw <= upper:
-            raise ValueError('Passage yaw interval must include the screenshot pose 0.527 rad')
+            raise ValueError(f'Passage yaw interval must include the screenshot pose {yaw} rad')
         mappings.update(big_yaw_joint_type='revolute', big_yaw_lower=str(lower),
                         big_yaw_upper=str(upper))
     return mappings, parameters, notice

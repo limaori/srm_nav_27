@@ -128,15 +128,26 @@ def adapt_geometry(cad, mode):
     config['lidar'].update(xyz=xyz, rpy=rpy, scan_offset_z=0.0)
     config['yaw_envelope'].update(origin_xyz=pivot.tolist(), collision_enabled=False,
                                   movable=True, mass=cad['links']['gimbal_yaw']['mass_estimate_kg'])
-    # Passage controller currently accepts only a rectangle aligned to the base.
+    # Rear edge leads: the midpoint between both rear wheels points down the lane.
+    forward_yaw = math.pi if mode == 'passage' else 0.0
+    footprint = all_points[:, :2] @ transform(rpy=(0, 0, forward_yaw))[:2, :2]
     # Enclose the complete lowered assembly, including the sensor and cameras.
-    passage_size = (2*np.maximum(abs(all_points[:, :2].min(axis=0)),
-                                abs(all_points[:, :2].max(axis=0)))).tolist()
+    passage_size = (2*np.maximum(abs(footprint.min(axis=0)),
+                                abs(footprint.max(axis=0)))).tolist()
+    # Positive means the base travels left of the lane centre. Keep the
+    # original base-centred radius for unrestricted rotation outside the lane.
+    radius = math.hypot(*passage_size) / 2
+    offset = 0.0
+    if mode == 'passage':
+        low, high = float(footprint[:, 1].min()), float(footprint[:, 1].max())
+        offset = -(low + high) / 2
+        passage_size[1] = high - low
     config['collision'].update(overall_height=height, terrain_vehicle_height=height,
         envelope_radius=math.ceil(max(swept_radius,
             float(np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))),
-            math.hypot(*passage_size)/2)*1000)/1000,
-        passage_size_xy=passage_size)
+            radius)*1000)/1000,
+        passage_size_xy=passage_size, passage_forward_yaw=forward_yaw,
+        passage_lateral_offset=offset)
     config['calibration_notice'] = ('洞哨 CAD 相对姿态与安装外参未做编码器、光学中心标定；'
         '质量、惯量、摩擦与动力学使用估计值。过洞大 yaw 范围未知，运行模型保持截图角度。')
     return config

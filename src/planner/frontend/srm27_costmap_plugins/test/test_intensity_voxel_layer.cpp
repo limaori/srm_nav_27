@@ -116,9 +116,13 @@ protected:
       node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
   }
 
-  void observe(float _x, float _y, float z = 0.2F, float intensity = 0.2F)
+  void observe(
+    float _x, float _y, float z = 0.2F, float intensity = 0.2F,
+    std::int64_t stamp_ns = 0)
   {
     sensor_msgs::msg::PointCloud2 cloud;
+    cloud.header.stamp.sec = static_cast<std::int32_t>(stamp_ns / 1'000'000'000LL);
+    cloud.header.stamp.nanosec = static_cast<std::uint32_t>(stamp_ns % 1'000'000'000LL);
     sensor_msgs::PointCloud2Modifier modifier(cloud);
     modifier.setPointCloud2Fields(
       4, "x", 1, sensor_msgs::msg::PointField::FLOAT32, "y", 1,
@@ -166,6 +170,21 @@ TEST_F(IntensityVoxelLayerTest, RawCloudStillUsesAbsoluteVoxelHeight)
   observe(1.05F, 1.05F, 0.90F, 0.12F);
   map_->updateMap(0.0, 0.0, 0.0);
   EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, RetainsLatestObservationStampAcrossEmptyUpdates)
+{
+  configure();
+  observe(1.05F, 1.05F, 0.2F, 0.2F, 42'000'000'000LL);
+  map_->updateMap(0.0, 0.0, 0.0);
+  ASSERT_DOUBLE_EQ(layer_->lastObservationTime(), 42.0);
+
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_DOUBLE_EQ(layer_->lastObservationTime(), 42.0);
+
+  layer_->reset();
+  EXPECT_DOUBLE_EQ(layer_->lastObservationTime(), 0.0);
 }
 
 TEST(IntensityVoxelLayerLifecycle, CanReconfigureCostmapAfterCleanup)

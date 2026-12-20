@@ -16,9 +16,7 @@
 
 #include <math.h>
 
-#include <message_filters/subscriber.h>
-#include <message_filters/sync_policies/approximate_time.h>
-#include <message_filters/synchronizer.h>
+#include "terrain_analysis/scan_pose_sync.hpp"
 
 #include "nav_msgs/msg/odometry.hpp"
 #include "pcl/point_cloud.h"
@@ -261,32 +259,30 @@ int main(int argc, char ** argv)
   nh->get_parameter("maxRelZ", maxRelZ);
   nh->get_parameter("disRatioZ", disRatioZ);
 
-  // ZLIO 同时发布同一时刻的里程计和点云。真值及旧链路按各自频率发布，
-  // 同步器只接受时间接近的一对观测。
-  using ScanPosePolicy = message_filters::sync_policies::ApproximateTime<
-    nav_msgs::msg::Odometry, sensor_msgs::msg::PointCloud2>;
-  message_filters::Subscriber<nav_msgs::msg::Odometry> subOdometry(
-    nh, "lidar_odometry", rclcpp::QoS(8).get_rmw_qos_profile());
-  message_filters::Subscriber<sensor_msgs::msg::PointCloud2> subLaserCloud(
-    nh, "registered_scan", rclcpp::SensorDataQoS().get_rmw_qos_profile());
-  message_filters::Synchronizer<ScanPosePolicy> scanAndPose(
-    ScanPosePolicy(8), subOdometry, subLaserCloud);
-  scanAndPose.setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.05));
-  const auto scanPose = [](const nav_msgs::msg::Odometry::ConstSharedPtr & odom,
-      const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud)
-    {
-      if (odom->header.frame_id != cloud->header.frame_id) {return;}
+  terrain_analysis::ScanPoseSync scanAndPose(
+    [](nav_msgs::msg::Odometry::ConstSharedPtr odom,
+       sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
       odometryHandler(odom);
       laserCloudHandler(cloud);
-    };
-  scanAndPose.registerCallback(std::bind(scanPose, std::placeholders::_1, std::placeholders::_2));
+    });
+  auto subOdometry = nh->create_subscription<nav_msgs::msg::Odometry>(
+    "lidar_odometry", rclcpp::SensorDataQoS().keep_last(2),
+    [&scanAndPose](nav_msgs::msg::Odometry::ConstSharedPtr pose) {
+      scanAndPose.addPose(pose);
+    });
+  auto subLaserCloud = nh->create_subscription<sensor_msgs::msg::PointCloud2>(
+    "registered_scan", rclcpp::SensorDataQoS().keep_last(1),
+    [&scanAndPose](sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
+      scanAndPose.addCloud(cloud);
+    });
 
   auto subJoystick = nh->create_subscription<sensor_msgs::msg::Joy>("joy", 5, joystickHandler);
 
   auto subClearing =
     nh->create_subscription<std_msgs::msg::Float32>("map_clearing", 5, clearingHandler);
 
-  auto pubLaserCloud = nh->create_publisher<sensor_msgs::msg::PointCloud2>("terrain_map", 2);
+  auto pubLaserCloud = nh->create_publisher<sensor_msgs::msg::PointCloud2>(
+    "terrain_map", rclcpp::SensorDataQoS().keep_last(1));
 
   for (int i = 0; i < kTerrainVoxelNum; i++) {
     terrainVoxelCloud[i].reset(new pcl::PointCloud<pcl::PointXYZI>());

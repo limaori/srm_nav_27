@@ -21,17 +21,17 @@
 
 ![洞哨常态与过洞姿态](images/dongshao_urdf_preview.png)
 
-图中使用用户在 2026 年 12 月 17 日提供的关节角。图示仅用于运动学与外观检查，
+图中为 2026 年 12 月 17 日的旧姿态。过洞预设已按 12 月 20 日截图更新，以下表和 RViz 预览为准。图示仅用于运动学与外观检查，
 未验证自碰撞、线缆约束、过洞净空和实车控制。
 
 ## 两种工作模式
 
 | 项目 | 常态 normal | 过洞 passage |
 | --- | --- | --- |
-| 大 yaw 截图角度 | `0.000 rad` | `0.527 rad` |
+| 大 yaw 截图角度 | `0.000 rad` | `-0.153 rad` |
 | 小 yaw | 初始 `0.000 rad`，可调 | 保持 `0.000 rad`，锁定 |
-| 大 pitch 保持角度 | `-1.299 rad` | `0.212 rad` |
-| 小 pitch 保持角度 | `1.265 rad` | `-0.110 rad` |
+| 大 pitch 保持角度 | `-1.299 rad` | `0.178 rad` |
+| 小 pitch 保持角度 | `1.265 rad` | `-0.178 rad` |
 | 大 yaw 运动条件 | 可连续旋转 | 范围受限，实际上下限待测 |
 | 两级 pitch | 到位后保持 | 到位后保持 |
 
@@ -41,7 +41,7 @@ URDF 中没有添加 mimic 关系，也没有把物理关节改为 fixed。
 小 yaw 在 URDF 中保留活动关节。常态和自由调节模式可调，过洞模式保持零角并隐藏滑块。
 预览发布器会屏蔽外部预览命令对锁定小 yaw 的改写。
 
-过洞截图的 `0.527 rad` 仅记录当前朝向，无法据此确定机械上下限。
+过洞截图的 `-0.153 rad` 仅记录当前朝向，无法据此确定机械上下限。
 未给出上下限时，过洞预览暂时保持该角度并隐藏大 yaw 滑块，启动日志会提示此项限制。
 这个预览处理没有定义实车大 yaw 锁死行为，通用 URDF 的大 yaw 仍保留 continuous。
 实际测得上下限后，可通过 `passage_yaw_lower` 与 `passage_yaw_upper` 参数传入，
@@ -97,12 +97,12 @@ ros2 launch srm27_robot_description dongshao_display.launch.py mode:=normal gui:
 分别位于 `/dongshao_preview/` 命名空间，RViz 已配置对应的话题。
 预览不会向底盘串口、云台电机或导航执行话题发送命令。
 
-自由调节模式运行时，可向专用预览话题发送两级 pitch 的过洞角度，滑块和模型会同步更新。
+自由调节模式运行时，可向专用预览话题发送四个关节的过洞角度，滑块和模型会同步更新。
 该命令没有轨迹规划和碰撞检查，不能直接用于实车。
 
 ```bash
 ros2 topic pub --once /dongshao_preview/joint_commands sensor_msgs/msg/JointState \
-  '{name: [big_pitch_joint, small_pitch_joint], position: [0.212, -0.110]}'
+  '{name: [gimbal_yaw_joint, small_yaw_joint, big_pitch_joint, small_pitch_joint], position: [-0.153, 0.0, 0.178, -0.178]}'
 ```
 
 ## 飞出板件的修正
