@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  STEP-derived dongshao articulated preview. Joint zero is the supplied CAD pose.
+  洞哨 20261211 图传版，采用新版雷达支架，沿用原关节零位。
   Masses, inertias, efforts, velocities and slider bounds are estimates for preview.
   They must be calibrated before physics simulation or hardware control.
   This model does not replace the existing legacy/COS navigation TF publisher.

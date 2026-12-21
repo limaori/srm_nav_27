@@ -1,5 +1,4 @@
-# STEP-derived geometry. Masses and joint bounds are preview estimates.
-# Two pitch joints and small yaw remain independently movable.
+# 图传版 SolidWorks 装配体（新版雷达支架），沿用原模型关节零位。质量和限位仅供预览。
 robot:
   name: srm27_sentry_dong
   base_link: base_link
@@ -19,7 +18,7 @@ coordinate_convention:
   - 0.0
   - 0.011993949
   units: m, rad, kg
-  joint_zero: STEP assembled pose; encoder offsets uncalibrated
+  joint_zero: SLDASM normalized to existing joint zeros; encoder offsets uncalibrated
 links:
   base_link:
     visuals:
@@ -47,14 +46,20 @@ links:
       - 0.18
       - 0.15
       - 1.0
+    - mesh: sentry/dong/base_link_sensor.stl
+      rgba: &id004
+      - 0.3
+      - 0.48
+      - 0.65
+      - 1.0
     collision_mesh: sentry/dong/base_link_collision.stl
     bounds:
-    - - -0.298419734
-      - -0.298429901
-      - 0.024048381
-    - - 0.298456375
-      - 0.298446208
-      - 0.176033
+    - - -0.312330089
+      - -0.298492925
+      - 0.023985348
+    - - 0.298519017
+      - 0.298509059
+      - 0.188172236
     mass_estimate_kg: 8.7
   gimbal_yaw:
     visuals:
@@ -64,14 +69,16 @@ links:
       rgba: *id002
     - mesh: sentry/dong/gimbal_yaw_plastic.stl
       rgba: *id003
+    - mesh: sentry/dong/gimbal_yaw_sensor.stl
+      rgba: *id004
     collision_mesh: sentry/dong/gimbal_yaw_collision.stl
     bounds:
-    - - -0.229663
-      - -0.258619
+    - - -0.230477067
+      - -0.274137248
       - -0.032
-    - - 0.173828
-      - 0.217903
-      - 0.159684451
+    - - 0.174315627
+      - 0.205059228
+      - 0.160019835
     mass_estimate_kg: 2.0
   small_yaw:
     visuals:
@@ -83,12 +90,12 @@ links:
       rgba: *id003
     collision_mesh: sentry/dong/small_yaw_collision.stl
     bounds:
-    - - -0.036289523
-      - -0.085932
-      - -0.014746182
-    - - 0.035934567
-      - 0.035823625
-      - 0.059558
+    - - -0.035987554
+      - -0.039932012
+      - -0.014745001
+    - - 0.035897384
+      - 0.035906589
+      - 0.051921
     mass_estimate_kg: 0.4
   big_pitch:
     visuals:
@@ -96,14 +103,16 @@ links:
       rgba: *id001
     - mesh: sentry/dong/big_pitch_carbon.stl
       rgba: *id002
+    - mesh: sentry/dong/big_pitch_plastic.stl
+      rgba: *id003
     collision_mesh: sentry/dong/big_pitch_collision.stl
     bounds:
-    - - -0.02669264
-      - -0.093932
-      - -0.026642444
-    - - 0.164604493
-      - 0.081368482
-      - 0.085392
+    - - -0.046519
+      - -0.093932044
+      - -0.028972563
+    - - 0.164608451
+      - 0.081346648
+      - 0.085407937
     mass_estimate_kg: 0.5
   small_pitch:
     visuals:
@@ -116,28 +125,24 @@ links:
     collision_mesh: sentry/dong/small_pitch_collision.stl
     bounds:
     - - -0.074773
-      - -0.090805591
-      - -0.056368
-    - - 0.232165
-      - 0.098244949
-      - 0.04160405
+      - -0.092759
+      - -0.056296004
+    - - 0.217163413
+      - 0.052762841
+      - 0.041947875
     mass_estimate_kg: 0.8
   livox_frame:
     visuals:
     - mesh: sentry/dong/livox_frame_sensor.stl
-      rgba: &id004
-      - 0.3
-      - 0.48
-      - 0.65
-      - 1.0
+      rgba: *id004
     collision_mesh: sentry/dong/livox_frame_collision.stl
     bounds:
-    - - -0.032437
-      - -0.032889195
-      - -0.02594787
-    - - 0.032437
-      - 0.04083355
-      - 0.034929364
+    - - -0.03252085
+      - -0.032437
+      - -0.025917
+    - - 0.033778773
+      - 0.040462937
+      - 0.034188844
     mass_estimate_kg: 0.25
   camera_link:
     visuals:
@@ -146,11 +151,11 @@ links:
     collision_mesh: sentry/dong/camera_link_collision.stl
     bounds:
     - - -0.092
-      - -0.019
-      - -0.019
-    - - 0.0
-      - 0.019
-      - 0.019
+      - -0.018962508
+      - -0.018999999
+    - - -0.0
+      - 0.018962508
+      - 0.018999999
     mass_estimate_kg: 0.1
   camera_aux_left_link:
     visuals:
@@ -158,12 +163,12 @@ links:
       rgba: *id004
     collision_mesh: sentry/dong/camera_aux_left_link_collision.stl
     bounds:
-    - - -0.092
-      - -0.019
-      - -0.019
-    - - 0.0
-      - 0.019
-      - 0.019
+    - - -0.0075
+      - -0.016000001
+      - -0.016000001
+    - - 0.022
+      - 0.016000001
+      - 0.016000001
     mass_estimate_kg: 0.1
   camera_aux_right_link:
     visuals:
@@ -171,12 +176,12 @@ links:
       rgba: *id004
     collision_mesh: sentry/dong/camera_aux_right_link_collision.stl
     bounds:
-    - - -0.092
-      - -0.019
-      - -0.019
-    - - 0.0
-      - 0.019
-      - 0.019
+    - - -0.0075
+      - -0.016000001
+      - -0.016000001
+    - - 0.022
+      - 0.016000001
+      - 0.016000001
     mass_estimate_kg: 0.1
   wheel_front_left:
     visuals:
@@ -190,12 +195,12 @@ links:
       - 1.0
     collision_mesh: sentry/dong/wheel_front_left_collision.stl
     bounds:
-    - - -0.070068068
-      - -0.070044681
-      - -0.076656775
-    - - 0.062946049
-      - 0.062701294
-      - 0.076689314
+    - - -0.070265259
+      - -0.070029377
+      - -0.076636353
+    - - 0.062887124
+      - 0.062541
+      - 0.076657082
     mass_estimate_kg: 0.26
   wheel_rear_left:
     visuals:
@@ -205,12 +210,12 @@ links:
       rgba: *id005
     collision_mesh: sentry/dong/wheel_rear_left_collision.stl
     bounds:
-    - - -0.062701294
-      - -0.070068068
-      - -0.076656775
-    - - 0.070044681
-      - 0.062946049
-      - 0.076689314
+    - - -0.062541
+      - -0.070265259
+      - -0.076636353
+    - - 0.070029377
+      - 0.062887124
+      - 0.076657082
     mass_estimate_kg: 0.26
   wheel_rear_right:
     visuals:
@@ -220,12 +225,12 @@ links:
       rgba: *id005
     collision_mesh: sentry/dong/wheel_rear_right_collision.stl
     bounds:
-    - - -0.062946049
-      - -0.062701294
-      - -0.076656775
-    - - 0.070068068
-      - 0.070044681
-      - 0.076689314
+    - - -0.062887124
+      - -0.062541
+      - -0.076636353
+    - - 0.070265259
+      - 0.070029377
+      - 0.076657082
     mass_estimate_kg: 0.26
   wheel_front_right:
     visuals:
@@ -235,12 +240,12 @@ links:
       rgba: *id005
     collision_mesh: sentry/dong/wheel_front_right_collision.stl
     bounds:
-    - - -0.070044681
-      - -0.062946049
-      - -0.076656775
-    - - 0.062701294
-      - 0.070068068
-      - 0.076689314
+    - - -0.070029377
+      - -0.062887124
+      - -0.076636353
+    - - 0.062541
+      - 0.070265259
+      - 0.076657082
     mass_estimate_kg: 0.26
 joints:
   gimbal_yaw:
@@ -327,45 +332,45 @@ joints:
     parent: gimbal_yaw
     child: livox_frame
     xyz:
-    - 0.052193519
-    - 0.171624743
-    - 0.1171789
+    - 0.041082575
+    - 0.163827385
+    - 0.122222263
     rpy:
-    - -0.0
-    - 0.392699082
-    - 1.570796327
+    - 0.261799388
+    - 0.0
+    - -3.113239366
     type: fixed
   camera_link:
     parent: small_pitch
     child: camera_link
     xyz:
-    - 0.209413283
-    - -0.056323997
-    - 0.010102988
+    - 0.209417317
+    - -0.056194897
+    - 0.009679396
     rpy:
-    - -0.0
+    - 0.008743536
     - -0.009523365
-    - 0.0
+    - -0.0
     type: fixed
   camera_aux_left_link:
     parent: gimbal_yaw
     child: camera_aux_left_link
     xyz:
-    - -0.181183235
-    - 0.188094134
-    - 0.125
+    - -0.120881358
+    - 0.132527202
+    - 0.128
     rpy:
     - -0.0
-    - 0.0
+    - -0.0
     - 2.397247037
     type: fixed
   camera_aux_right_link:
     parent: gimbal_yaw
     child: camera_aux_right_link
     xyz:
-    - -0.181702296
-    - -0.187595513
-    - 0.125
+    - -0.12122378
+    - -0.132220886
+    - 0.128
     rpy:
     - -0.0
     - 0.0
