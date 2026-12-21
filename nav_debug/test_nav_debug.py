@@ -122,9 +122,19 @@ class LaunchModelTests(unittest.TestCase):
     def test_real_chassis_defaults(self):
         with patch.object(server, 'available_maps', return_value={'arena'}):
             config = dict(mode='real', task='navigation', map='arena')
-            self.assertIn('--chassis', server.build_command(config))
+            command = server.build_command(config)
+            self.assertIn('--chassis', command)
+            self.assertEqual(
+                command[command.index('--rviz-config') + 1],
+                str(server.ROOT / 'src/bringup/srm27_nav_bringup/rviz/nav2_default_view.rviz'))
+            self.assertNotIn('--rviz-config', server.build_command(dict(config, rviz=False)))
             self.assertIn('--no-chassis', server.build_command(dict(config, start_chassis=False)))
             self.assertIn('--no-chassis', server.build_command(dict(config, task='mapping')))
+
+    def test_default_rviz_top_view_has_map_x_to_screen_right(self):
+        config = (server.ROOT / 'src/bringup/srm27_nav_bringup/rviz/nav2_default_view.rviz')
+        text = config.read_text(encoding='utf-8')
+        self.assertIn('Yaw: 0.0', text)
 
     def test_launch_form_defaults(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
@@ -325,6 +335,7 @@ class MappingSaveTests(unittest.TestCase):
     def test_historical_point_lio_uses_real_mount_and_checks_pgm(self):
         self.point_cloud()
         server.save_mapping(self.req)
+        (self.maps / self.req["name"] / "nav_debug.json").unlink()  # 历史地图没有建图来源元数据
         req = dict(name=self.req['name'], robot_model='legacy', mode='real', output='实车先验')
         with patch.object(server, '_prior_step') as step, self.assertRaisesRegex(ValueError, '先验包不完整'):
             server.build_mapping_prior(req)
@@ -337,6 +348,31 @@ class MappingSaveTests(unittest.TestCase):
         self.assertFalse(server.point_lio_sources())
         with self.assertRaisesRegex(ValueError, 'PGM'):
             server.build_mapping_prior(req)
+
+    def test_real_dongshao_prior_uses_imu_height_from_runtime_description(self):
+        self.point_cloud()
+        config = dict(mode='real', robot_model='dongshao', dongshao_mode='normal',
+                      mapping_frontend='point_lio')
+        with patch.object(server, 'last_config', config):
+            server.save_mapping(self.req)
+
+        req = dict(name=self.req['name'], mode='real', robot_model='dongshao',
+                   dongshao_mode='normal', output='洞哨先验')
+        imu_height = 0.15250358688442325
+        calls = []
+
+        def capture_generation(label, argv, env, log):
+            if label == '生成 Z-Localization 先验包':
+                calls.append(argv)
+                raise ValueError('captured generation command')
+
+        with patch.object(server, '_real_imu_mount_height', return_value=imu_height) as height, \
+                patch.object(server, '_prior_step', side_effect=capture_generation), \
+                self.assertRaisesRegex(ValueError, 'captured generation command'):
+            server.build_mapping_prior(req)
+
+        height.assert_called_once_with(req)
+        self.assertEqual(calls[0][calls[0].index('--sensor-z') + 1], str(imu_height))
 
     def test_incomplete_cloud_preserves_grid_and_reports_partial_result(self):
         (self.session / 'scans.pcd').write_bytes(self.pcd[:-1])

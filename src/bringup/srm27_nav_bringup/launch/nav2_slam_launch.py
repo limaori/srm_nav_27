@@ -148,10 +148,17 @@ def generate_launch_description():
         output="screen",
         respawn=use_respawn,
         respawn_delay=2.0,
-        parameters=[configured_params],
+        # 2D 建图使用完整配准点云，并在 base_link 中保留 0.10–1.00 m 高度带。
+        # terrain_map_ext 已按避障净空和时间衰减处理，静止场景下会丢失大量建图回波。
+        parameters=[configured_params, {
+            "min_height": 0.10,
+            "max_height": 1.00,
+            "min_intensity": 0.0,
+            "max_intensity": 255.0,
+        }],
         arguments=["--ros-args", "--log-level", log_level],
         remappings=[
-            ("cloud_in", "terrain_map_ext"),
+            ("cloud_in", "registered_scan"),
             ("scan", "obstacle_scan"),
         ],
     )

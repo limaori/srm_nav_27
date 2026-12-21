@@ -47,12 +47,14 @@ from launch import LaunchDescription
 from srm27_robot_description import model_launch_actions
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 
 
 def generate_launch_description():
     bringup_dir = get_package_share_directory("srm27_nav_bringup")
     launch_dir = os.path.join(bringup_dir, "launch")
+    robot_model = LaunchConfiguration("robot_model")
+    dongshao_mode = LaunchConfiguration("dongshao_mode")
 
     namespace = LaunchConfiguration("namespace")
     world = LaunchConfiguration("world")
@@ -116,7 +118,14 @@ def generate_launch_description():
             DeclareLaunchArgument("rviz", default_value="true", description="是否启动 RViz"),
             DeclareLaunchArgument(
                 "rviz_config_file",
-                default_value=os.path.join(bringup_dir, "rviz", "sim_mapping.rviz"),
+                default_value=PythonExpression([
+                    "'", robot_model, "' == 'dongshao' and '", dongshao_mode,
+                    "' == 'passage' and '", os.path.join(
+                        bringup_dir, "rviz", "sim_mapping_dongshao_passage.rviz"),
+                    "' or '", robot_model, "' == 'dongshao' and '",
+                    os.path.join(bringup_dir, "rviz", "sim_mapping_dongshao_normal.rviz"),
+                    "' or '", os.path.join(bringup_dir, "rviz", "sim_mapping.rviz"), "'",
+                ]),
                 description="RViz 配置路径",
             ),
             DeclareLaunchArgument(

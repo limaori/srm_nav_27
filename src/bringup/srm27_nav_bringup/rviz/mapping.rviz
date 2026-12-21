@@ -128,7 +128,7 @@ Visualization Manager:
       Class: rviz_default_plugins/PointCloud2
       Color: 255; 255; 255
       Color Transformer: AxisColor
-      Decay Time: 5
+      Decay Time: 0
       Enabled: true
       Invert Rainbow: false
       Max Color: 255; 255; 255
@@ -258,7 +258,7 @@ Visualization Manager:
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.0099999904632568
+      Pitch: 1.5707
       Target Frame: base_link
       Value: Orbit (rviz_default_plugins)
       Yaw: 0.7500000596046448

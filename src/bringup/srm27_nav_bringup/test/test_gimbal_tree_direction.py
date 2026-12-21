@@ -112,6 +112,28 @@ def test_inverted_tree_puts_gimbal_yaw_at_the_root():
             f"反转树里 livox_scan 必须挂在 gimbal_yaw（雷达就在云台上）: {scan}")
 
 
+def test_dongshao_real_driver_axes():
+    import math
+    from srm_robot_description import build_description, gravity_from_mounting, lidar_mounting
+    from srm27_robot_description import load_geometry
+
+    for mode in ('normal', 'passage'):
+        sim = load_geometry(model='dongshao', dongshao_mode=mode)['lidar']
+        assert abs(sim['rpy'][1] - math.pi / 8) < 1e-6
+        for inverted in (False, True):
+            xml, mount = build_description(str(CONFIG_DIR / 'mapping_params.yaml'), '', '',
+                                           robot_model='dongshao', dongshao_mode=mode,
+                                           gimbal_is_root=inverted)
+            robot = ET.fromstring(xml)
+            big = lidar_mounting(robot, 'base_link', 'gimbal_yaw')['xyz']
+            small = lidar_mounting(robot, 'base_link', 'small_yaw')['xyz']
+            offset = [s - b for s, b in zip(small, big)]
+            assert abs(mount['rpy'][2] - math.atan2(offset[1], offset[0])) < 1e-6
+            assert math.dist(mount['xyz'], sim['xyz']) < 1e-6
+            up = [-g / 9.81 for g in gravity_from_mounting(mount['rpy'])]
+            assert math.dist(up, [-0.021, -0.412, 0.908]) < 0.05
+
+
 def test_legacy_and_cos_extrinsics():
     import os
     from unittest.mock import patch
@@ -250,12 +272,13 @@ def test_real_chain_publishes_the_robot_base_tf():
             "固定外参必须缓存（方案 §4.1.1）")
 
 
-def test_real_script_passes_the_inverted_tree_flag():
-    """start_real_nav.sh 必须把 gimbal_is_root:=true 传给 robot_state_publisher。"""
+def test_real_script_selects_tree_direction_for_the_active_chain():
+    """仅 fakeyaw 链反转 TF 树，base_link 里程计链保持原方向。"""
     text = REAL_SCRIPT.read_text()
-    _assert("gimbal_is_root:=true" in text,
-            "实车脚本没有传 gimbal_is_root:=true：TF 树仍是 base_link 为根，"
-            "odom->gimbal_yaw 会继续经过关节角")
+    _assert('if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then' in text,
+            "实车脚本未按 fakeyaw 链选择 TF 树方向")
+    _assert('gimbal_is_root:=true' in text and 'gimbal_is_root:=false' in text,
+            "fakeyaw 链与 base_link 里程计链必须分别设置 true/false")
     _assert("gimbal_joint_type:=revolute" in text, "云台必须仍按真关节处理（/joint_states）")
 
 

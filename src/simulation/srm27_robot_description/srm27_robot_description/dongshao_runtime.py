@@ -126,7 +126,10 @@ def adapt_geometry(cad, mode):
     wheel['radius'] = float(np.linalg.norm(points-axial[:, None]*axis, axis=1).max())
     wheel['mass'] = cad['links']['wheel_front_left']['mass_estimate_kg']
     xyz, rpy = pose(frames['livox_frame'])
-    config['lidar'].update(xyz=xyz, rpy=rpy, scan_offset_z=0.0)
+    # STEP uses +pitch. The stationary MID-360 reports (-.02, -.41, .91) g.
+    # Rotate driver axes about local Z, keeping the CAD mount and tilt axis.
+    _, real_rpy = pose(frames['livox_frame'] @ transform(rpy=(0, 0, -math.pi / 2)))
+    config['lidar'].update(xyz=xyz, rpy=rpy, real_rpy=real_rpy, scan_offset_z=0.0)
     config['yaw_envelope'].update(origin_xyz=pivot.tolist(), collision_enabled=False,
                                   movable=True, mass=cad['links']['gimbal_yaw']['mass_estimate_kg'])
     # Rear edge leads: the midpoint between both rear wheels points down the lane.
@@ -236,6 +239,15 @@ def build_runtime_urdf(config, gimbal_is_root=False, gimbal_axis_sign=1.0, *,
     # Honour real launch overrides, expressed in chassis at runtime q=0.
     parent_t = transform(pivot) @ transform(rpy=(0, 0, yaw_preset)) @ basis
     set_origin(lidar_joint, np.linalg.inv(parent_t) @ transform(config['lidar']['xyz'], config['lidar']['rpy']))
+    if real:
+        # Mesh coordinates remain in the STEP basis.
+        for shape in robot.find(f"link[@name='{name}']"):
+            if shape.tag in ('visual', 'collision'):
+                origin = shape.find('origin')
+                attrs = origin.attrib if origin is not None else {}
+                xyz, rpy = ([float(v) for v in attrs.get(k, '0 0 0').split()]
+                            for k in ('xyz', 'rpy'))
+                set_origin(shape, transform(rpy=(0, 0, math.pi / 2)) @ transform(xyz, rpy))
     if not real:
         ET.SubElement(robot, 'link', name=name + '_scan')
         scan = ET.SubElement(robot, 'joint', name=name + '_scan_joint', type='fixed')

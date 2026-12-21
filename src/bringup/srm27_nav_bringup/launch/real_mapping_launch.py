@@ -268,15 +268,18 @@ def launch_setup(context):
             package="rviz2",
             executable="rviz2",
             condition=IfCondition(LaunchConfiguration("use_rviz")),
-            arguments=["-d", str(bringup_dir_rviz())],
+            arguments=["-d", str(bringup_dir_rviz(context))],
             parameters=[clock_params],
             output="screen",
         ),
     ]
 
 
-def bringup_dir_rviz():
+def bringup_dir_rviz(context):
     bringup_dir = Path(get_package_share_directory("srm27_nav_bringup"))
+    if LaunchConfiguration("robot_model").perform(context) == "dongshao":
+        mode = LaunchConfiguration("dongshao_mode").perform(context)
+        return bringup_dir / "rviz" / f"mapping_dongshao_{mode}.rviz"
     return bringup_dir / "rviz/mapping.rviz"
 
 

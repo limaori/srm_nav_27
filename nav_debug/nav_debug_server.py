@@ -621,6 +621,26 @@ def _model_geometry(c):
                          dongshao_mode=c.get("dongshao_mode") or "normal")
 
 
+def _real_imu_mount_height(c):
+    """按实车建图 launch 的 URDF 与 Point-LIO 外参计算 livox_imu 高度。
+
+    Z-Localization 实车里程计的 body frame 是 livox_imu。未标定车模不能用
+    雷达外壳高度代替 IMU 高度，计算方式需与 nav2_stack_launch 保持一致。
+    """
+    helper_dir = ROOT / "src/bringup/srm27_nav_tools/scripts"
+    if str(helper_dir) not in sys.path:
+        sys.path.insert(0, str(helper_dir))
+    from srm_robot_description import build_description, lidar_mounting
+
+    params_file = ROOT / "src/bringup/srm27_nav_bringup/config/real/mapping_params.yaml"
+    robot_xml, _ = build_description(
+        str(params_file), "", "", robot_model=c.get("robot_model", "legacy"),
+        dongshao_mode=c.get("dongshao_mode") or "normal", gimbal_is_root=True)
+    import xml.etree.ElementTree as ET
+    robot = ET.fromstring(robot_xml)
+    return float(lidar_mounting(robot, "base_link", "livox_imu")["xyz"][2])
+
+
 def validate_model_prior(c, bundle):
     geometry = _model_geometry(c)
     from srm27_robot_description import check_prior_height, scan_context_height
@@ -776,6 +796,10 @@ def build_command(c):
         argv += ["--lio", "--lio-frontend", frontend]
     if not sim:
         argv += ["--controller", "omni" if c.get("controller") == "pid_pursuit" else "minco"]
+        if c.get("rviz", True):
+            # 调试台明确使用工作区配置，避免已安装的旧 RViz 视角覆盖源码修正。
+            argv += ["--rviz-config", str(
+                ROOT / "src/bringup/srm27_nav_bringup/rviz/nav2_default_view.rviz")]
     argv += ["--yastar-planner" if c.get("planner_frontend", "yastar") == "yastar" else "--no-yastar-planner"]
     argv += ["--minisnap-smoother" if c.get("planner_backend", "minimum_snap") == "minimum_snap" else "--no-minisnap-smoother"]
     if not c.get("behavior", False):
@@ -1018,7 +1042,10 @@ def build_mapping_prior(request):
     geometry = _model_geometry(request)
     from srm27_robot_description import scan_context_height, check_prior_height
     lidar = geometry['lidar']
-    height = scan_context_height(geometry, real=mode == 'real')
+    imu_height = None
+    if mode == 'real' and 'real_scan_context_height' not in lidar:
+        imu_height = _real_imu_mount_height(request)
+    height = scan_context_height(geometry, real=mode == 'real', imu_height=imu_height)
     env = dict(os.environ, SRM27_ROBOT_MODEL=model, SRM27_DONGSHAO_MODE=pose, SRM27_WS_DIR=str(ROOT),
                OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1',
                PYTHONUNBUFFERED='1', DRY_RUN='0', FORCE_BUNDLE='0')
@@ -1140,6 +1167,58 @@ def save_mapping(request):
     return {"files": files, "warning": warning}
 
 
+basic_proc = None
+basic_mode = None
+basic_report = live_dir / "basic.json"
+
+
+@_launch_operation
+def basic_test(c):
+    global basic_proc, basic_mode
+    action = c.get("action")
+    with lock:
+        if action in ("lidar", "feedback", "drive"):
+            if _running_locked() or (teleop_proc and teleop_proc.poll() is None):
+                raise ValueError("请先停止导航、建图和遥控")
+            if basic_proc and basic_proc.poll() is None:
+                raise ValueError("请先结束当前测试")
+            if action == "drive" and c.get("confirmed") is not True:
+                raise ValueError("请先确认车轮架空、物理急停可用")
+            setup = ROOT / "install/setup.bash"
+            if not setup.is_file():
+                raise ValueError("找不到 install/setup.bash")
+            basic_report.unlink(missing_ok=True)
+            with (live_dir / "basic.log").open("w") as log:
+                basic_proc = subprocess.Popen(
+                    ["bash", "-c", 'source "$1" && exec python3 "$2" "$3" "$4"',
+                     "basic", str(setup), str(APP_DIR / "basic_worker.py"), action, str(basic_report)],
+                    cwd=ROOT, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+                    start_new_session=True)
+            basic_mode = action
+            return {"mode": action}
+        if action not in ("status", "stop", "close", "forward", "back", "left", "right"):
+            raise ValueError("无效测试指令")
+        if not basic_proc or basic_proc.poll() is not None:
+            if basic_proc and basic_proc.returncode:
+                with (live_dir / "basic.log").open("rb") as log:
+                    log.seek(max(0, os.fstat(log.fileno()).st_size - 1024))
+                    lines = log.read().decode(errors="replace").strip().splitlines()
+                raise ValueError(lines[-1] if lines else "驱动启动失败")
+            return {"mode": None}
+        now = time.monotonic()
+        state = json.loads(basic_report.read_text()) if basic_report.exists() else {}
+        if now - state.get("at", 0) > .4:
+            state = {}
+        if action not in ("status", "close", "stop"):
+            if basic_mode != "drive" or not state.get("ready") or c.get("confirmed") is not True:
+                raise ValueError("点动未就绪，请检查串口连接和安全确认")
+        basic_proc.stdin.write((json.dumps([action, now]) + "\n").encode())
+        basic_proc.stdin.flush()
+        if action == "close":
+            return {"mode": None}
+        return dict(state, mode=basic_mode)
+
+
 @_launch_operation
 def start(c, dry_run=False):
     global mapping_dir, mapping_ended
@@ -1155,6 +1234,8 @@ def start(c, dry_run=False):
         c["backend_enabled"] = c["localization_backend"] != "none"
     with lock:
         _refresh_locked()
+        if basic_proc and basic_proc.poll() is None:
+            raise ValueError("请先结束基础测试")
         if _running_locked(): raise ValueError("已有一套启动实例在运行，请先停止")
         # 建图脚本意外退出时，不允许旧键盘控制进程跨任务持续发零速或运动指令。
         if teleop_proc is not None and teleop_proc.poll() is None:
@@ -1229,6 +1310,8 @@ def _terminate_group(pgid):
 @_launch_operation
 def stop():
     global proc, last_result
+    if basic_proc and basic_proc.poll() is None:
+        basic_test({"action": "close"})
     stop_teleop()
     try:
         stop_waypoint_mission()
@@ -1264,6 +1347,8 @@ def stop():
 def cleanup():
     """一次性清理 Gazebo / RViz / Nav2 栈；如果调试服务托管的实例在跑，先按安全顺序停掉。"""
     global proc, last_result
+    if basic_proc and basic_proc.poll() is None:
+        raise ValueError("请先结束基础测试")
     stop_teleop()
     try:
         stop_waypoint_mission()
@@ -1993,6 +2078,13 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         try:
             n=int(self.headers.get("Content-Length", "0")); c=json.loads(self.rfile.read(n) or b"{}")
+            if path == "/api/basic":
+                host = self.headers.get("Host", "")
+                if (self.client_address[0] != "127.0.0.1" or
+                        host not in (f"localhost:{PORT}", f"127.0.0.1:{PORT}") or
+                        self.headers.get("Origin") != "http://" + host):
+                    raise ValueError("基础测试仅支持本机 localhost 或 127.0.0.1 访问")
+                return self.send_json(basic_test(c))
             if path == "/api/mapping/prior": return self.send_json(build_mapping_prior(c))
             if path == "/api/mapping/save": return self.send_json(save_mapping(c))
             if path == "/api/launch/validate": return self.send_json({"valid": True, "command": shell_display(build_command(c))})

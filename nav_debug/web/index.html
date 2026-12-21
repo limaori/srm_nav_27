@@ -25,6 +25,7 @@
           <button class="on" id="pageDesk" data-page="desk">回放工作台</button><button data-page="tools">调试工具</button
           ><button data-page="perf">算法评测</button>
         </nav>
+        <button class="outline" id="openBasic">基础测试</button>
         <div class="modes">
           <button data-view="live">实时</button><button data-view="replay" class="on">回放</button>
         </div>
@@ -169,6 +170,32 @@
       </section>
       <footer class="flex"><span id="origin"></span><span>数据只读 · 启动由本机调试服务执行</span></footer>
     </main>
+    <dialog id="basicDialog">
+      <div class="head flex"><h2>基础测试 · 实车</h2><button class="close" aria-label="关闭">×</button></div>
+      <section>
+        <div class="flex"><strong>01　MID-360 雷达连通</strong><button class="outline" data-basic="lidar">检测雷达</button></div>
+        <p id="basicRadar">启动驱动后，统计最近一秒的非空点云和 IMU 消息。</p>
+      </section>
+      <section>
+        <div class="flex"><strong>02　底盘回传 · 只读</strong><button class="outline" data-basic="feedback">查看回传</button></div>
+        <p id="basicSpeed">只接收 0x0010，不发送任何指令。</p>
+      </section>
+      <section>
+        <div class="flex"><strong>03　底盘指令 · 点动</strong><button class="outline" data-basic="drive" disabled>启用发送</button></div>
+        <p>云台坐标系 · 每次点动 0.10 m/s × 0.30 秒 · 不自转</p>
+        <label><input id="basicConfirm" type="checkbox"> 已架空车轮，云台静止，物理急停可用</label>
+        <p>启用后持续发送零速，点动无需回传。请观察实际轮向。</p>
+        <div class="basicPad">
+          <button data-basic="forward" disabled>↑ 前</button>
+          <button data-basic="left" disabled>← 左</button>
+          <button data-basic="stop" disabled>停止</button>
+          <button data-basic="right" disabled>右 →</button>
+          <button data-basic="back" disabled>↓ 后</button>
+        </div>
+      </section>
+      <section class="flex"><span role="status" id="basicResult">请先停止导航和其他驱动</span>
+        <button class="outline" data-basic="close">结束测试</button></section>
+    </dialog>
     <dialog id="launchConfig">
       <div class="head flex"><h2>启动调试台 <span id="launchConnection" class="connBadge">检测中…</span></h2><button class="close" aria-label="关闭">×</button></div>
       <form id="launchForm" class="launchForm">
@@ -361,5 +388,6 @@
     <script src="app.js"></script>
     <script src="evaluation.js"></script>
     <script src="tools.js"></script>
+    <script src="basic.js"></script>
   </body>
 </html>

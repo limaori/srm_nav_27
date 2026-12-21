@@ -640,6 +640,8 @@ def generate_launch_description():
     launch_dir = os.path.join(bringup_dir, "launch")
 
     namespace = LaunchConfiguration("namespace")
+    robot_model = LaunchConfiguration("robot_model")
+    dongshao_mode = LaunchConfiguration("dongshao_mode")
     slam = LaunchConfiguration("slam")
     world = LaunchConfiguration("world")
     map_yaml_file = LaunchConfiguration("map")
@@ -1141,7 +1143,14 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "rviz_config_file",
-            default_value=os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"),
+            default_value=PythonExpression([
+                "'", robot_model, "' == 'dongshao' and '", dongshao_mode,
+                "' == 'passage' and '", os.path.join(
+                    bringup_dir, "rviz", "nav2_dongshao_passage_view.rviz"),
+                "' or '", robot_model, "' == 'dongshao' and '",
+                os.path.join(bringup_dir, "rviz", "nav2_dongshao_normal_view.rviz"),
+                "' or '", os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"), "'",
+            ]),
             description="Full path to the RVIZ config file to use",
         )
     )

@@ -1958,13 +1958,17 @@ fi
 # (TF 与 fixed 等价, 但结构就绪, 协议补上回传字段后只需加这个参数)。
 # ⚠ 千万别在没有 relay 的情况下单独传 revolute —— 那会让底盘那一支 TF 断开。
 RSP_CMD="$RSP_CMD gimbal_joint_type:=revolute"
-# 2026-11-08: TF 树反转 —— gimbal_yaw 当根、base_link(底盘) 挂在它下面。
-#   odom -> gimbal_yaw（sensor_scan_generation 直接发，固定外参） -> 雷达
+# 只有 MINCO fakeyaw 云台系链路才反转 TF 树：
+#   odom -> gimbal_yaw（sensor_scan_generation 直接发） -> 雷达
 #   gimbal_yaw --[关节角]--> base_link
-# 这样导航链路（odom -> gimbal_yaw_fake）完全不经过关节角；关节角只在树的末端，
-# 断了只丢 RViz 里的底盘。⚠ 关节角语义变成"底盘相对云台"，所以 srm27_nav_protocol
-# 的 gimbal_joint_sign 必须是 +1.0（协议 yaml 已改）。
-RSP_CMD="$RSP_CMD gimbal_is_root:=true"
+# Omni/旧链的 /odometry child_frame_id 是 base_link，必须保持 base_link 为根；
+# 若仍反转，sensor_scan_generation 的 odom->base_link 与 robot_state_publisher
+# 的 gimbal_yaw->base_link 会同时给 base_link 指定父节点，RViz 位姿会不稳定。
+if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
+  RSP_CMD="$RSP_CMD gimbal_is_root:=true"
+else
+  RSP_CMD="$RSP_CMD gimbal_is_root:=false"
+fi
 
 # 3) 底盘串口: cmd_vel_chassis 的唯一消费者, 把速度写进串口发给 C 板。
 CHASSIS_CMD="ros2 launch srm27_nav_protocol srm27_nav_protocol.launch.py"
