@@ -64,6 +64,74 @@ bool clearSegment(
 }
 }  // namespace
 
+bool cropPlanningSnapshot(
+  const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2d> & path,
+  const Eigen::Vector2d & position, double horizon, double margin,
+  srm27_map_core::GridSnapshot & result)
+{
+  if (!map.valid() || path.size() < 2 || !position.allFinite() ||
+    !std::isfinite(horizon) || horizon <= 0.0 || !std::isfinite(margin) || margin <= 0.0)
+  {
+    return false;
+  }
+  std::size_t nearest = 0;
+  Eigen::Vector2d projection = position;
+  double best = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    if (!path[i - 1].allFinite() || !path[i].allFinite()) {
+      return false;
+    }
+    const Eigen::Vector2d delta = path[i] - path[i - 1];
+    if (delta.squaredNorm() < kEpsilon * kEpsilon) {
+      continue;
+    }
+    const double alpha = std::clamp(
+      (position - path[i - 1]).dot(delta) / delta.squaredNorm(), 0.0, 1.0);
+    const Eigen::Vector2d point = path[i - 1] + alpha * delta;
+    if ((point - position).squaredNorm() < best) {
+      best = (point - position).squaredNorm();
+      projection = point;
+      nearest = i;
+    }
+  }
+  if (!std::isfinite(best)) {
+    return false;
+  }
+  Eigen::Vector2d lower = position.cwiseMin(projection);
+  Eigen::Vector2d upper = position.cwiseMax(projection);
+  Eigen::Vector2d from = projection;
+  double remaining = horizon;
+  for (std::size_t i = nearest; i < path.size() && remaining > 0.0; ++i) {
+    const Eigen::Vector2d delta = path[i] - from;
+    const double length = delta.norm();
+    const Eigen::Vector2d point = length > remaining
+      ? Eigen::Vector2d(from + delta * (remaining / length)) : path[i];
+    lower = lower.cwiseMin(point);
+    upper = upper.cwiseMax(point);
+    remaining -= length;
+    from = path[i];
+  }
+  const auto index = [](double value, double origin, double resolution, int size) {
+    return static_cast<int>(std::clamp(std::floor((value - origin) / resolution),
+             0.0, static_cast<double>(size - 1)));
+  };
+  const int x0 = index(lower.x() - margin, map.originX(), map.resolution(), map.sizeX());
+  const int y0 = index(lower.y() - margin, map.originY(), map.resolution(), map.sizeY());
+  const int x1 = index(upper.x() + margin, map.originX(), map.resolution(), map.sizeX());
+  const int y1 = index(upper.y() + margin, map.originY(), map.resolution(), map.sizeY());
+  std::vector<srm27_map_core::CellState> cells;
+  cells.reserve(static_cast<std::size_t>(x1 - x0 + 1) * (y1 - y0 + 1));
+  for (int y = y0; y <= y1; ++y) {
+    for (int x = x0; x <= x1; ++x) {
+      cells.push_back(map.cell(x, y));
+    }
+  }
+  return result.reset(
+    map.originX() + x0 * map.resolution(), map.originY() + y0 * map.resolution(),
+    map.resolution(), x1 - x0 + 1, y1 - y0 + 1, std::move(cells),
+    map.mapVersion(), map.stamp());
+}
+
 std::vector<Eigen::Vector2d> improvePathClearance(
   const std::vector<Eigen::Vector2d> & _path, const srm27_map_core::Esdf2D & _esdf,
   double _target_clearance, double _max_displacement)

@@ -839,7 +839,8 @@ void YAstar::initCostMap(bool sparse){
     }
 }
 
-std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector2f end){
+std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector2f end,
+                                         bool retain_cost_map){
     if(!reseted){
         reset();
     }
@@ -848,7 +849,10 @@ std::vector<Eigen::Vector2f> YAstar::search(Eigen::Vector2f start, Eigen::Vector
     }
     std::lock_guard<std::mutex> locker(mapLocker);
     reseted = false;
-    resetedCostMap = false;
+    // P10. A wrapper that versions its occupancy snapshots may retain the
+    // unchanged potential between the legs of ComputePathThroughPoses.
+    // [TDT-NAV-KIT PATCH P10] Search state is reset independently of the reusable cost field.
+    resetedCostMap = retain_cost_map;
     // 创建最大堆(index存储)
     std::priority_queue<size_t, std::vector<size_t>, CompareNode> openList(CompareNode(nodeMap, std::placeholders::_1));
     int startx = static_cast<int>((start.x() - originPos.x()) / mapping);

@@ -21,8 +21,10 @@
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
 #include "srm27_map_core/grid_snapshot.hpp"
+#include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_map_core/sfc_grid.hpp"
 #include "srm27_nav_common/path_utils.hpp"
+#include "srm27_nav_smoother/path_preprocessing.hpp"
 
 using nav2_util::declare_parameter_if_not_declared;
 using srm27_map_adapter::makeGridSnapshot;
@@ -194,6 +196,12 @@ void MinimumSnapSmoother::configure(
   declare_parameter_if_not_declared(node, p + "max_speed", rclcpp::ParameterValue(max_speed_));
   declare_parameter_if_not_declared(node, p + "max_acc", rclcpp::ParameterValue(max_acc_));
   declare_parameter_if_not_declared(
+    node, p + "input_simplify_tolerance", rclcpp::ParameterValue(input_simplify_tolerance_));
+  declare_parameter_if_not_declared(
+    node, p + "input_max_segment_length", rclcpp::ParameterValue(input_max_segment_length_));
+  declare_parameter_if_not_declared(
+    node, p + "minimum_clearance", rclcpp::ParameterValue(minimum_clearance_));
+  declare_parameter_if_not_declared(
     node, p + "orientation_mode",
     rclcpp::ParameterValue(
       std::string(srm27_nav_common::orientationModeName(orientation_mode_))));
@@ -217,6 +225,15 @@ void MinimumSnapSmoother::configure(
   corridor_shrink_ = static_cast<float>(node->get_parameter(p + "corridor_shrink").as_double());
   max_speed_ = static_cast<float>(node->get_parameter(p + "max_speed").as_double());
   max_acc_ = static_cast<float>(node->get_parameter(p + "max_acc").as_double());
+  input_simplify_tolerance_ = node->get_parameter(p + "input_simplify_tolerance").as_double();
+  input_max_segment_length_ = node->get_parameter(p + "input_max_segment_length").as_double();
+  minimum_clearance_ = node->get_parameter(p + "minimum_clearance").as_double();
+  if (!std::isfinite(input_simplify_tolerance_) || input_simplify_tolerance_ < 0.0 ||
+    !std::isfinite(input_max_segment_length_) || input_max_segment_length_ < 0.0 ||
+    !std::isfinite(minimum_clearance_) || minimum_clearance_ < 0.0)
+  {
+    throw std::runtime_error("MinimumSnapSmoother: invalid input path spacing parameters");
+  }
 
   orientation_mode_ = srm27_nav_common::parseOrientationMode(
     node->get_parameter(p + "orientation_mode").as_string());
@@ -240,7 +257,7 @@ void MinimumSnapSmoother::configure(
 
   RCLCPP_INFO(
     node->get_logger(),
-    "MinimumSnapSmoother: 上游 main.cpp 参数 order=%d max_dx=%d backend=%s "
+    "MinimumSnapSmoother: TDT order=%d max_dx=%d backend=%s "
     "collision_iter=%d norm_time=%s corridor=[%.2f m, shrink %.2f m]",
     order_, max_dx_, backend_.c_str(), collision_iter_,
     norm_time_ ? "true" : "false",
@@ -343,13 +360,27 @@ bool MinimumSnapSmoother::smooth(
   }
 
   SfcGrid grid;
+  GridSnapshot snapshot;
   try {
-    GridSnapshot snapshot;
     std::string reason;
     if (!makeGridSnapshot(
         costmap.get(), costmap_config_, node->now().seconds(), snapshot, nullptr, &reason))
     {
       throw std::runtime_error(reason);
+    }
+    if (minimum_clearance_ > 0.0) {
+      auto raw_config = costmap_config_;
+      raw_config.occupied_cost_threshold = kSmoothingRawObstacleThreshold;
+      GridSnapshot raw;
+      GridSnapshot padded;
+      if (!makeGridSnapshot(
+          costmap.get(), raw_config, snapshot.stamp(), raw, nullptr, &reason) ||
+        !buildSmoothingClearanceMap(
+          raw, snapshot, minimum_clearance_, treat_unknown_as_obstacle_, padded))
+      {
+        throw std::runtime_error("unable to build footprint clearance for smoothing");
+      }
+      snapshot = std::move(padded);
     }
     grid = makeSfcGrid(snapshot, treat_unknown_as_obstacle_);
   } catch (const std::exception & e) {
@@ -372,8 +403,15 @@ bool MinimumSnapSmoother::smooth(
   // 上游 main.cpp:147/149：采样间隔 0.1 s、迭代时间上限 10 s。
   smoother.setTL(10.0);
 
-  // 3) 输入：直接使用规划器给出的稀疏路径，不切角、不加密（上游 main.cpp:152）。
-  const std::vector<Eigen::Vector2f> points = pointsFromPath(path);
+  // 3) Normalize optional fine-grid input before constructing the QP. Keeping
+  // centimetre segments next to six-metre segments makes its timing ill-conditioned.
+  const std::vector<Eigen::Vector2f> points =
+    prepareSmoothingPath(
+      pointsFromPath(path), snapshot, treat_unknown_as_obstacle_,
+      input_simplify_tolerance_, input_max_segment_length_);
+  if (points.size() < 2) {
+    return false;
+  }
 
   // 诊断用：同一批路径点的**初始** getCorridor 方块（未经过碰撞迭代 shrink），
   // 这才是"实际还剩多少自由空间"。求解仍然只用 result.corridor。
@@ -420,8 +458,9 @@ bool MinimumSnapSmoother::smooth(
   if (!solved) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000,
-      "MinimumSnapSmoother: OSQP solve failed (backend=%s, iter=%d, %.1f ms), keep original path",
-      backend_.c_str(), result.iter, result.time * 1000.0);
+      "MinimumSnapSmoother: %s (backend=%s, iter=%d/%d, %.1f ms), keep original path",
+      result.path.empty() ? "no usable solution" : "no collision-free solution",
+      backend_.c_str(), result.iter, collision_iter_, result.time * 1000.0);
     return false;
   }
 
@@ -429,10 +468,12 @@ bool MinimumSnapSmoother::smooth(
   writePath(path, result.path, orientation_mode_);
   path.header.stamp = node->now();
 
-  RCLCPP_DEBUG(
-    node->get_logger(),
-    "MinimumSnapSmoother: %zu -> %zu points, iter=%d, solve %.1f ms, wall %.1f ms",
-    points.size(), result.path.size(), result.iter, result.time * 1000.0, elapsed * 1000.0);
+  RCLCPP_INFO_THROTTLE(
+    node->get_logger(), *clock_, 2000,
+    "MinimumSnapSmoother: accepted %zu -> %zu points, backend=%s, iter=%d/%d, "
+    "solve %.1f ms, wall %.1f ms",
+    points.size(), result.path.size(), backend_.c_str(), result.iter, collision_iter_,
+    result.time * 1000.0, elapsed * 1000.0);
   return true;
 }
 

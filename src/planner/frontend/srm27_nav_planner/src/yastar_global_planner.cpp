@@ -22,21 +22,26 @@ using nav2_util::declare_parameter_if_not_declared;
 using srm27_map_core::nearestFreePoint;
 using srm27_nav_common::toPath;
 
-namespace srm27_nav_planner
-{
+namespace srm27_nav_planner {
+
+struct YAstarGlobalPlanner::SearchCache {
+  YAstar planner;
+  std::uint64_t occupancy_version{0};
+  std::uint64_t raw_version{0};
+};
 
 void YAstarGlobalPlanner::configure(
-  const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent,
-  std::string name,
-  std::shared_ptr<tf2_ros::Buffer> tf,
-  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros)
-{
+    const rclcpp_lifecycle::LifecycleNode::WeakPtr &parent, std::string name,
+    std::shared_ptr<tf2_ros::Buffer> tf,
+    std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros) {
   auto node = parent.lock();
   if (!node) {
-    throw nav2_core::PlannerException("YAstarGlobalPlanner: unable to lock lifecycle node");
+    throw nav2_core::PlannerException(
+        "YAstarGlobalPlanner: unable to lock lifecycle node");
   }
   if (!costmap_ros) {
-    throw nav2_core::PlannerException("YAstarGlobalPlanner: costmap_ros is null");
+    throw nav2_core::PlannerException(
+        "YAstarGlobalPlanner: costmap_ros is null");
   }
 
   node_ = parent;
@@ -45,97 +50,112 @@ void YAstarGlobalPlanner::configure(
   plugin_name_ = name;
   clock_ = node->get_clock();
   declare_parameter_if_not_declared(
-    node, "passage_model", rclcpp::ParameterValue(std::vector<double>{}));
-  passages_ = srm27_passage::parsePassages(node->get_parameter("passage_model").as_double_array());
+      node, "passage_model", rclcpp::ParameterValue(std::vector<double>{}));
+  passages_ = srm27_passage::parsePassages(
+      node->get_parameter("passage_model").as_double_array());
   stable_goal_.reset();
+  clearance_grid_ = srm27_map_core::GridSnapshot();
+  search_cache_.reset();
 
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".occupancy_threshold",
-    rclcpp::ParameterValue(occupancy_threshold_));
+      node, plugin_name_ + ".occupancy_threshold",
+      rclcpp::ParameterValue(occupancy_threshold_));
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".treat_unknown_as_obstacle",
-    rclcpp::ParameterValue(treat_unknown_as_obstacle_));
+      node, plugin_name_ + ".treat_unknown_as_obstacle",
+      rclcpp::ParameterValue(treat_unknown_as_obstacle_));
+  declare_parameter_if_not_declared(node, plugin_name_ + ".mask_num_layers",
+                                    rclcpp::ParameterValue(mask_num_layers_));
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".mask_num_layers", rclcpp::ParameterValue(mask_num_layers_));
+      node, plugin_name_ + ".cost_inflate_radius",
+      rclcpp::ParameterValue(static_cast<double>(cost_inflate_radius_)));
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".cost_inflate_radius",
-    rclcpp::ParameterValue(static_cast<double>(cost_inflate_radius_)));
+      node, plugin_name_ + ".simplify_epsilon",
+      rclcpp::ParameterValue(static_cast<double>(simplify_epsilon_)));
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".simplify_epsilon",
-    rclcpp::ParameterValue(static_cast<double>(simplify_epsilon_)));
+      node, plugin_name_ + ".save_point_max_radius",
+      rclcpp::ParameterValue(static_cast<double>(save_point_max_radius_)));
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".save_point_max_radius",
-    rclcpp::ParameterValue(static_cast<double>(save_point_max_radius_)));
-  declare_parameter_if_not_declared(
-    node, plugin_name_ + ".orientation_mode",
-    rclcpp::ParameterValue(
-      std::string(srm27_nav_common::orientationModeName(orientation_mode_))));
-  declare_parameter_if_not_declared(
-    node, plugin_name_ + ".debug_timing", rclcpp::ParameterValue(debug_timing_));
+      node, plugin_name_ + ".orientation_mode",
+      rclcpp::ParameterValue(std::string(
+          srm27_nav_common::orientationModeName(orientation_mode_))));
+  declare_parameter_if_not_declared(node, plugin_name_ + ".debug_timing",
+                                    rclcpp::ParameterValue(debug_timing_));
 
-  occupancy_threshold_ =
-    static_cast<int>(node->get_parameter(plugin_name_ + ".occupancy_threshold").as_int());
+  occupancy_threshold_ = static_cast<int>(
+      node->get_parameter(plugin_name_ + ".occupancy_threshold").as_int());
   treat_unknown_as_obstacle_ =
-    node->get_parameter(plugin_name_ + ".treat_unknown_as_obstacle").as_bool();
+      node->get_parameter(plugin_name_ + ".treat_unknown_as_obstacle")
+          .as_bool();
   mask_num_layers_ =
-    node->get_parameter(plugin_name_ + ".mask_num_layers").as_int();
+      node->get_parameter(plugin_name_ + ".mask_num_layers").as_int();
   cost_inflate_radius_ = static_cast<float>(
-    node->get_parameter(plugin_name_ + ".cost_inflate_radius").as_double());
+      node->get_parameter(plugin_name_ + ".cost_inflate_radius").as_double());
   simplify_epsilon_ = static_cast<float>(
-    node->get_parameter(plugin_name_ + ".simplify_epsilon").as_double());
+      node->get_parameter(plugin_name_ + ".simplify_epsilon").as_double());
   save_point_max_radius_ = static_cast<float>(
-    node->get_parameter(plugin_name_ + ".save_point_max_radius").as_double());
+      node->get_parameter(plugin_name_ + ".save_point_max_radius").as_double());
   declare_parameter_if_not_declared(
-    node, plugin_name_ + ".goal_snap_max_radius",
-    rclcpp::ParameterValue(static_cast<double>(save_point_max_radius_)));
+      node, plugin_name_ + ".goal_snap_max_radius",
+      rclcpp::ParameterValue(static_cast<double>(save_point_max_radius_)));
   goal_snap_max_radius_ = static_cast<float>(
-    node->get_parameter(plugin_name_ + ".goal_snap_max_radius").as_double());
-  declare_parameter_if_not_declared(
-    node, plugin_name_ + ".goal_recovery_radius", rclcpp::ParameterValue(0.0));
+      node->get_parameter(plugin_name_ + ".goal_snap_max_radius").as_double());
+  declare_parameter_if_not_declared(node,
+                                    plugin_name_ + ".goal_recovery_radius",
+                                    rclcpp::ParameterValue(0.0));
   goal_recovery_radius_ = static_cast<float>(
-    node->get_parameter(plugin_name_ + ".goal_recovery_radius").as_double());
+      node->get_parameter(plugin_name_ + ".goal_recovery_radius").as_double());
   orientation_mode_ = srm27_nav_common::parseOrientationMode(
-    node->get_parameter(plugin_name_ + ".orientation_mode").as_string());
+      node->get_parameter(plugin_name_ + ".orientation_mode").as_string());
   debug_timing_ = node->get_parameter(plugin_name_ + ".debug_timing").as_bool();
+  declare_parameter_if_not_declared(node, plugin_name_ + ".minimum_clearance",
+                                    rclcpp::ParameterValue(0.0));
+  minimum_clearance_ =
+      node->get_parameter(plugin_name_ + ".minimum_clearance").as_double();
+  if (!std::isfinite(minimum_clearance_) || minimum_clearance_ < 0.0) {
+    throw nav2_core::PlannerException(
+        "YAstar minimum_clearance must be finite and nonnegative");
+  }
 
   srm27_map_adapter::CostmapConfig costmap_config;
   costmap_config.occupied_cost_threshold = occupancy_threshold_;
   std::string costmap_reason;
-  if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &costmap_reason)) {
-    throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: costmap adapter: " + costmap_reason);
+  if (!costmap_adapter_.configure(costmap_ros_, costmap_config,
+                                  &costmap_reason)) {
+    throw nav2_core::PlannerException("YAstarGlobalPlanner: costmap adapter: " +
+                                      costmap_reason);
   }
   srm27_map_adapter::CostmapConfig passage_costmap_config;
-  passage_costmap_config.occupied_cost_threshold = 253;  // >253 才阻挡（仅致命格）
-  if (!passage_costmap_adapter_.configure(
-      costmap_ros_, passage_costmap_config, &costmap_reason)) {
+  passage_costmap_config.occupied_cost_threshold =
+      253; // >253 才阻挡（仅致命格）
+  if (!passage_costmap_adapter_.configure(costmap_ros_, passage_costmap_config,
+                                          &costmap_reason)) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: passage costmap adapter: " + costmap_reason);
+        "YAstarGlobalPlanner: passage costmap adapter: " + costmap_reason);
   }
 
   if (mask_num_layers_ < 1) {
-    throw nav2_core::PlannerException("YAstarGlobalPlanner: mask_num_layers must be >= 1");
+    throw nav2_core::PlannerException(
+        "YAstarGlobalPlanner: mask_num_layers must be >= 1");
   }
   if (cost_inflate_radius_ <= 0.0f || simplify_epsilon_ <= 0.0f) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: cost_inflate_radius / simplify_epsilon must be positive");
+        "YAstarGlobalPlanner: cost_inflate_radius / simplify_epsilon must be "
+        "positive");
   }
   if (!std::isfinite(save_point_max_radius_) || save_point_max_radius_ < 0.0f ||
-    !std::isfinite(goal_snap_max_radius_) || goal_snap_max_radius_ < 0.0f)
-  {
+      !std::isfinite(goal_snap_max_radius_) || goal_snap_max_radius_ < 0.0f) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: save_point_max_radius and goal_snap_max_radius "
-            "must be finite and nonnegative");
+        "YAstarGlobalPlanner: save_point_max_radius and goal_snap_max_radius "
+        "must be finite and nonnegative");
   }
   if (!std::isfinite(goal_recovery_radius_) || goal_recovery_radius_ < 0.0f ||
-    goal_recovery_radius_ > goal_snap_max_radius_)
-  {
+      goal_recovery_radius_ > goal_snap_max_radius_) {
     throw nav2_core::PlannerException("过洞恢复终点容差超出目标吸附范围");
   }
 }
 
-void YAstarGlobalPlanner::cleanup()
-{
+void YAstarGlobalPlanner::cleanup() {
+  search_cache_.reset();
   stable_goal_.reset();
   costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
   passage_costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
@@ -144,27 +164,24 @@ void YAstarGlobalPlanner::cleanup()
   node_.reset();
 }
 
-void YAstarGlobalPlanner::activate()
-{
-  active_ = true;
-}
+void YAstarGlobalPlanner::activate() { active_ = true; }
 
-void YAstarGlobalPlanner::deactivate()
-{
+void YAstarGlobalPlanner::deactivate() {
   active_ = false;
   stable_goal_.reset();
 }
 
-nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
-  const geometry_msgs::msg::PoseStamped & start,
-  const geometry_msgs::msg::PoseStamped & goal)
-{
+nav_msgs::msg::Path
+YAstarGlobalPlanner::createPlan(const geometry_msgs::msg::PoseStamped &start,
+                                const geometry_msgs::msg::PoseStamped &goal) {
   if (!active_ || !costmap_ros_) {
-    throw nav2_core::PlannerException("YAstarGlobalPlanner: plugin is not active");
+    throw nav2_core::PlannerException(
+        "YAstarGlobalPlanner: plugin is not active");
   }
   auto node = node_.lock();
   if (!node) {
-    throw nav2_core::PlannerException("YAstarGlobalPlanner: lifecycle node expired");
+    throw nav2_core::PlannerException(
+        "YAstarGlobalPlanner: lifecycle node expired");
   }
 
   const auto t_begin = clock_->now();
@@ -173,69 +190,104 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   srm27_map_core::GridSnapshot snap;
   std::uint64_t map_version = 0;
   std::string snapshot_reason;
-  if (!costmap_adapter_.snapshot(
-      node->now().seconds(), snap, map_version, &snapshot_reason))
-  {
+  if (!costmap_adapter_.snapshot(node->now().seconds(), snap, map_version,
+                                 &snapshot_reason)) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: costmap snapshot failed: " + snapshot_reason);
+        "YAstarGlobalPlanner: costmap snapshot failed: " + snapshot_reason);
   }
 
-  // YAstar 6 参 setMap 要求 0 = 可行 / 1 = 阻挡；未知格是否算障碍由参数决定。
-  std::vector<std::int8_t> mask = snap.buildBinaryMask(treat_unknown_as_obstacle_);
+  if (minimum_clearance_ > 0.0) {
+    srm27_map_core::GridSnapshot raw;
+    std::uint64_t raw_version = 0;
+    if (!passage_costmap_adapter_.snapshot(node->now().seconds(), raw,
+                                           raw_version, &snapshot_reason)) {
+      throw nav2_core::PlannerException(
+          "YAstar failed to read raw obstacles for footprint checks");
+    }
+    if (!clearance_grid_.valid() || clearance_raw_version_ != raw_version ||
+        clearance_occupancy_version_ != map_version) {
+      if (!buildClearanceSearchGrid(raw, snap, minimum_clearance_,
+                                    treat_unknown_as_obstacle_,
+                                    clearance_grid_)) {
+        throw nav2_core::PlannerException(
+            "YAstar failed to build the footprint search grid");
+      }
+      clearance_raw_version_ = raw_version;
+      clearance_occupancy_version_ = map_version;
+    }
+    snap = clearance_grid_;
+  }
 
-  YAstar planner;
-  // 只能用 6 参重载：0 = 可行、非 0 = 占用，且同时设置 mapping / originPos。
-  // 3 参 u_char* 重载语义相反（0 = 障碍），且不更新 resolution / 原点。
-  planner.setMap(
-    snap.sizeX(), snap.sizeY(), static_cast<float>(snap.resolution()),
-    static_cast<float>(snap.originX()), static_cast<float>(snap.originY()), mask);
-  // setMaskNumLayers 会按 occMap 尺寸重建掩码，必须在 setMap 之后。
-  // 上游 main.cpp:96 固定 4 层；本仓库不接动态 Mask，空层不影响静态图搜索。
-  planner.setMaskNumLayers(mask_num_layers_);
-  // 上游 main.cpp:109 的人工势场：cost = 1 + 0.5/(0.1+d)。
-  planner.setCostField(
-    cost_inflate_radius_,
-    [](float x) {return 0.5f / (0.1f + x);});
-  planner.initCostMap();
+  const bool rebuild_search =
+      !search_cache_ || search_cache_->occupancy_version != map_version ||
+      search_cache_->raw_version != clearance_raw_version_;
+  if (rebuild_search) {
+    search_cache_ = std::make_shared<SearchCache>();
+    auto &planner = search_cache_->planner;
+    // YAstar 6 参 setMap 要求 0 = 可行 / 1 = 阻挡。
+    auto mask = snap.buildBinaryMask(treat_unknown_as_obstacle_);
+    // 只能用 6 参重载：0 = 可行、非 0 = 占用，且同时设置 mapping / originPos。
+    // 3 参 u_char* 重载语义相反（0 = 障碍），且不更新 resolution / 原点。
+    planner.setMap(snap.sizeX(), snap.sizeY(),
+                   static_cast<float>(snap.resolution()),
+                   static_cast<float>(snap.originX()),
+                   static_cast<float>(snap.originY()), mask);
+    // setMaskNumLayers 会按 occMap 尺寸重建掩码，必须在 setMap 之后。
+    // 上游 main.cpp:96 固定 4 层；本仓库不接动态 Mask，空层不影响静态图搜索。
+    planner.setMaskNumLayers(mask_num_layers_);
+    // 上游 main.cpp:109 的人工势场：cost = 1 + 0.5/(0.1+d)。
+    planner.setCostField(cost_inflate_radius_,
+                         [radius = cost_inflate_radius_](float distance) {
+                           return yastarObstaclePenalty(distance, radius);
+                         });
+    planner.initCostMap();
+    search_cache_->occupancy_version = map_version;
+    search_cache_->raw_version = clearance_raw_version_;
+  }
+  auto &planner = search_cache_->planner;
 
   const auto resolved_start = nearestFreePoint(
-    snap, Eigen::Vector2f(start.pose.position.x, start.pose.position.y), save_point_max_radius_,
-    treat_unknown_as_obstacle_);
+      snap, Eigen::Vector2f(start.pose.position.x, start.pose.position.y),
+      save_point_max_radius_, treat_unknown_as_obstacle_);
   if (!resolved_start) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: no free start within configured tolerance");
+        "YAstarGlobalPlanner: no free start within configured tolerance");
   }
-  const Eigen::Vector2f requested_goal(goal.pose.position.x, goal.pose.position.y);
-  const auto resolved_goal = stable_goal_.resolve(
-    snap, requested_goal, goal_snap_max_radius_, treat_unknown_as_obstacle_, goal_recovery_radius_);
+  const Eigen::Vector2f requested_goal(goal.pose.position.x,
+                                       goal.pose.position.y);
+  const auto resolved_goal =
+      stable_goal_.resolve(snap, requested_goal, goal_snap_max_radius_,
+                           treat_unknown_as_obstacle_, goal_recovery_radius_);
   if (!resolved_goal) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: goal unavailable at (" + std::to_string(
-              requested_goal.x()) + ", " +
-            std::to_string(requested_goal.y()) + "), goal_snap_max_radius=" +
-            std::to_string(goal_snap_max_radius_) + " m");
+        "YAstarGlobalPlanner: goal unavailable at (" +
+        std::to_string(requested_goal.x()) + ", " +
+        std::to_string(requested_goal.y()) + "), goal_snap_max_radius=" +
+        std::to_string(goal_snap_max_radius_) + " m");
   }
   const Eigen::Vector2f s = *resolved_start;
   const Eigen::Vector2f g = *resolved_goal;
   setup_ms = (clock_->now() - t_begin).seconds() * 1000.0;
   const auto t_search = clock_->now();
 
-  // 使用快照判为自由的同一格中心搜索，避免 YAstar 的 float 除法将边界点舍入到邻格。
-  const auto cell_center = [&snap](const Eigen::Vector2f & point) {
+  // 使用快照判为自由的同一格中心搜索，避免 YAstar 的 float
+  // 除法将边界点舍入到邻格。
+  const auto cell_center = [&snap](const Eigen::Vector2f &point) {
     int i, j;
     double x, y;
     snap.worldToCell(point.x(), point.y(), i, j);
     snap.cellToWorld(i, j, x, y);
     return Eigen::Vector2f(x, y);
   };
-  std::vector<Eigen::Vector2f> path = planner.search(cell_center(s), cell_center(g));
+  std::vector<Eigen::Vector2f> path =
+      planner.search(cell_center(s), cell_center(g), true);
   search_ms = (clock_->now() - t_search).seconds() * 1000.0;
 
   if (debug_timing_) {
     RCLCPP_INFO(
-      node->get_logger(),
-      "YAstarGlobalPlanner 计时: 转换+初始化=%.2f 吸附+搜索=%.2f 总=%.2f ms",
-      setup_ms, search_ms, (clock_->now() - t_begin).seconds() * 1000.0);
+        node->get_logger(),
+        "YAstarGlobalPlanner 计时: 转换+初始化=%.2f 吸附+搜索=%.2f 总=%.2f ms",
+        setup_ms, search_ms, (clock_->now() - t_begin).seconds() * 1000.0);
   }
 
   // Humble 的 createPlan 没有 cancel_checker 参数，取消由 planner_server 在
@@ -246,15 +298,16 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
   // 前置条件：vendored simplifyPath() 为空时会读 path[0]（越界）。
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: no path between free cells, map_version=" + std::to_string(map_version) +
-            ", start=(" + std::to_string(s.x()) + "," + std::to_string(s.y()) +
-            "), goal=(" + std::to_string(g.x()) + "," + std::to_string(g.y()) + ")");
+        "YAstarGlobalPlanner: no path between free cells, map_version=" +
+        std::to_string(map_version) + ", start=(" + std::to_string(s.x()) +
+        "," + std::to_string(s.y()) + "), goal=(" + std::to_string(g.x()) +
+        "," + std::to_string(g.y()) + ")");
   }
   path = planner.simplifyPath(path, simplify_epsilon_);
   path = planner.simplifyPathHypot(path);
   if (path.size() < 2) {
     throw nav2_core::PlannerException(
-            "YAstarGlobalPlanner: simplification returned a degenerate path");
+        "YAstarGlobalPlanner: simplification returned a degenerate path");
   }
   // 搜索势场会对整段窄通道累加靠墙代价。只要起终点确实位于洞口两侧，
   // 就优先使用通道中心线；起终点可以离墙段很远，不能把绝对距离限制在
@@ -263,19 +316,21 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
     srm27_map_core::GridSnapshot passage_snap;
     bool passage_snapshot_attempted = false;
     bool passage_snapshot_ready = false;
-    for (const auto & lane : passages_) {
+    for (const auto &lane : passages_) {
       // passage_model 是导航安全模型，不能让它参与 YAstar 的栅格搜索；这里只在
       // 搜索完成后把穿越该通道的路线钉到中心线上。所有几何量先做有限值检查，
       // 避免坏参数/边界值把 planner_server 带进未定义行为。
-      const auto a = lane.project(s.cast<double>()), b = lane.project(g.cast<double>());
+      const auto a = lane.project(s.cast<double>()),
+                 b = lane.project(g.cast<double>());
       if (!a.allFinite() || !b.allFinite() || !lane.origin.allFinite() ||
-        !lane.axis.allFinite() || !std::isfinite(lane.length) || lane.length < 0.1 ||
-        !std::isfinite(lane.half_width) || lane.half_width <= 0.0 ||
-        !std::isfinite(lane.wall_begin) || !std::isfinite(lane.wall_end) ||
-        !std::isfinite(lane.portal_begin) || !std::isfinite(lane.portal_end) ||
-        lane.wall_begin > lane.portal_begin || lane.portal_begin < 0.0 ||
-        lane.portal_begin >= lane.portal_end || lane.portal_end > lane.wall_end ||
-        lane.portal_end > lane.length) {
+          !lane.axis.allFinite() || !std::isfinite(lane.length) ||
+          lane.length < 0.1 || !std::isfinite(lane.half_width) ||
+          lane.half_width <= 0.0 || !std::isfinite(lane.wall_begin) ||
+          !std::isfinite(lane.wall_end) || !std::isfinite(lane.portal_begin) ||
+          !std::isfinite(lane.portal_end) ||
+          lane.wall_begin > lane.portal_begin || lane.portal_begin < 0.0 ||
+          lane.portal_begin >= lane.portal_end ||
+          lane.portal_end > lane.wall_end || lane.portal_end > lane.length) {
         RCLCPP_WARN(node->get_logger(), "YAstar: 忽略非法 passage_model 几何");
         continue;
       }
@@ -287,12 +342,14 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
       // 横向仍保留“明显不在该通道附近”过滤，避免任意跨场景目标被强制
       // 拉到这条通道。
       if (from.x() >= lane.portal_begin || to.x() <= lane.portal_end ||
-        std::max(std::abs(from.y()), std::abs(to.y())) > 2.0 * lane.half_width) {
+          std::max(std::abs(from.y()), std::abs(to.y())) >
+              2.0 * lane.half_width) {
         continue;
       }
       const double entry_s = lane.portal_begin;
       const double exit_s = lane.portal_end;
-      if (!std::isfinite(entry_s) || !std::isfinite(exit_s) || exit_s <= entry_s) {
+      if (!std::isfinite(entry_s) || !std::isfinite(exit_s) ||
+          exit_s <= entry_s) {
         continue;
       }
       const auto entry_d = lane.point(entry_s);
@@ -308,35 +365,42 @@ nav_msgs::msg::Path YAstarGlobalPlanner::createPlan(
         std::uint64_t passage_version = 0;
         std::string passage_reason;
         passage_snapshot_ready = passage_costmap_adapter_.snapshot(
-          node->now().seconds(), passage_snap, passage_version, &passage_reason);
+            node->now().seconds(), passage_snap, passage_version,
+            &passage_reason);
         if (!passage_snapshot_ready) {
           RCLCPP_WARN_THROTTLE(
-            node->get_logger(), *node->get_clock(), 5000,
-            "YAstar: 通道中心线宽松快照失败，退回常规地图: %s", passage_reason.c_str());
+              node->get_logger(), *node->get_clock(), 5000,
+              "YAstar: 通道中心线宽松快照失败，退回常规地图: %s",
+              passage_reason.c_str());
         }
       }
       std::vector<Eigen::Vector2f> candidate{
-        s, (forward ? entry_d : exit_d).cast<float>(),
-        (forward ? exit_d : entry_d).cast<float>(), g};
-      candidate.erase(std::unique(candidate.begin(), candidate.end(), [](const auto & x, const auto & y) {
-        return x.allFinite() && y.allFinite() && (x - y).squaredNorm() < 1e-10f;
-      }), candidate.end());
+          s, (forward ? entry_d : exit_d).cast<float>(),
+          (forward ? exit_d : entry_d).cast<float>(), g};
+      candidate.erase(std::unique(candidate.begin(), candidate.end(),
+                                  [](const auto &x, const auto &y) {
+                                    return x.allFinite() && y.allFinite() &&
+                                           (x - y).squaredNorm() < 1e-10f;
+                                  }),
+                      candidate.end());
       // passage_model 的目的就是保证穿洞，不再用“候选路径必须更短”把 YAstar
       // 的绕行路线选回来；仍以栅格碰撞检查作为最后一道保险。通道中心线
       // 只需避开致命格，253 的圆半径膨胀带交给控制器/PassageExecutor 复核。
-      const auto & passage_check = passage_snapshot_ready ? passage_snap : snap;
-      if (candidate.size() >= 2 && srm27_map_core::pathIsFree(passage_check, candidate, true)) {
+      const auto &passage_check = passage_snapshot_ready ? passage_snap : snap;
+      if (candidate.size() >= 2 &&
+          srm27_map_core::pathIsFree(passage_check, candidate, true)) {
         path = std::move(candidate);
         RCLCPP_DEBUG(node->get_logger(), "YAstar: passage 路径已锁定到中心线");
         break;
       }
     }
   }
-  return toPath(
-    path, costmap_ros_->getGlobalFrameID(), node->now(), orientation_mode_);
+  return toPath(path, costmap_ros_->getGlobalFrameID(), node->now(),
+                orientation_mode_);
 }
 
-}  // namespace srm27_nav_planner
+} // namespace srm27_nav_planner
 
 // 必须在 namespace 之外（与 srm27_minco_controller.cpp:2015 的写法一致）。
-PLUGINLIB_EXPORT_CLASS(srm27_nav_planner::YAstarGlobalPlanner, nav2_core::GlobalPlanner)
+PLUGINLIB_EXPORT_CLASS(srm27_nav_planner::YAstarGlobalPlanner,
+                       nav2_core::GlobalPlanner)

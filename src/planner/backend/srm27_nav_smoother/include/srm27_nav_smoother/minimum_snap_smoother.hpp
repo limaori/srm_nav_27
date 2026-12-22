@@ -97,6 +97,9 @@ private:
   float corridor_shrink_{0.0f};
   float max_speed_{3.0f};
   float max_acc_{1.0f};
+  double input_simplify_tolerance_{0.0};
+  double input_max_segment_length_{0.0};
+  double minimum_clearance_{0.0};
   /// "identity"（w=1）或 "tangent"（由相邻点求 yaw）。
   srm27_nav_common::OrientationMode orientation_mode_{
     srm27_nav_common::OrientationMode::kTangent};

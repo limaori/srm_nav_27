@@ -159,24 +159,42 @@ class MincoPlannerParams(RewrittenYaml):
             bridge["initial_xyyaw"] = [float(settings.get("map_to_odom_" + key, 0.0))
                                        for key in ("x", "y", "yaw")]
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
-        if follow.get("trajectory_source") != "topic":
+        if follow.get("plugin") != "srm27_minco_controller::MincoMpcController":
             if real or seed:
                 # RewrittenYaml 已生成临时副本，绝不改写源参数文件。
                 with open(path, "w", encoding="utf-8") as stream:
                     yaml.safe_dump(config, stream)
             return path
 
+        if follow.get("trajectory_source", "topic") != "topic":
+            raise RuntimeError("Controller-side MINCO planning was removed. Use trajectory_source=topic.")
+        follow["trajectory_source"] = "topic"
+        validator = follow.setdefault("validator", {})
+        validator.setdefault("min_piece_duration", follow.get("minco", {}).get("min_piece_duration", 0.05))
+
         planner = config.get("planner_server", {}).get("ros__parameters", {})
         grid = planner.get("GridBased", {})
         yastar_plugin = "srm27_nav_planner::YAstarGlobalPlanner"
         minco_plugin = "srm27_minco_planner::MincoPlanner"
+        # Older MINCO configurations selected Theta* while local MINCO ran in
+        # the controller. The planning-layer MINCO plugin owns a YAstar frontend.
+        if grid.get("plugin") == "nav2_theta_star_planner/ThetaStarPlanner":
+            grid = {"plugin": yastar_plugin}
+            planner["GridBased"] = grid
         if (planner.get("planner_plugins") != ["GridBased"]
                 or grid.get("plugin") not in (yastar_plugin, minco_plugin)
                 or follow.get("plugin") != "srm27_minco_controller::MincoMpcController"):
             raise RuntimeError("MINCO topic mode requires GridBased YAstar/MINCO and FollowPath MINCO/MPC")
 
         if grid["plugin"] == yastar_plugin:
-            planner["yastar"] = grid
+            # Simulation scene overrides are applied after YAstar injection,
+            # so preserve that explicit yastar section when moving the
+            # frontend under MincoPlanner instead of replacing it with the
+            # temporary GridBased table.
+            yastar_params = copy.deepcopy(grid)
+            yastar_params.update(copy.deepcopy(planner.get("yastar", {})))
+            yastar_params["plugin"] = yastar_plugin
+            planner["yastar"] = yastar_params
             grid = dict(planner.pop("MincoPlanner", {}))
             planner["GridBased"] = grid
             grid["plugin"] = minco_plugin
@@ -186,12 +204,19 @@ class MincoPlannerParams(RewrittenYaml):
         for key in (
             "base_frame", "odom_topic", "planning_horizon", "path_centering_max_displacement",
             "terminal_reached_radius", "goal_change_tolerance", "state_timeout",
-            "limits", "safety", "minco", "validator",
+            "limits", "safety", "validator",
         ):
             if key in follow:
                 grid[key] = copy.deepcopy(follow[key])
+        # Keep legacy YAML input compatible, but expose optimizer parameters
+        # only on the planning node in the generated runtime configuration.
+        minco = copy.deepcopy(follow.pop("minco", {}))
+        # Explicit planner tuning takes precedence over legacy optimizer defaults.
+        minco.update(copy.deepcopy(grid.get("minco", {})))
+        if minco:
+            grid["minco"] = minco
         grid["state_timeout"] = max(0.3, grid.get("state_timeout", 0.5))
-        grid["opt_frequency"] = follow.get("replan_frequency", 10.0)
+        grid.setdefault("opt_frequency", follow.get("replan_frequency", 10.0))
         grid["output_frame"] = follow.get("planning_frame", "odom")
         grid["follow_path_topic"] = follow.get("path_request_topic", "planning/follow_path")
         grid["trajectory_topic"] = follow.get("trajectory_topic", "planning/minco_trajectory")

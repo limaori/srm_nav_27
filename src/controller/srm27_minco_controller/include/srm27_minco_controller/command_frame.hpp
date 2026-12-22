@@ -68,6 +68,30 @@ inline Eigen::Vector2d velocityInCommandFrame(
   return _velocity_odom;
 }
 
+/// Compensate steady tracking loss only near cruise. Keep the MPC direction,
+/// fade out on a slowing or turning reference and never raise the speed limit.
+/// The controller applies acceleration and braking checks to the result.
+inline Eigen::Vector2d compensateCruiseSpeed(
+  const Eigen::Vector2d & command, const Eigen::Vector2d & future_reference, double speed_limit,
+  double feedforward)
+{
+  const double speed = command.norm();
+  if (
+    !(feedforward > 0.0) || !(speed_limit > 0.0) || !std::isfinite(speed_limit) ||
+    !std::isfinite(feedforward) || !future_reference.allFinite() ||
+    !(speed > 0.9 * speed_limit && speed < speed_limit)) {
+    return command;
+  }
+  const Eigen::Vector2d direction = command / speed;
+  const double forward = direction.dot(future_reference);
+  if (forward < 0.995 * future_reference.norm()) {
+    return command;
+  }
+  const double cruise = std::min(speed, forward) / speed_limit;
+  const double blend = std::clamp((cruise - 0.9) / 0.075, 0.0, 1.0);
+  return direction * std::min(speed_limit, speed + blend * feedforward);
+}
+
 struct PlanarCommandLimits
 {
   double speed;
@@ -113,6 +137,11 @@ Eigen::Vector2d brakingPathLimitedVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
   const Eigen::Vector2d & _velocity, double _required_clearance, double _braking_deceleration,
   double _reaction_latency);
+
+Eigen::Vector2d projectBrakingVelocity(
+  const srm27_map_core::Esdf2D & esdf, const Eigen::Vector2d & position,
+  const Eigen::Vector2d & requested, const Eigen::Vector2d & measured, double clearance,
+  double deceleration, double latency);
 
 /// Account for existing motion when limiting an approach to an obstacle.
 Eigen::Vector2d limitExecutionVelocity(

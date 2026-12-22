@@ -23,6 +23,7 @@
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_minco_core/kinematics.hpp"
+#include "srm27_minco_pipeline/local_path.hpp"
 #include "tf2/exceptions.h"
 #include "tf2/time.h"
 #include "tf2/utils.h"
@@ -145,6 +146,7 @@ void MincoPlanner::loadParameters()
   declare("planning_horizon", 3.0);
   declare("path_centering_max_displacement", 0.01);
   declare("validity_window", 1.0);
+  declare("esdf_crop_margin", 0.0);
   declare("terminal_reached_radius", 0.20);
   declare("goal_change_tolerance", 0.10);
   declare("diagnostics_period", 0.5);
@@ -215,6 +217,7 @@ void MincoPlanner::loadParameters()
   get("planning_horizon", planning_horizon_);
   get("path_centering_max_displacement", path_centering_max_displacement_);
   get("validity_window", validity_window_);
+  get("esdf_crop_margin", esdf_crop_margin_);
   get("terminal_reached_radius", terminal_reached_radius_);
   get("goal_change_tolerance", goal_change_tolerance_);
   get("diagnostics_period", diagnostics_period_);
@@ -312,6 +315,9 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
   }
   if (!(planning_horizon_ > 0.0) || !std::isfinite(planning_horizon_)) {
     return fail("planning_horizon must be positive");
+  }
+  if (!std::isfinite(esdf_crop_margin_) || esdf_crop_margin_ < 0.0) {
+    return fail("esdf_crop_margin must be finite and nonnegative");
   }
   if (!limits_.valid()) {
     return fail("limits.* must be finite and positive");
@@ -752,7 +758,20 @@ void MincoPlanner::tick()
     return;
   }
   const double esdf_begin = steadyNow();
+  if (esdf_crop_margin_ > 0.0) {
+    srm27_map_core::GridSnapshot cropped;
+    if (!srm27_minco_pipeline::cropPlanningSnapshot(
+        snapshot, path, state.position(), planning_horizon_,
+        std::max(esdf_crop_margin_, minco_config_.robot_radius +
+        minco_config_.clearance_margin + path_centering_max_displacement_), cropped))
+    {
+      return;
+    }
+    snapshot = std::move(cropped);
+  }
   const bool reuse_esdf = esdf_ && map_version == map_version_ &&
+    esdf_->originX() == snapshot.originX() && esdf_->originY() == snapshot.originY() &&
+    esdf_->sizeX() == snapshot.sizeX() && esdf_->sizeY() == snapshot.sizeY() &&
     state.sample_stamp >= esdf_->stamp() &&
     state.sample_stamp - esdf_->stamp() < 0.5 * validator_config_.map_timeout;
   if (!reuse_esdf) {
@@ -765,6 +784,14 @@ void MincoPlanner::tick()
     esdf_ = std::move(esdf);
   }
   const double esdf_ms = (steadyNow() - esdf_begin) * 1.0e3;
+  // Distance-field construction can outlast an odometry period on a fine map.
+  // Use the latest measured state for the trajectory boundary conditions. The
+  // map keeps its original timestamp and remains subject to map-age checks.
+  if (!currentState(state, map_from_odom, &reason)) {
+    RCLCPP_WARN_THROTTLE(
+      node->get_logger(), *clock_, 2000, "MincoPlanner: 建图后状态不可用: %s", reason.c_str());
+    return;
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     map_version_ = map_version;

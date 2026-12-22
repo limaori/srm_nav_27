@@ -134,6 +134,7 @@ private:
   double opt_frequency_{10.0};
   double planning_horizon_{6.0};
   double path_centering_max_displacement_{0.3};
+  double esdf_crop_margin_{0.0};
   double validity_window_{1.0};
   double terminal_reached_radius_{0.2};
   double goal_change_tolerance_{0.1};

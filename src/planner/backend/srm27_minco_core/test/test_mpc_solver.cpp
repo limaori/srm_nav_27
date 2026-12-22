@@ -758,6 +758,34 @@ TEST(MpcSolverTest, InvalidInputs_ReturnInvalidStatus)
   expect_invalid(bad_previous, reference, "previous input size");
 }
 
+TEST(MpcSolverTest, ChangingTangentWeightsAfterWarmUpMatchesColdSolve)
+{
+  auto config = productSolverConfig();
+  config.use_tangent_normal_weight = true;
+  config.q_along_track = 100.0;
+  config.q_cross_track = 1000.0;
+  config.max_linear_accel = 14.0;
+  config.use_hot_start = true;
+  srm27_minco_core::MpcSolver hot, cold;
+  ASSERT_TRUE(hot.configure(velocityModelConfig(15), config));
+  config.use_hot_start = false;
+  ASSERT_TRUE(cold.configure(velocityModelConfig(15), config));
+  ASSERT_TRUE(hot.warmUp());  // No tangent angles during warm-up.
+  srm27_minco_core::MpcInitialState state;
+  state.z0 = Eigen::Vector3d::Zero();
+  auto ref = constantReference(hot.model(), Eigen::Vector3d::Zero(), {0.01, -0.01, 0.0});
+  ref.z_ref.row(1).array() += 0.0005;
+  for (const double angle : {0.0, 0.7, 1.4, 1.4}) {
+    SCOPED_TRACE(angle);
+    ref.tangent_angle.assign(hot.model().steps(), angle);
+    srm27_minco_core::MpcSolution actual, expected;
+    ASSERT_TRUE(cold.solve(state, ref, expected)) << expected.message;
+    ASSERT_TRUE(hot.solve(state, ref, actual)) << actual.message;
+    EXPECT_LT((actual.u - expected.u).cwiseAbs().maxCoeff(), 1e-6);
+  }
+  EXPECT_TRUE(hot.lastSolveUsedHotStart());
+}
+
 TEST(MpcSolverTest, PlanarWeight_MatchesTangentNormalQuadraticForm)
 {
   const double theta = kPi / 4.0;

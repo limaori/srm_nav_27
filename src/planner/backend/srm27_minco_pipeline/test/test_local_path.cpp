@@ -55,6 +55,33 @@ pipeline::LocalPathConfig config()
 }
 }  // namespace
 
+TEST(LocalPathTest, CroppedMapPreservesCellsAndUpcomingCorner)
+{
+  std::vector<map::CellState> cells(10000, map::CellState::kFree);
+  cells[55 * 100 + 55] = map::CellState::kOccupied;
+  cells[56 * 100 + 55] = map::CellState::kUnknown;
+  map::GridSnapshot full, cropped;
+  ASSERT_TRUE(full.reset(-5, -5, .1, 100, 100, cells, 7, 42.0));
+  ASSERT_TRUE(pipeline::cropPlanningSnapshot(
+      full, {Point(-4, 0), Point(1, 0), Point(1, 4)}, Point(0, 0), 2.0, .8, cropped));
+  EXPECT_LT(cropped.cellCount(), full.cellCount() / 4);
+  EXPECT_EQ(cropped.mapVersion(), 7u);
+  EXPECT_DOUBLE_EQ(cropped.stamp(), 42.0);
+  EXPECT_EQ(cropped.cellAt(.55, .55), map::CellState::kOccupied);
+  EXPECT_EQ(cropped.cellAt(.55, .65), map::CellState::kUnknown);
+  EXPECT_EQ(cropped.cellAt(1.0, 1.0), map::CellState::kFree);
+  EXPECT_EQ(cropped.cellAt(1.0, 3.0), map::CellState::kUnknown);
+  for (int y = 0; y < cropped.sizeY(); ++y) {
+    for (int x = 0; x < cropped.sizeX(); ++x) {
+      double wx, wy;
+      cropped.cellToWorld(x, y, wx, wy);
+      EXPECT_EQ(cropped.cell(x, y), full.cellAt(wx, wy));
+    }
+  }
+  EXPECT_FALSE(pipeline::cropPlanningSnapshot(
+      full, {Point(0, 0), Point(1, 0)}, Point(0, 0), 2.0, -1.0, cropped));
+}
+
 TEST(LocalPathTest, ProjectsOntoSegmentWithoutSkippingUpcomingCorner)
 {
   auto settings = config();

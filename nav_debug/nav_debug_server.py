@@ -363,6 +363,10 @@ def _mission_meta(path):
         frame = match.group(1).strip("'\"") if match else "map"
     return count, frame
 
+def mission_default_pass_through(filename):
+    # Continuous traversal has been authorized for this mission only.
+    return filename == "rmul_slalom_waypoints.yaml"
+
 def waypoint_missions():
     entries = []
     if MISSION_DIR.is_dir():
@@ -380,6 +384,7 @@ def waypoint_missions():
                 "name": path.stem,
                 "count": count,
                 "frame_id": frame,
+                "default_pass_through": mission_default_pass_through(path.name),
             })
     return entries
 
@@ -534,7 +539,9 @@ def start_waypoint_mission(c):
     match = next((entry for entry in entries if entry["file"] == wanted), None)
     if match is None:
         raise ValueError("路径点文件不存在或不在 missions/ 中")
-    pass_through = bool(c.get("pass_through", False))
+    pass_through = c.get("pass_through", mission_default_pass_through(match["file"]))
+    if not isinstance(pass_through, bool):
+        raise ValueError("pass_through 必须是布尔值")
     script = SCRIPT / "start_waypoints.sh"
     if not script.is_file():
         raise ValueError("找不到 start_waypoints.sh")

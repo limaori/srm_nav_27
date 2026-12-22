@@ -479,6 +479,24 @@ class SimPlannerSmootherParams(RewrittenYaml):
             # 建图参数使用底盘系，不装配场地专用的导航控制器和通道插件。
             scene_config.pop("passage_model", None)
             trajectory_source = ""
+        # 场地参数先合并，车体包络与动力学继续由模型同步逻辑约束。
+        overrides = scene_config.get("navigation_overrides", {})
+        if not isinstance(overrides, dict):
+            raise ValueError("navigation_overrides must be a ROS parameter mapping")
+
+        def merge_parameters(target, values):
+            for key, value in values.items():
+                if isinstance(value, dict):
+                    if not isinstance(target.get(key), dict):
+                        target[key] = {}
+                    merge_parameters(target[key], value)
+                else:
+                    target[key] = value
+
+        if not _as_bool(context.launch_configurations.get("slam", "False")):
+            merge_parameters(config, overrides)
+        else:
+            overrides = {}
         lidar = geometry["lidar"]
         if "ign_sim_pointcloud_tool" in config:
             scan = config["ign_sim_pointcloud_tool"]["ros__parameters"]
@@ -517,6 +535,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if (not isinstance(clearance_radius, (int, float)) or not math.isfinite(clearance_radius)
                 or clearance_radius < body_radius):
             raise ValueError("navigation_clearance_radius must cover the active robot's envelope")
+        costmap_padding = scene_config.get("navigation_costmap_padding", 0.01)
+        if (not isinstance(costmap_padding, (int, float)) or not math.isfinite(costmap_padding)
+                or costmap_padding < 0.0):
+            raise ValueError("navigation_costmap_padding must be a finite nonnegative value")
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
         if "safety" in follow:
             safety = follow["safety"]
@@ -525,7 +547,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 braking_deceleration=control["sim_braking_deceleration"],
                 reaction_latency=round(control["sim_actuation_delay"] + control["sim_reaction_margin"], 9),
             )
-            radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
+            radius = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0)
+                           + costmap_padding, 6)
             if "recovery" in follow:
                 follow["recovery"].update(stuck_clearance=radius,
                                           escaped_clearance=round(radius + 0.10, 6))
@@ -533,6 +556,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 if name in config:
                     costmap = config[name][name]["ros__parameters"]
                     costmap["robot_radius"] = radius
+                    if scene_config.get("navigation_align_inflation_radius", False):
+                        inflation = costmap.get("inflation_layer", {})
+                        inflation["inflation_radius"] = max(
+                            float(inflation.get("inflation_radius", 0.0)), radius)
                     if geometry.get("cad_visuals", False) and "intensity_voxel_layer" in costmap:
                         # CAD 雷达自身已经遮罩了车体区域；若再清除膨胀后的规划足迹，会在刹车后把紧贴车体外的真实障碍擦掉。
                         costmap["intensity_voxel_layer"]["footprint_clearing_enabled"] = False
@@ -609,6 +636,16 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 merged.update(existing)
             merged["plugin"] = YASTAR_PLANNER_OVERRIDE["plugin"]
             planner["GridBased"] = merged
+            # The default YAstar table replaces legacy GridBased parameters.
+            # Reapply an explicit scene-scoped YAstar section afterward so
+            # conservative goal re-snapping settings survive that migration.
+            scene_planner = (overrides.get("planner_server", {}).get("ros__parameters", {})
+                             if isinstance(overrides, dict) else {})
+            scene_yastar = scene_planner.get("yastar", {})
+            if scene_yastar:
+                if not isinstance(scene_yastar, dict):
+                    raise ValueError("navigation_overrides planner_server.yastar must be a mapping")
+                merge_parameters(planner.setdefault("yastar", {}), scene_yastar)
 
         if use_minisnap:
             smoother = config.get("smoother_server", {}).get("ros__parameters", {})
@@ -621,12 +658,13 @@ class SimPlannerSmootherParams(RewrittenYaml):
             # 行为树没有 SmoothPath 节点时 smoother_server 根本不会被调用
             # （2026-11-16 教训），所以打开平滑器时把两份 BT 一起切到平滑版。
             bt = config.get("bt_navigator", {}).get("ros__parameters", {})
-            bt["default_nav_to_pose_bt_xml"] = (
-                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/"
-                "navigate_to_pose_w_smoothing.xml")
-            bt["default_nav_through_poses_bt_xml"] = (
-                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/"
-                "navigate_through_poses_w_smoothing.xml")
+            scene_bt = overrides.get("bt_navigator", {}).get("ros__parameters", {})
+            for key, filename in (
+                ("default_nav_to_pose_bt_xml", "navigate_to_pose_w_smoothing.xml"),
+                ("default_nav_through_poses_bt_xml", "navigate_through_poses_w_smoothing.xml"),
+            ):
+                bt[key] = scene_bt.get(
+                    key, "$(find-pkg-share srm27_nav_bringup)/nav2_bt/" + filename)
 
         if scene_config.get("passage_model"):
             configure_passage_goal_recovery(config)
@@ -1238,7 +1276,7 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "trajectory_source", default_value="",
-            description="覆盖 FollowPath 轨迹来源（internal 或 topic）",
+            description="规划层轨迹接口（仅支持 topic，留空使用默认值）",
         )
     )
     ld.add_action(DeclareLaunchArgument("gui", default_value="True"))

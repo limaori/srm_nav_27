@@ -25,6 +25,15 @@ class SimulationSceneTest(unittest.TestCase):
         self.assertEqual(selection.origin, (3.825, 8.025, 0.0))
         self.assertEqual(selection.scene.resource("world_sdf").name, "world.sdf")
 
+    def test_slalom_uses_finer_navigation_map_without_changing_tunnel(self):
+        normal = self.select(map_value="rmul_slalom")
+        self.assertTrue(normal.paired)
+        self.assertEqual(normal.map_file.name, "navigation_8mm.yaml")
+        self.assertTrue(normal.map_file.is_file())
+        tunnel = self.select(map_value="rmul_slalom_tunnel")
+        self.assertTrue(tunnel.paired)
+        self.assertEqual(tunnel.map_file.name, "rmul_slalom_tunnel.yaml")
+
     def test_legacy_world_and_explicit_lab_map(self):
         for name in ("rmuc_2025", "rmuc_2024", "rmul_2024"):
             with self.subTest(name=name):

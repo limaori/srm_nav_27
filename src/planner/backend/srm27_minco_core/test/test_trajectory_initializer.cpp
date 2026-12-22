@@ -645,8 +645,8 @@ TEST(TrajectoryInitializerTest, HighSpeedApproachSlowsBeforeBend)
   const Eigen::Vector2d head(2.0, 0.0);
   for (const double direction : {-1.0, 0.0, 1.0}) {
     ASSERT_TRUE(minco::TrajectoryInitializer::initialize(
-      {{0, 0}, {2, 0}, {direction == 0.0 ? 5.0 : 2.0, 3 * direction}},
-      head, config, guess, nullptr));
+      {{0, 0}, {2, 0}, {direction == 0.0 ? 5.0 : 2.0, 3 * direction}}, head, config, guess,
+      nullptr));
     ASSERT_FALSE(guess.speed_limits.empty());
     if (direction == 0.0) {
       EXPECT_DOUBLE_EQ(guess.speed_limits.front(), 4.0);

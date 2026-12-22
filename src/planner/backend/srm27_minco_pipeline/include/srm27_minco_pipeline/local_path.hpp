@@ -27,6 +27,13 @@ enum class LocalPathEnd { kInvalid, kGlobalGoal, kHorizon, kMapBoundary, kBlocke
 
 const char * toString(LocalPathEnd _end);
 
+/// Crop to the upcoming route and a surrounding margin, retaining every cell
+/// in the selected rectangle. The resulting map boundary remains unknown.
+bool cropPlanningSnapshot(
+  const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2d> & path,
+  const Eigen::Vector2d & position, double horizon, double margin,
+  srm27_map_core::GridSnapshot & result);
+
 /// Move interior reference points toward greater local ESDF clearance within
 /// a bounded distance. Stop at the target clearance or the ESDF ridge.
 /// Endpoints

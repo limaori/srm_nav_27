@@ -22,8 +22,7 @@
 #include "srm27_passage/passage.hpp"
 #include "tf2_ros/buffer.h"
 
-namespace srm27_nav_planner
-{
+namespace srm27_nav_planner {
 
 /// Nav2 全局规划器插件：YAstar（分层 Mask 的 A*）的包装层。
 ///
@@ -34,25 +33,23 @@ namespace srm27_nav_planner
 ///   nav2_core/include/nav2_core/global_planner.hpp
 /// 注意 Humble 的 createPlan 是**两参**（start, goal），没有较新版本的
 /// cancel_checker 第三参数；configure 的 name 为按值 std::string。
-class YAstarGlobalPlanner : public nav2_core::GlobalPlanner
-{
+class YAstarGlobalPlanner : public nav2_core::GlobalPlanner {
 public:
   YAstarGlobalPlanner() = default;
   ~YAstarGlobalPlanner() override = default;
 
   void configure(
-    const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent,
-    std::string name,
-    std::shared_ptr<tf2_ros::Buffer> tf,
-    std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros) override;
+      const rclcpp_lifecycle::LifecycleNode::WeakPtr &parent, std::string name,
+      std::shared_ptr<tf2_ros::Buffer> tf,
+      std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros) override;
 
   void cleanup() override;
   void activate() override;
   void deactivate() override;
 
-  nav_msgs::msg::Path createPlan(
-    const geometry_msgs::msg::PoseStamped & start,
-    const geometry_msgs::msg::PoseStamped & goal) override;
+  nav_msgs::msg::Path
+  createPlan(const geometry_msgs::msg::PoseStamped &start,
+             const geometry_msgs::msg::PoseStamped &goal) override;
 
 private:
   rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
@@ -79,14 +76,21 @@ private:
   float save_point_max_radius_{0.4f};
   float goal_snap_max_radius_{0.4f};
   float goal_recovery_radius_{0.0f};
+  /// Robot-center clearance from raw lethal cells, independent of inflation.
+  double minimum_clearance_{0.0};
+  srm27_map_core::GridSnapshot clearance_grid_;
+  std::uint64_t clearance_raw_version_{0};
+  std::uint64_t clearance_occupancy_version_{0};
+  struct SearchCache;
+  std::shared_ptr<SearchCache> search_cache_;
   /// "identity"（默认 w=1）或 "tangent"（由相邻路径点求 yaw）。
   srm27_nav_common::OrientationMode orientation_mode_{
-    srm27_nav_common::OrientationMode::kIdentity};
+      srm27_nav_common::OrientationMode::kIdentity};
 
   /// 打开后在每次 createPlan 末尾打印分段耗时，用于定位瓶颈（默认关闭）。
   bool debug_timing_{false};
 };
 
-}  // namespace srm27_nav_planner
+} // namespace srm27_nav_planner
 
-#endif  // SRM27_NAV_PLANNER__YASTAR_GLOBAL_PLANNER_HPP_
+#endif // SRM27_NAV_PLANNER__YASTAR_GLOBAL_PLANNER_HPP_

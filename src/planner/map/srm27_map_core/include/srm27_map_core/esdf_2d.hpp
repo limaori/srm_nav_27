@@ -96,6 +96,8 @@ public:
   int sizeX() const { return size_x_; }
   int sizeY() const { return size_y_; }
   double resolution() const { return resolution_; }
+  double originX() const { return origin_x_; }
+  double originY() const { return origin_y_; }
   double halfCellDiagonal() const { return half_cell_diagonal_; }
 
   /// \brief 查询世界坐标处的距离与梯度。

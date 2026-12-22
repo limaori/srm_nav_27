@@ -256,7 +256,8 @@ public:
     // @param start 起点
     // @param end 终点
     // @return 路径 （返回空数组表示无解）
-    std::vector<Eigen::Vector2f> search(Eigen::Vector2f start, Eigen::Vector2f end);
+    std::vector<Eigen::Vector2f> search(Eigen::Vector2f start, Eigen::Vector2f end,
+                                      bool retain_cost_map = false);
 
     // @brief 更新历史轨迹图
     // @param traj 轨迹

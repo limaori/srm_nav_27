@@ -2285,6 +2285,15 @@ function waypointStatusSummary(j) {
   return '当前没有航点任务在运行';
 }
 
+function applyMissionExecutionDefault() {
+  const file = $('waypointFile')?.value;
+  const mission = waypointApi.options?.missions?.find((m) => m.file === file);
+  const mode = $('waypointMode');
+  if (mode && !waypointIsRunning(waypointApi.status)) {
+    mode.value = mission?.default_pass_through ? 'pass_through' : 'sequential';
+  }
+}
+
 function updateWaypointFileInfo() {
   const select = $('waypointFile');
   const info = $('waypointFileInfo');
@@ -2367,6 +2376,7 @@ function fillWaypointSelect(options) {
     { '': '（请选择路径点文件）', ...labels },
   );
   select.value = options.default || '';
+  applyMissionExecutionDefault();
   updateWaypointFileInfo();
   updateWaypointButtons();
 }
@@ -2418,7 +2428,10 @@ async function openWaypointDialog() {
 }
 
 $('waypointOptions').onclick = openWaypointDialog;
-$('waypointFile').onchange = updateWaypointFileInfo;
+$('waypointFile').onchange = () => {
+  applyMissionExecutionDefault();
+  updateWaypointFileInfo();
+};
 $('waypointCancel').onclick = () => $('waypointDialog').close();
 $('waypointDialog').addEventListener('close', () => {
   if (teach.active || teach.busy) stopTeach();

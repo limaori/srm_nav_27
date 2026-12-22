@@ -67,7 +67,11 @@ srm27_minco_core::Trajectory2D repairTiming(
   for (int attempt = 0;
        attempt < kMaxRepairAttempts && best_violation > 1.0 + 1.0e-6 && scale < kMaxTimeScale;
        ++attempt) {
-    scale = std::min(kMaxTimeScale, scale * std::max(current_violation, 1.05));
+    // Near cruise speed a tiny overshoot should not stretch every segment by
+    // 5%. Try proportional corrections first, retaining coarser steps when
+    // fixed endpoint derivatives prevent convergence.
+    const double min_step = attempt < 3 ? 1.0001 : 1.05;
+    scale = std::min(kMaxTimeScale, scale * std::max(current_violation, min_step));
     srm27_minco_core::Trajectory2D repaired;
     if (
       !optimizer.rescaleDurations(original, scale, repaired) ||
@@ -236,9 +240,12 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
   // is truncated at the hard threshold and repeatedly creates invalid curves.
   const auto reference_path = improvePathClearance(
     _request.path, *_request.esdf,
-    // Keep a tracking reserve without consuming the full displacement budget.
+    // Keep the explicit vehicle safety margin plus the optimizer reserve. The
+    // previous fixed 0.10 m reserve made the narrow slalom corridor look
+    // blocked even though the hard 0.453 m clearance was feasible. That forced
+    // the controller into repeated zero-command recovery at each pole.
     path_config.required_clearance +
-    std::max(0.10, _request.minco_config.optimization_clearance_margin),
+    std::max(0.02, _request.minco_config.optimization_clearance_margin),
     std::max(
       _request.path_centering_max_displacement,
       _request.minco_config.optimization_clearance_margin));
@@ -348,12 +355,16 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
       return result;
     }
 
-    // 停车轨迹按校验器使用的反应与制动时间一起分配时长，重算后仍验证整段净空。
-    const double min_duration =
-      result.terminal_speed <= 1.0e-6 && _request.state.valid
-        ? validator_config.reaction_latency +
-            _request.state.velocity.norm() / validator_config.braking_deceleration
-        : 0.0;
+    // Both transit and stop trajectories must cover the measured state's
+    // braking time. A moving horizon also needs a real MPC prefix because it
+    // cannot use the validator's stationary extension at the endpoint.
+    const double stopping_time = _request.state.valid
+      ? validator_config.reaction_latency +
+          _request.state.velocity.norm() / validator_config.braking_deceleration
+      : 0.0;
+    const double min_duration = result.terminal_speed <= 1.0e-6
+      ? stopping_time
+      : std::max(stopping_time, validator_config.required_prefix_duration);
     trajectory = repairTiming(
       optimizer, validator, _request.limits, optimized.trajectory, min_duration, result);
     trajectory.versions = _request.versions;
@@ -368,13 +379,45 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     valid = validator.validate(
       trajectory, *_request.esdf, _request.state, _request.request_stamp, report);
     result.validation_time_ms += (steadyNow() - validation_begin) * 1.0e3;
+    // MINCO is an optimizer over soft obstacle costs. Near the slalom poles it
+    // can occasionally shave a few millimetres off the hard clearance while
+    // the initialized corridor itself remains valid. Reuse that validated
+    // initializer trajectory instead of returning a zero command and waiting
+    // for a fresh replan. The controller still performs its per-cycle ESDF
+    // braking check on the fallback trajectory.
+    if (!valid) {
+      Trajectory2D initialized;
+      if (TrajectoryInitializer::buildInitialTrajectory(guess, initialized)) {
+        initialized = repairTiming(
+          optimizer, validator, _request.limits, initialized, min_duration, result);
+        initialized.versions = trajectory.versions;
+        initialized.generated_stamp = trajectory.generated_stamp;
+        initialized.valid_after = trajectory.valid_after;
+        initialized.valid_until = trajectory.valid_until;
+        initialized.terminal_is_global_goal = trajectory.terminal_is_global_goal;
+        initialized.terminal_requires_stop = trajectory.terminal_requires_stop;
+        initialized.terminal_reason = trajectory.terminal_reason;
+        TrajectoryValidationReport initialized_report;
+        if (validator.validate(
+            initialized, *_request.esdf, _request.state, _request.request_stamp,
+            initialized_report))
+        {
+          trajectory = std::move(initialized);
+          report = initialized_report;
+          valid = true;
+          result.validation_time_ms += (steadyNow() - validation_begin) * 1.0e3;
+        }
+      }
+    }
     if (valid || trajectory.terminal_requires_stop) {
       break;
     }
 
-    // A moving endpoint is optional at the local horizon. Replan to stop
-    // there when the requested terminal velocity prevents a valid trajectory.
-    initializer_config.terminal_speed = 0.0;
+    // A moving endpoint is mandatory at an intermediate local horizon. Turning
+    // this retry into a stop trajectory made every optimizer miss produce a
+    // zero-speed hand-off at the next pole. Keep the requested transit speed
+    // and let the next cycle replan from the current state instead.
+    initializer_config.terminal_speed = clipped.terminal_speed;
     if (!TrajectoryInitializer::initialize(
           local_path, _request.state.velocity, initializer_config, guess, &reason)) {
       break;

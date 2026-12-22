@@ -680,7 +680,7 @@ import yaml
 with open(sys.argv[1], encoding="utf-8") as stream:
     config = yaml.safe_load(stream)
 follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
-print(follow.get("plugin", "missing"), follow.get("trajectory_source", "internal"))
+print(follow.get("plugin", "missing"), follow.get("trajectory_source", "topic"))
 PYEOF
 )" || exit 2
 read -r FOLLOWPATH_PLUGIN TRAJECTORY_SOURCE <<< "$FOLLOWPATH_SETTINGS"

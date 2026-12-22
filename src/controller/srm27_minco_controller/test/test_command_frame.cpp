@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,19 @@ struct CommandContinuityTestPeer
   }
 };
 }  // namespace srm27_minco_controller
+
+TEST(CommandContinuityTest, CruiseCompensationPreservesDirectionAndSpeedCap)
+{
+  using srm27_minco_controller::compensateCruiseSpeed;
+  const Eigen::Vector2d dir(0.6, 0.8);
+  const Eigen::Vector2d request = 3.96 * dir;
+  EXPECT_TRUE(compensateCruiseSpeed(request, request, 4.0, 0.065).isApprox(4.0 * dir));
+  EXPECT_TRUE(compensateCruiseSpeed(request, request, 4.0, 0.0).isApprox(request));
+  EXPECT_TRUE(compensateCruiseSpeed(request, 2.0 * dir, 4.0, 0.065).isApprox(request));
+  EXPECT_TRUE(compensateCruiseSpeed(request, {4.0, 0.0}, 4.0, 0.065).isApprox(request));
+  EXPECT_TRUE(compensateCruiseSpeed(dir, request, 4.0, 0.065).isApprox(dir));
+  EXPECT_TRUE(compensateCruiseSpeed(Eigen::Vector2d::Zero(), request, 4.0, 0.065).isZero());
+}
 
 TEST(CommandContinuityTest, StopIsTheResumeAccelerationBaseline)
 {
@@ -304,4 +318,66 @@ TEST(BrakingPathTest, CurrentMomentumAllowsAnAlreadySafeSlowerCommand)
   const auto limited = srm27_minco_controller::limitExecutionVelocity(
     esdf, Eigen::Vector2d::Zero(), command, Eigen::Vector2d(2.6, 0.0), 0.38, 7.0, 0.1);
   EXPECT_NEAR(limited.x(), 0.5, 1.0e-9);
+}
+
+TEST(BrakingPathTest, InvalidMomentumOrBrakingModelStops)
+{
+  const auto esdf = corridor(false);
+  const Eigen::Vector2d zero = Eigen::Vector2d::Zero();
+  const Eigen::Vector2d forward(1.2, 0.0);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (const double decel : {0.0, -1.0, nan}) {
+    EXPECT_TRUE(srm27_minco_controller::limitExecutionVelocity(
+                  esdf, zero, forward, forward, 0.453, decel, 0.15)
+                  .isZero());
+  }
+  EXPECT_TRUE(srm27_minco_controller::limitExecutionVelocity(
+                esdf, zero, forward, Eigen::Vector2d(nan, 0.0), 0.453, 4.949, 0.15)
+                .isZero());
+}
+
+TEST(BrakingProjectionTest, KeepTangentialMotionInAnObliqueApproach)
+{
+  const auto esdf = corridor(false);
+  const Eigen::Vector2d velocity(1.6, 0.65);
+  const auto safe = srm27_minco_controller::projectBrakingVelocity(
+    esdf, Eigen::Vector2d::Zero(), velocity, velocity, 0.38, 7.0, 0.1);
+  EXPECT_GT(safe.x(), 1.4);
+  EXPECT_LT(safe.y(), velocity.y());
+  EXPECT_LE(safe.norm(), velocity.norm() + 1.0e-9);
+  for (int i = 0; i <= 200; ++i) {
+    const Eigen::Vector2d p = safe * ((0.1 + safe.norm() / 14.0) * i / 200.0);
+    EXPECT_GE(esdf.query(p.x(), p.y()).distance, 0.38 - 1.0e-6);
+  }
+}
+
+TEST(BrakingProjectionTest, FullBrakingRayStaysInsideBlockedCorridor)
+{
+  const auto esdf = corridor(true);
+  const Eigen::Vector2d forward(3.0, 0.0);
+  const auto safe = srm27_minco_controller::projectBrakingVelocity(
+    esdf, Eigen::Vector2d::Zero(), forward, forward, 0.38, 7.0, 0.1);
+  EXPECT_GT(safe.x(), 0.0);
+  EXPECT_LT(safe.norm(), forward.norm());
+  for (int i = 0; i <= 200; ++i) {
+    const Eigen::Vector2d p = safe * ((0.1 + safe.norm() / 14.0) * i / 200.0);
+    EXPECT_GE(esdf.query(p.x(), p.y()).distance, 0.38 - 1.0e-6);
+  }
+}
+
+TEST(BrakingProjectionTest, NoSpeedFloorAndInvalidInputsStop)
+{
+  using Vector = Eigen::Vector2d;
+  const auto esdf = corridor(false);
+  const Vector zero = Vector::Zero();
+  const Vector v(0.25, 0);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  using srm27_minco_controller::projectBrakingVelocity;
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, v, v, 0.38, 7.0, 0.1).isApprox(v));
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, zero, v, 0.38, 7.0, 0.1).isZero());
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, v, v, nan, 7.0, 0.1).isZero());
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, v, v, 0.38, 0.0, 0.1).isZero());
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, v, v, 0.38, 7.0, nan).isZero());
+  EXPECT_TRUE(projectBrakingVelocity(esdf, zero, v, Vector(nan, 0), 0.38, 7.0, 0.1).isZero());
+  EXPECT_TRUE(projectBrakingVelocity(esdf, Vector(5, 0), v, v, 0.38, 7.0, 0.1).isZero());
 }

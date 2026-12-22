@@ -14,10 +14,104 @@ velocity:
   odom_topic: odometry
   command_timeout: 2.0
   publish_rate: 200.0
-navigation_map: ../rmul_slalom.yaml
+navigation_map: navigation_8mm.yaml
 trajectory_source: topic
 map_to_odom:
   x: 2.0
   y: 1.5
   yaw: 0.0
 terrain_vehicle_height: 0.246
+navigation_costmap_padding: 0.0
+navigation_align_inflation_radius: false
+navigation_overrides:
+  bt_navigator:
+    ros__parameters:
+      default_nav_through_poses_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_slalom.xml
+  controller_server:
+    ros__parameters:
+      general_goal_checker:
+        xy_goal_tolerance: 0.18
+      FollowPath:
+        planning_horizon: 3.85
+        safety:
+          clearance_margin: 0.02
+          project_braking_velocity: true
+        mpc:
+          prediction_steps: 12
+          command_lookahead: 0.1
+          use_tangent_normal_weight: true
+          q_along_track: 4.0
+          q_cross_track: 235.0
+          r_translation: 1.0
+          speed_polygon_sides: 24
+          cruise_feedforward: 0.065
+        recovery:
+          escape_speed: 0.2
+        state:
+          velocity_filter_alpha: 1.0
+        esdf_crop_margin: 0.75
+        esdf_crop_horizon: 4.15
+  global_costmap:
+    global_costmap:
+      ros__parameters:
+        resolution: 0.008
+        footprint_padding: 0.0
+        inflation_layer:
+          inflation_radius: 0.3
+  local_costmap:
+    local_costmap:
+      ros__parameters:
+        width: 9
+        height: 9
+        resolution: 0.008
+        footprint_padding: 0.0
+        inflation_layer:
+          inflation_radius: 0.3
+  planner_server:
+    ros__parameters:
+      yastar:
+        goal_recovery_radius: 0.15
+        minimum_clearance: 0.453
+        cost_inflate_radius: 0.04
+        simplify_epsilon: 0.02
+      MincoPlanner:
+        planning_horizon: 3.85
+        path_centering_max_displacement: 0.2
+        minco:
+          nominal_piece_duration: 0.12
+          min_piece_duration: 0.04
+          max_piece_duration: 0.35
+          min_pieces: 2
+          max_pieces: 24
+          w_jerk: 0.0
+          w_time: 320.0
+          w_obstacle: 24000.0
+          w_reference: 5200.0
+          w_acceleration: 300.0
+          optimization_clearance_margin: 0.055
+          resample_step: 0.05
+          turn_angle_deadzone: 0.15
+          turn_angle_saturation: 0.5
+          min_turn_vel: 2.06
+          min_turn_vel_ratio: 0.0
+          decay_power: 5.0
+          corner_chord_window: 0.52
+          terminal_speed: 2.1
+          w_velocity: 390.0
+          max_iterations: 75
+          soft_hinge_beta: 28.0
+        opt_frequency: 15.0
+        esdf_crop_margin: 1.5
+        use_warm_start: false
+  smoother_server:
+    ros__parameters:
+      minimum_snap_smoother:
+        plugin: srm27_nav_smoother::MinimumSnapSmoother
+        max_speed: 4.0
+        max_acc: 14.0
+        input_simplify_tolerance: 0.015
+        input_max_segment_length: 1.2
+        minimum_clearance: 0.453
+        max_corridor_range: 0.085
+        strict_collision: true
+        collision_iter: 8

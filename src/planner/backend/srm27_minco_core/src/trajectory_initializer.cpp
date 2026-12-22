@@ -261,8 +261,8 @@ bool TrajectoryInitializer::initialize(
   constexpr double kApproachDecel = 2.5;  // m/s²
   const double approach_decel = std::min(_config.max_brake, kApproachDecel);
   for (std::size_t i = sample_count - 1; i > 0; --i) {
-    const double reachable = std::sqrt(
-      speed_limit[i] * speed_limit[i] + 2.0 * approach_decel * segment_length[i - 1]);
+    const double reachable =
+      std::sqrt(speed_limit[i] * speed_limit[i] + 2.0 * approach_decel * segment_length[i - 1]);
     speed_limit[i - 1] = std::min(speed_limit[i - 1], reachable);
   }
 

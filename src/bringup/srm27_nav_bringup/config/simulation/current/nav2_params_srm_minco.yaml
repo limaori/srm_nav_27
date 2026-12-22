@@ -498,7 +498,7 @@ controller_server:
         max_sample_gap: 0.20                            # 差分速度可用的最大采样间隔（秒）
         max_position_jump: 0.75                         # 位置跳变阈值（米），超过按定位重置
         max_yaw_jump: 1.20                              # 航向跳变阈值（弧度）
-        velocity_filter_alpha: 0.35                     # 速度一阶低通系数（0 表示关闭）
+        velocity_filter_alpha: 0.35                     # 当前采样权重，1 表示关闭低通，0 保持初始速度
 
       minco:                                            # MINCO 优化器
         polynomial_order: 5                             # 只支持五次多项式

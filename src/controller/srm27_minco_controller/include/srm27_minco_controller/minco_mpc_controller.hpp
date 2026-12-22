@@ -45,34 +45,25 @@
 #include "srm27_minco_controller/state_adapter.hpp"
 #include "srm27_minco_controller/terminal_stop.hpp"
 #include "srm27_minco_controller/yaw_policy.hpp"
-#include "srm27_minco_core/minco_optimizer.hpp"
 #include "srm27_minco_core/mpc_solver.hpp"
 #include "srm27_minco_core/recovery_decider.hpp"
-#include "srm27_minco_core/replan_manager.hpp"
 #include "srm27_minco_core/tracking_reference.hpp"
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 #include "srm27_minco_pipeline/localization_gate.hpp"
-#include "srm27_minco_pipeline/planning_worker.hpp"
 #include "srm27_passage/passage_executor.hpp"
 
 namespace srm27_minco_controller
 {
-
-// MINCO 前端流水线（2026-11-26 抽到 srm27_minco_pipeline，规划器与控制器共用）。
-using srm27_minco_pipeline::PlanningRequest;
-using srm27_minco_pipeline::PlanningResult;
-using srm27_minco_pipeline::PlanningWorker;
 
 /// \brief MINCO + MPC 的 Nav2 `FollowPath` 控制器插件。
 ///
 /// 结构（方案 §4.1、§4.3）：
 ///  * 控制线程（`computeVelocityCommands`）：取一致状态、维护地图快照与距离场、做
 ///    轨迹复验、构造跟踪参考、求解 MPC、校验并返回车体系 `TwistStamped`。
-///  * 后台线程（`PlanningWorker`）：前端初值 + 两阶段 MINCO + 独立轨迹验证，只产出
-///    不可变轨迹快照，不发布任何速度。
+///  * 轨迹通过规划层话题输入，MINCO 优化仅由规划层执行。
 ///  * 唯一速度出口是 Nav2 标准返回路径；插件不直连串口、Gazebo 或 mux。
 class MincoMpcController : public nav2_core::Controller
 {
@@ -107,7 +98,7 @@ private:
 
   /// \brief 构造轨迹校验器配置。
   ///
-  /// 控制周期内的复验（`validator_`）与后台工作线程使用**同一份**配置，
+  /// 控制周期内的复验使用安全配置，
   /// 只有速度/加速度上限按当前有效约束覆盖。
   srm27_minco_core::TrajectoryValidatorConfig makeValidatorConfig() const;
 
@@ -115,18 +106,12 @@ private:
   void refreshMap(double _stamp);
   void inhibitSpin();
 
-  /// \brief 依据重规划策略提交一次后台规划请求。
-  void requestReplan(
-    const srm27_minco_core::State2D & _state, const PlanarCommandLimits & _planar,
-    double _now_stamp, double _now_steady);
-
   bool publishExternalRequestIfDue(const PlanarCommandLimits & planar);
-  /// \brief 取回并提交后台规划结果。
+  /// \brief 校验并提交规划层通过话题发布的轨迹。
   ///
   /// `_state` 只用于规划失败时的脱困分诊（读自身净空），不参与轨迹提交。
   void refreshExternalTrajectory(
     const srm27_minco_core::State2D & state, double now_stamp, const PlanarCommandLimits & planar);
-  void harvestPlanningResult(const State2D & _state, double _now_stamp);
 
   /// \brief 把里程计坐标系下的路径转换到规划坐标系。
   bool updatePathInPlanningFrame(double _now_stamp, std::string * _reason);
@@ -134,7 +119,8 @@ private:
   /// \brief 轨迹作废（新目标、取消、限速收紧、定位重置、失活）。
   void invalidateTrajectory(const std::string & _reason, double _now_stamp);
 
-  /// \brief 自转请求进线（阶段二小陀螺）：`kSpin` 模式下把新鲜请求喂给航向策略，
+  /// \brief 自转请求进线（阶段二小陀螺）：`kSpin`
+  /// 模式下把新鲜请求喂给航向策略，
   ///   超时视为撤回；其余模式只更新诊断，不触碰策略。
   void refreshSpinRequest();
 
@@ -158,10 +144,8 @@ private:
     const rclcpp_lifecycle::LifecycleNode::SharedPtr & _node, const ControllerDiagnostics & _diag,
     double _now_stamp);
 
-  /// \brief 从已提交轨迹提取热启动初值。
-  void updateWarmStart(const srm27_minco_core::Trajectory2D & _trajectory);
-
-  // === 脱困（迁移自 navi_minco_bit 的 RecoverServer + MincoFsm::RECOVERING） ===
+  // === 脱困（迁移自 navi_minco_bit 的 RecoverServer + MincoFsm::RECOVERING）
+  // ===
 
   /// \brief 汇报一次规划失败，达标即进入脱困并算出逃逸速度。
   ///
@@ -225,22 +209,16 @@ private:
   /// \brief 自转请求新鲜窗口（秒）：超时未更新按"撤回请求"处理（车停止自转）。
   double spin_request_timeout_{0.25};
   double replan_frequency_{10.0};
-  double planning_horizon_{2.0};
-  /// \brief 局部参考路径向高净空侧预推的最大位移（m）。
-  ///
-  /// 全局膨胀层与局部 ESDF 在窄道里可能相差一格甚至更多；只挪 1 cm 时
-  /// 路径仍贴着硬阈值，随后在裁剪/校验处被反复判死。实车窄道可放大到
-  /// 0.10，仿真/默认保持旧行为 0.01。
-  double path_centering_max_displacement_{0.01};
-  double planning_deadline_ms_{30.0};
   double state_timeout_{0.10};
   double map_timeout_{0.30};
+  double esdf_crop_margin_{0.0};
+  double esdf_crop_horizon_{3.0};
   double trajectory_max_age_{0.30};
-  int polynomial_order_{5};
-  bool two_stage_optimization_{true};
   bool two_pass_reference_{false};
   bool stop_rotation_on_goal_{true};
+  bool project_braking_velocity_{false};
   double command_lookahead_{0.0};
+  double cruise_feedforward_{0.0};
   double qp_deadline_ms_{5.0};
   int prediction_steps_{30};
   double prediction_dt_{0.02};
@@ -255,18 +233,22 @@ private:
   double state_velocity_filter_alpha_{0.35};
   double diagnostics_period_{0.5};
   double build_grace_period_{1.0};
-  /// \brief 有效制动减速度（m/s^2）；<=0 表示退化为使用 `limits.max_linear_accel`。
+  /// \brief 有效制动减速度（m/s^2）；<=0 表示退化为使用
+  /// `limits.max_linear_accel`。
   ///
   /// 这个量直接决定"轨迹有效前缀必须覆盖多长才能停车"：取小了会把所有候选轨迹判死
   /// （0.5 m/s 时要求 1.77 s 还能过，1.5 m/s 时要求 5.1 s 就必然失败），
-  /// 所以必须显式配置并来自实测，而不是沿用优化器里的加速度上限（方案 §6.1、§10 P5）。
+  /// 所以必须显式配置并来自实测，而不是沿用优化器里的加速度上限（方案 §6.1、§10
+  /// P5）。
   double braking_deceleration_{0.0};
   double narrow_linear_speed_{0.0};
   /// \brief 有效反应延迟（s）；<=0 表示退化为使用 `state_timeout`。
   ///
-  /// 与 `state_timeout` 拆开是实车暴露出来的硬需求：`state_timeout` 必须不小于里程计
-  /// 到达周期（实车 10 Hz -> 0.25 s），而"从下发命令到车真正动起来"只有 0.1 s 量级。
-  /// 两者混用时终点短轨迹会被一律拒绝（2026-10-09 实车日志 "有效前缀=0.2611s 需要=0.6s"）。
+  /// 与 `state_timeout` 拆开是实车暴露出来的硬需求：`state_timeout`
+  /// 必须不小于里程计 到达周期（实车 10 Hz -> 0.25
+  /// s），而"从下发命令到车真正动起来"只有 0.1 s 量级。
+  /// 两者混用时终点短轨迹会被一律拒绝（2026-10-09 实车日志 "有效前缀=0.2611s
+  /// 需要=0.6s"）。
   double reaction_latency_{0.0};
   /// \brief 判定"已到达路径终点"的距离半径（m）。
   double terminal_reached_radius_{0.20};
@@ -283,8 +265,9 @@ private:
   // --- 脱困参数（`recovery.*`） ---
   //
   // 判定语义与阈值迁移自 navi_minco_bit 的 `MincoPlanner.recovery_server.*`；
-  // 参考实现里硬编码在 FSM 里的 0.25 / 0.40 两个分诊与成功阈值在这里也变成了参数，
-  // 因为本工作区没有那层 FSM，没有别的地方能承载它们。
+  // 参考实现里硬编码在 FSM 里的 0.25 / 0.40
+  // 两个分诊与成功阈值在这里也变成了参数， 因为本工作区没有那层
+  // FSM，没有别的地方能承载它们。
   /// \brief 连续规划失败多少次才允许进入脱困。
   int recovery_fail_threshold_{5};
   /// \brief 两次脱困之间的最小间隔（s）。
@@ -316,23 +299,24 @@ private:
   YawPolicy yaw_policy_{};
   /// \brief 终点急停：一进入目标检查器的成功区域就立即输出零速，不再追踪末点。
   TerminalStop terminal_stop_{};
-  PlanningWorker worker_{};
   srm27_minco_core::MpcModel mpc_model_{};
   srm27_minco_core::MpcSolver mpc_solver_{};
   srm27_minco_core::MpcSolverConfig mpc_config_{};
   srm27_minco_core::TrackingReferenceBuilder reference_builder_{};
   srm27_minco_core::TrajectoryValidator validator_{};
-  srm27_minco_core::ReplanManager replan_manager_{};
-  /// \brief 脱困判定 / 脱困方向规划 / 脱困成功判定（迁移自 navi_minco_bit 的 RecoverServer）。
+  /// \brief 脱困判定 / 脱困方向规划 / 脱困成功判定（迁移自 navi_minco_bit 的
+  /// RecoverServer）。
   srm27_minco_core::RecoveryDecider recovery_decider_{};
-  srm27_minco_core::MincoOptimizerConfig minco_config_{};
-  srm27_minco_core::TrajectoryInitializer::Config initializer_config_{};
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double robot_radius_{0.0};
+  double clearance_margin_{0.0};
+  double validator_min_piece_duration_{0.05};
   double esdf_footprint_offset_{0.0};
   srm27_minco_core::TrackingReferenceConfig reference_config_{};
 
   // 运行状态
-  // Only instantiated for the explicit ordinary-navigation simulation experiment.
+  // Only instantiated for the explicit ordinary-navigation simulation
+  // experiment.
   using Gate = srm27_minco_pipeline::LocalizationGate;
   struct GuardSession
   {
@@ -358,7 +342,7 @@ private:
   std::uint64_t trajectory_id_{0};
 
   std::shared_ptr<const srm27_minco_core::Trajectory2D> trajectory_{};
-  std::string trajectory_source_{"internal"};
+  std::string trajectory_source_{"topic"};
   std::string trajectory_topic_{"planning/minco_trajectory"};
   std::string path_request_topic_{"planning/follow_path"};
   srm27_minco_interfaces::msg::MincoPathRequest path_request_;
@@ -377,10 +361,6 @@ private:
   double last_full_revalidation_stamp_{0.0};
   /// \brief 上次复验之后地图是否变化过（只用于诊断与节流判断）。
   bool map_changed_since_validation_{false};
-
-  std::vector<Eigen::Vector2d> warm_inner_points_{};
-  std::vector<double> warm_durations_{};
-  bool has_warm_start_{false};
 
   Eigen::VectorXd previous_applied_input_{};
   bool has_previous_input_{false};

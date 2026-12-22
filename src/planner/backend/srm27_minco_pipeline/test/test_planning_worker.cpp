@@ -160,6 +160,27 @@ TEST(PlanningWorkerTest, LowSpeedHorizonWithFixedNonzeroBoundaryUsesFeasibleTimi
   EXPECT_LE(result.max_acceleration, 1.02);
 }
 
+TEST(PlanningWorkerTest, MovingHorizonCoversBrakingTimeWithoutAddingAStop)
+{
+  auto input = request(5.0);
+  input.local_path_horizon = 3.0;
+  input.state.velocity = Eigen::Vector2d(3.8, 0.0);
+  input.limits.max_linear_speed = 4.0;
+  input.limits.max_linear_accel = 14.0;
+  input.initializer_config.terminal_speed = 1.2;
+  input.validator_config.reaction_latency = 0.10;
+  input.validator_config.braking_deceleration = 5.0;
+  input.minco_config.w_jerk = 0.0;
+  input.minco_config.w_time = 100.0;
+  const auto result = runPlan(input);
+  ASSERT_TRUE(result.success) << result.status << ": " << result.reason;
+  EXPECT_GE(result.trajectory.totalDuration() + 1.0e-6, 0.86);
+  EXPECT_NEAR(result.trajectory.startVelocity().x(), 3.8, 1.0e-6);
+  EXPECT_NEAR(result.trajectory.endVelocity().norm(), 1.2, 1.0e-6);
+  EXPECT_FALSE(result.trajectory.terminal_requires_stop);
+  EXPECT_TRUE(result.validation.coverage_ok);
+}
+
 TEST(PlanningWorkerTest, VeryLowSpeedCanReachAStopWithinLimits)
 {
   auto input = request(2.5);

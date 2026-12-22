@@ -15,7 +15,7 @@ velocity:
   command_timeout: 2.0
   publish_rate: 200.0
 navigation_map: ../rmul_slalom_tunnel.yaml
-trajectory_source: internal
+trajectory_source: topic
 map_to_odom:
   x: 2.0
   y: 1.5
