@@ -600,6 +600,50 @@ def test_scene_overrides_are_ignored_for_mapping():
         assert "scene_test_marker" not in planner.get("yastar", {})
 
 
+def test_mesh_swept_circle_covers_dongshao_visual_and_collision_geometry():
+    import math
+    import numpy as np
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.dongshao_runtime import cad_transforms, vertices
+
+    module = _load_launch_module()
+    for mode in ("normal", "passage"):
+        geometry = load_geometry(model="dongshao", dongshao_mode=mode)
+        collision = geometry["collision"]
+        radius = collision["mesh_swept_radius"]
+        cad = geometry["dongshao"]["cad"]
+        frames = cad_transforms(cad, geometry["dongshao"]["positions"])
+        pivot = np.array(cad["joints"]["gimbal_yaw"]["xyz"][:2])
+        for name, link in cad["links"].items():
+            points = np.concatenate([vertices(link["collision_mesh"])] + [
+                vertices(visual["mesh"]) for visual in link["visuals"]])
+            points = (points @ frames[name][:3, :3].T + frames[name][:3, 3])[:, :2]
+            if name == "base_link" or name.startswith("wheel_"):
+                assert np.linalg.norm(points, axis=1).max() <= radius
+            else:
+                # Every yaw-bearing angle, including extrema between samples,
+                # is covered by the sum-of-radii bound used in the model.
+                assert np.linalg.norm(points - pivot, axis=1).max() + np.linalg.norm(pivot) <= radius
+                for yaw in np.linspace(-math.pi, math.pi, 13):
+                    rotation = np.array([[math.cos(yaw), -math.sin(yaw)],
+                                         [math.sin(yaw), math.cos(yaw)]])
+                    assert np.linalg.norm((points - pivot) @ rotation.T + pivot, axis=1).max() <= radius
+        scene = module._scene_for_robot({"navigation_use_mesh_envelope": True}, geometry)
+        assert scene["navigation_clearance_radius"] == radius
+        assert module._scene_for_robot({}, geometry)["navigation_clearance_radius"] == collision["envelope_radius"]
+
+
+def test_mesh_envelope_requires_supported_geometry():
+    import pytest
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    with pytest.raises(ValueError, match="verified swept mesh"):
+        module._scene_for_robot({"navigation_use_mesh_envelope": True}, load_geometry(model="legacy"))
+    with pytest.raises(ValueError, match="boolean"):
+        module._scene_for_robot({"navigation_use_mesh_envelope": "true"}, load_geometry(model="dongshao"))
+
+
 def _run_all():
     failures = 0
     for name, function in sorted(globals().items()):

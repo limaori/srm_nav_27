@@ -7,7 +7,7 @@ It subscribes to the navigation stack's public topics and periodically writes:
   .nav_debug/live-map.json  latest OccupancyGrid (values packed as base64)
 """
 from __future__ import annotations
-import base64, copy, hashlib, importlib, json, math, os, re, sys, time
+import array, base64, copy, hashlib, importlib, json, math, os, re, sys, time
 from pathlib import Path
 
 import rclpy
@@ -678,7 +678,15 @@ class LiveCollector(Node):
         values = msg.data
         if width <= 0 or height <= 0 or len(values) != width * height:
             return None
-        packed = bytes((int(v) & 0xFF) for v in values)
+        # ROS OccupancyGrid stores signed int8 values in an array. Copy its
+        # byte buffer directly to avoid a Python loop over up to 900,000 cells.
+        try:
+            if isinstance(values, array.array):
+                packed = memoryview(values).cast("B").tobytes()
+            else:
+                packed = bytes((int(v) & 0xFF) for v in values)
+        except (TypeError, ValueError):
+            packed = bytes((int(v) & 0xFF) for v in values)
         return {
             **self.grid_geometry(msg),
             "values_b64": base64.b64encode(packed).decode("ascii"),

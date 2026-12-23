@@ -440,6 +440,7 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(0 < sample[2] <= sample[3])
 
     def test_costmap_motion_and_picks(self):
+        import array
         from geometry_msgs.msg import PointStamped, PoseStamped
         from nav_msgs.msg import OccupancyGrid
         collector = object.__new__(live.LiveCollector)
@@ -456,6 +457,11 @@ class CollectorTests(unittest.TestCase):
         grid.info.origin.position.x = 1.0
         self.assertNotEqual(first, collector.grid_signature(collector.grid_payload(grid)))
         self.assertNotIn('values_b64', collector.grid_geometry(grid))
+        grid.info.width = 256
+        grid.info.height = 1
+        grid.data = array.array('b', range(-128, 128))
+        payload = collector.grid_payload(grid)
+        self.assertEqual(base64.b64decode(payload['values_b64']), bytes(range(128, 256)) + bytes(range(128)))
 
     def test_map_snapshot_carries_only_fresh_slam_transform(self):
         from nav_msgs.msg import OccupancyGrid

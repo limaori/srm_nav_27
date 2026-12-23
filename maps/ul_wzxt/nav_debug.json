@@ -1,1 +1,1 @@
-{"mode": "real", "world": "rmul_2027", "robot_model": "legacy", "dongshao_mode": "normal", "mapping_frontend": "point_lio", "map_from_odom": [0.03016615589674221, -0.008588284428710501, -0.004301208745501045]}
+{"mode":"sim","world":"ul_wzxt","robot_model":"dongshao","dongshao_mode":"normal","mapping_frontend":"point_lio","map_from_odom":[0.03016615589674221,-0.008588284428710501,-0.004301208745501045]}

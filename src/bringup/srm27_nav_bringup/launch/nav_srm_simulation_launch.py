@@ -121,9 +121,15 @@ def _scene_for_robot(scene, geometry):
     """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
     config = dict(scene)
     collision = geometry["collision"]
+    mesh_envelope = config.get("navigation_use_mesh_envelope", False)
+    if not isinstance(mesh_envelope, bool):
+        raise ValueError("navigation_use_mesh_envelope must be a boolean")
+    if mesh_envelope and "mesh_swept_radius" not in collision:
+        raise ValueError("The active model has no verified swept mesh envelope")
+    body_radius = collision["mesh_swept_radius"] if mesh_envelope else collision["envelope_radius"]
     if "dongshao" in geometry:
         config["navigation_clearance_radius"] = max(
-            config.get("navigation_clearance_radius", 0.0), collision["envelope_radius"])
+            config.get("navigation_clearance_radius", 0.0), body_radius)
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
@@ -530,7 +536,9 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if fake is not None:
             fake["actuation_delay"] = control["sim_actuation_delay"]
         collision = geometry["collision"]
-        body_radius = collision["envelope_radius"]
+        body_radius = (collision["mesh_swept_radius"]
+                       if scene_config.get("navigation_use_mesh_envelope", False)
+                       else collision["envelope_radius"])
         clearance_radius = scene_config.get("navigation_clearance_radius", body_radius)
         if (not isinstance(clearance_radius, (int, float)) or not math.isfinite(clearance_radius)
                 or clearance_radius < body_radius):
@@ -542,6 +550,16 @@ class SimPlannerSmootherParams(RewrittenYaml):
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
         if "safety" in follow:
             safety = follow["safety"]
+            # A paired simulation scene may provide a model-specific clearance
+            # margin.  Keep the profile default for existing scenes, while
+            # allowing a physically tight course to use the exact CAD envelope
+            # when its waypoints were designed for that envelope.
+            scene_margin = scene_config.get("navigation_clearance_margin")
+            if scene_margin is not None:
+                if (not isinstance(scene_margin, (int, float)) or
+                        not math.isfinite(scene_margin) or scene_margin < 0.0):
+                    raise ValueError("navigation_clearance_margin must be a finite nonnegative value")
+                safety["clearance_margin"] = float(scene_margin)
             safety.update(
                 robot_radius=clearance_radius,
                 braking_deceleration=control["sim_braking_deceleration"],

@@ -310,10 +310,14 @@ def _default_zloc_map(map_name):
     if not map_name:
         return ""
     bundles = _zloc_bundle_paths()
-    candidates = [map_name]
+    # 仿真场景可以显式绑定与当前 world.sdf 同源的先验包。优先使用场景绑定，
+    # 再回退到同名包，避免 real/sim 两个同名包时调试台悄悄选错。
     scene_bundle = _scene_zloc_bundle(map_name)
-    if scene_bundle and scene_bundle not in candidates:
+    candidates = []
+    if scene_bundle:
         candidates.append(scene_bundle)
+    if map_name not in candidates:
+        candidates.append(map_name)
     for name in candidates:
         try:
             rel = _rel_asset((BUNDLE_DIR / name).resolve())
@@ -364,8 +368,8 @@ def _mission_meta(path):
     return count, frame
 
 def mission_default_pass_through(filename):
-    # Continuous traversal has been authorized for this mission only.
-    return filename == "rmul_slalom_waypoints.yaml"
+    # Timed slalom courses should default to continuous waypoint traversal.
+    return filename in {"rmul_slalom_waypoints.yaml", "ul_wzxt_waypoints.yaml"}
 
 def waypoint_missions():
     entries = []
@@ -542,6 +546,9 @@ def start_waypoint_mission(c):
     pass_through = c.get("pass_through", mission_default_pass_through(match["file"]))
     if not isinstance(pass_through, bool):
         raise ValueError("pass_through 必须是布尔值")
+    backtrack_guard = c.get("backtrack_guard", True)
+    if not isinstance(backtrack_guard, bool):
+        raise ValueError("backtrack_guard 必须是布尔值")
     script = SCRIPT / "start_waypoints.sh"
     if not script.is_file():
         raise ValueError("找不到 start_waypoints.sh")
@@ -549,6 +556,8 @@ def start_waypoint_mission(c):
     argv = [str(script), "--file", str(target)]
     if pass_through:
         argv.append("--pass-through")
+        if not backtrack_guard:
+            argv.append("--no-backtrack-guard")
     with waypoint_lock:
         _refresh_waypoint_locked()
         if waypoint_proc is not None:
@@ -797,6 +806,11 @@ def build_command(c):
                     "Z-Localization 先验约束需要选择有效的先验地图包"
                     "（目录需含 keyframes.txt、clouds/、sc_descriptors.bin）")
             argv += ["--zloc-prior", "--zloc-map", str(zloc_map)]
+            # 允许调试台在保留先验开关的同时只用先验建立初始 map->odom。
+            # 运动阶段由 ZLIO 连续传播，避免仿真场景与三维先验细节不完全一致时
+            # 先验周期性重定位到错误关键帧。回环开关仍按 optimization 单独透传。
+            if c.get("zloc_prior_initialization_only", False):
+                argv.append("--zloc-prior-once")
         if optimization in {"loop", "prior_loop"}: argv += ["--zloc-loop"]
         if optimization == "uwb": argv += ["--zloc-uwb"]
     else:

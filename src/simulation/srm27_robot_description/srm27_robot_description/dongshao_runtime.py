@@ -93,6 +93,7 @@ def adapt_geometry(cad, mode):
     pivot = np.array(cad['joints']['gimbal_yaw']['xyz'])
     clouds = []
     swept_radius = 0.0
+    mesh_swept_radius = 0.0
     for name, link in cad['links'].items():
         points = np.concatenate([vertices(v['mesh']) for v in link['visuals']])
         world = points @ frames[name][:3, :3].T + frames[name][:3, 3]
@@ -101,6 +102,17 @@ def adapt_geometry(cad, mode):
         radius = (np.linalg.norm(world[:, :2], axis=1).max() if name == 'base_link' or name.startswith('wheel_')
                   else np.linalg.norm(world[:, :2] - pivot[:2], axis=1).max() + np.linalg.norm(pivot[:2]))
         swept_radius = max(swept_radius, float(radius))
+        # Include both rendered and simulated collision geometry. Rotation about
+        # the yaw bearing is bounded with the triangle inequality, so this
+        # circle covers every bearing angle without the extra AABB corners.
+        collision_points = vertices(link['collision_mesh'])
+        collision_world = collision_points @ frames[name][:3, :3].T + frames[name][:3, 3]
+        mesh_world = np.concatenate((world[:, :2], collision_world[:, :2]))
+        mesh_radius = (np.linalg.norm(mesh_world, axis=1).max()
+                       if name == 'base_link' or name.startswith('wheel_')
+                       else np.linalg.norm(mesh_world - pivot[:2], axis=1).max()
+                       + np.linalg.norm(pivot[:2]))
+        mesh_swept_radius = max(mesh_swept_radius, float(mesh_radius))
     all_points = np.concatenate(clouds)
     height = math.ceil(float(all_points[:, 2].max()) * 1000) / 1000
     base = cad['links']['base_link']
@@ -147,6 +159,7 @@ def adapt_geometry(cad, mode):
         offset = -(low + high) / 2
         passage_size[1] = high - low
     config['collision'].update(overall_height=height, terrain_vehicle_height=height,
+        mesh_swept_radius=math.ceil(mesh_swept_radius*1000)/1000,
         envelope_radius=math.ceil(max(swept_radius,
             float(np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))),
             radius)*1000)/1000,
