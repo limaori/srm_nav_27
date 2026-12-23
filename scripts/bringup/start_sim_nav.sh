@@ -189,7 +189,7 @@
 #   - 地图与参数文件一律使用绝对路径; 地图可直接给名字, 依次在
 #     src/bringup/srm27_nav_bringup/map/simulation/ 与工作空间根目录 maps/
 #     (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml) 下解析, 找不到会列出全部可用地图。
-#   - 每个标签页都会先 source 工作空间的 install/setup.bash。
+#   - 启动入口先清理环境；子 shell 再 source 工作空间的 install/local_setup.bash。
 #   - 控制清单：导航速度 cmd_vel_nav_fake → cmd_vel_nav_body、执行命令 cmd_vel_sim、
 #     小陀螺请求 rotation_cmd; 诊断在 /<ns>/diagnostics。
 # =============================================================
@@ -200,6 +200,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 WS_DIR="${SRM27_WS_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 DATA_DIR="${SRM27_DATA_DIR:-$HOME/srm_nav_27_data}"
+
+# The debug dashboard may inherit ~/.bashrc overlays from another workspace.
+# Remove those before resolving dependencies so same-named runtime packages
+# (especially fake_vel_transform) always come from this workspace.
+# shellcheck source=../setup/env_srm27.sh
+set +u
+source "$WS_DIR/scripts/setup/env_srm27.sh"
+set -u
 
 # ---------- 环境消毒 ----------
 # MVS SDK 自带的旧 libusb 会抢在系统 libusb 前被 PCL 加载，导致
@@ -541,7 +549,7 @@ fi
 # 这里在启动前逐个核对关键包的解析路径，不一致就直接失败，而不是让混合环境跑起来。
 require_pkg_from_ws() {
   local pkg="$1" prefix
-  prefix="$(bash -c "source '$WS_DIR/install/setup.bash' >/dev/null 2>&1; ros2 pkg prefix '$pkg' 2>/dev/null" || true)"
+  prefix="$(bash -c "source '$WS_DIR/install/local_setup.bash' >/dev/null 2>&1; ros2 pkg prefix '$pkg' 2>/dev/null" || true)"
   if [ -z "$prefix" ]; then
     echo "[错误] 找不到包 $pkg，请先构建当前工作区。" >&2
     echo "       cd $WS_DIR && colcon build --symlink-install --packages-up-to $pkg" >&2
@@ -563,7 +571,8 @@ if [ "$DRY_RUN" != "1" ]; then
   WS_CHECK_PKGS=(srm27_nav_bringup srm27_nav_tools srm27_chassis_control
                  srm27_robot_description srm27_gazebo_simulator
                  srm27_minco_controller srm27_minco_core srm27_nav_plugins
-                 srm27_costmap_plugins srm27_nav_behavior_plugins)
+                 srm27_costmap_plugins srm27_nav_behavior_plugins
+                 fake_vel_transform)
   if [ "$USE_ZLOC" = "true" ]; then
     WS_CHECK_PKGS+=(srm27_zlocalization_backend srm27_localization_adapter)
   fi
@@ -637,7 +646,7 @@ if [ ! -f "$SIM_SHARE/config/srm_sim.yaml" ]; then
 fi
 SCENE_RESOLVER="$SIM_SRC/srm27_gazebo_simulator/scene.py"
 if [ ! -f "$SCENE_RESOLVER" ]; then
-  SCENE_RESOLVER="$(bash -c "source '$WS_DIR/install/setup.bash'; python3 -c 'import srm27_gazebo_simulator.scene as scene; print(scene.__file__)'")"
+  SCENE_RESOLVER="$(bash -c "source '$WS_DIR/install/local_setup.bash'; python3 -c 'import srm27_gazebo_simulator.scene as scene; print(scene.__file__)'")"
 fi
 SCENE_SELECTION="$(python3 "$SCENE_RESOLVER" "$SIM_SHARE" "$MAPS_DIR" "$MAP_DIR" \
   --world "$WORLD_FROM_USER" --map "${MAP_FILE:-$MAP_NAME}" \
@@ -1104,7 +1113,7 @@ open_term() {
     cmd="export FASTRTPS_DEFAULT_PROFILES_FILE=$sensor_profile; ${cmd}"
   fi
   # 先 cd 到工作空间并 source 环境; 命令结束后保留 shell 便于查看输出。
-  local full_cmd="cd '$WS_DIR' && source install/setup.bash && ${cmd}; exec bash"
+  local full_cmd="cd '$WS_DIR' && source install/local_setup.bash && ${cmd}; exec bash"
 
   if [ "$DRY_RUN" = "1" ]; then
     echo "--- [dry-run] 标签页: $title"
@@ -1120,7 +1129,7 @@ open_term() {
     mkdir -p "$direct_log_dir"
     local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
     echo "[direct] $title -> $direct_log_file"
-    bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
+    bash -c "cd '$WS_DIR' && source install/local_setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
     case "$title" in
       "SRM27 Gazebo 仿真"|"SRM27 导航 + 速度出口 + RViz") direct_core_pids+=("$!") ;;
     esac
@@ -1329,7 +1338,7 @@ if [ "$DRY_RUN" != "1" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && {
   _motion_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
   MOTION_READY=0
   while [ "$(date +%s)" -lt "$_motion_deadline" ]; do
-    _motion_state="$(bash -c "source '$WS_DIR/install/setup.bash' >/dev/null 2>&1; timeout 6 ros2 lifecycle get '/$ROBOT_NS/bt_navigator'" 2>/dev/null)" || true
+    _motion_state="$(bash -c "source '$WS_DIR/install/local_setup.bash' >/dev/null 2>&1; timeout 6 ros2 lifecycle get '/$ROBOT_NS/bt_navigator'" 2>/dev/null)" || true
     if [[ "$_motion_state" == active* ]]; then
       MOTION_READY=1
       break
@@ -1378,7 +1387,7 @@ EOF
 cat <<EOF
 
 速度链路检查 (新终端):
-  cd '$WS_DIR' && source install/setup.bash
+  cd '$WS_DIR' && source scripts/setup/env_srm27.sh
   ros2 topic echo /${ROBOT_NS}/cmd_vel_nav_fake --once    # 导航请求 (fake 系, wz 应恒 0)
   ros2 topic echo /${ROBOT_NS}/cmd_vel_nav_body --once    # fake 转换后 (云台系平移, wz 仍 0)
   ros2 topic echo /${ROBOT_NS}/rotation_cmd --once         # 决策层小陀螺请求 (只取 angular.z)

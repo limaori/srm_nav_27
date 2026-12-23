@@ -77,6 +77,36 @@ class LaunchModelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '建图点云前端'):
                 server.build_command(dict(base, mapping_frontend='invalid'))
 
+    def test_gazebo_world_is_optional_and_forwarded(self):
+        with patch.object(server, 'available_maps', return_value={'arena'}), \
+                patch.object(server, 'available_worlds', return_value={'arena', 'other'}):
+            config = dict(mode='sim', task='navigation', map='arena')
+            self.assertNotIn('-w', server.build_command(config))
+            command = server.build_command(dict(config, world='other'))
+            self.assertEqual(command[command.index('-w') + 1], 'other')
+            with self.assertRaisesRegex(ValueError, 'Gazebo 世界只适用于仿真'):
+                server.build_command(dict(config, mode='real', world='other'))
+
+    def test_explicit_gazebo_world_overrides_saved_mapping_world(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            maps = Path(tmp)
+            (maps / 'ULWZXT2').mkdir()
+            (maps / 'ULWZXT2/nav_debug.json').write_text(
+                '{"world":"rmul_2027"}', encoding='utf-8')
+            with patch.object(server, 'MAP_ROOT', maps), \
+                    patch.object(server, 'available_maps', return_value={'ULWZXT2'}), \
+                    patch.object(server, 'available_worlds', return_value={'ULWZXT2', 'rmul_2027'}):
+                command = server.build_command(dict(
+                    mode='sim', task='navigation', map='ULWZXT2', world='ULWZXT2',
+                    localization_mode='ground_truth', backend_enabled=False))
+        self.assertEqual(command[command.index('-w') + 1], 'ULWZXT2')
+        self.assertNotIn('--sim-config', command)
+
+    def test_sim_mapping_without_gazebo_world_omits_world_override(self):
+        with patch.object(server, 'available_worlds', return_value={'arena'}):
+            command = server.build_command(dict(mode='sim', task='mapping', map='arena', world=''))
+            self.assertNotIn('-w', command)
+
     def test_live_mapping_frontend_matches_selected_frontend(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(server, 'ensure_live_collector'), \
@@ -140,7 +170,7 @@ class LaunchModelTests(unittest.TestCase):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
         for marker in ('name="navChassis" checked', 'name="startChassis">', 'value="legacy" selected', 'value="lio" checked',
                        'value="zloc_backend" selected', 'name="backendEnabled" checked',
-                       'name="gazeboGui" checked'):
+                       'name="gazeboGui" checked', 'name="world"', 'value="">无</option>'):
             self.assertIn(marker, page)
 
 

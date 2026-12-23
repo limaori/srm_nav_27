@@ -94,6 +94,18 @@ def test_chassis_speed_frame_shape():
     _assert(frame[7 + 16:7 + 20] == struct.pack("<f", 1.25), "陀螺仪转速偏移必须是 16")
 
 
+def test_passage_status_extends_feedback_without_moving_velocities():
+    parser = FrameParser()
+    for flag in range(4):
+        frame = build_frame(PKT_CHASSIS_SPEED,
+                            build_chassis_speed(0.4, -0.1, 0.75, 45.0, 1.25, flag))
+        _assert(len(frame) == 30 and frame[1:3] == b"\x15\x00", "过洞反馈应为 21 字节数据段")
+        _assert(frame[27] == flag, "passage_flag 必须在整帧偏移 27")
+        decoded = parser.decode(parser.feed(frame)[0][1])
+        _assert(decoded["passage_flag"] == flag, "动作状态没有传递")
+        _assert(abs(decoded["vx"] - 0.4) < 1e-6, "扩展状态不能移动速度字段")
+
+
 def test_legacy_16_byte_frame_is_still_accepted():
     """旧固件（data_length=16）必须能解析：前 4 个字段位置不变，两路转速记为不可用。
 

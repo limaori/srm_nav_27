@@ -754,3 +754,8 @@ ros2 bag record -o ~/srm_nav_27_data/bags/real_zloc_$(date +%m%d_%H%M%S) \
 
 ./scripts/bringup/record_zloc_bag.sh            # 开录，Ctrl-C 结束
 ```
+# 2026-12-23
+### 启动调试台
+```bash
+./nav_debug/start_nav_debug.sh
+```

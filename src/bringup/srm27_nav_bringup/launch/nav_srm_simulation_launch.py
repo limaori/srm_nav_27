@@ -122,10 +122,13 @@ def _scene_for_robot(scene, geometry):
     config = dict(scene)
     collision = geometry["collision"]
     mesh_envelope = config.get("navigation_use_mesh_envelope", False)
+    if mesh_envelope == "auto":
+        mesh_envelope = "mesh_swept_radius" in collision
     if not isinstance(mesh_envelope, bool):
-        raise ValueError("navigation_use_mesh_envelope must be a boolean")
+        raise ValueError("navigation_use_mesh_envelope must be a boolean or 'auto'")
     if mesh_envelope and "mesh_swept_radius" not in collision:
         raise ValueError("The active model has no verified swept mesh envelope")
+    config["navigation_use_mesh_envelope"] = mesh_envelope
     body_radius = collision["mesh_swept_radius"] if mesh_envelope else collision["envelope_radius"]
     if "dongshao" in geometry:
         config["navigation_clearance_radius"] = max(
@@ -464,6 +467,38 @@ MINISNAP_SMOOTHER_OVERRIDE = {
 }
 
 
+def _align_truth_costmap_grid(config, settings):
+    """Keep rolling static cells on the map lattice when map->odom is fixed.
+
+    Re-sampling the static layer on an offset lattice changes obstacle clearance
+    between the planner and controller. Costmap2D preserves this initial lattice
+    when moving its rolling window by an integer number of cells.
+    """
+    if (not _as_bool(settings.get("truth_odom", "False")) or
+            not _as_bool(settings.get("use_scene_odom_origin", "False")) or
+            any(_as_bool(settings.get(key, "False")) for key in (
+                "slam", "use_lio_odometry", "use_pcd_localization", "use_zlocalization_backend"))):
+        return
+    local = config.get("local_costmap", {}).get("local_costmap", {}).get("ros__parameters", {})
+    if (local.get("global_frame") != "odom" or not local.get("rolling_window") or
+            "static_layer" not in local.get("plugins", []) or not settings.get("map")):
+        return
+    metadata = load_yaml(settings["map"])
+    resolution = float(metadata["resolution"])
+    # Deliberately finer course-specific grids keep their configured resolution.
+    if not math.isclose(float(local["resolution"]), resolution, rel_tol=1e-6):
+        return
+    ox, oy, yaw = map(float, metadata["origin"])
+    tx, ty, heading = (float(settings.get("map_to_odom_" + key) or 0.0)
+                       for key in ("x", "y", "yaw"))
+    # Nav2 costmaps are axis-aligned. Rotated map/odom frames need resampling
+    # and cannot share a lattice through an origin adjustment alone.
+    if any(abs(math.remainder(angle, 2.0 * math.pi)) > 1e-9 for angle in (yaw, heading)):
+        return
+    local.update(resolution=resolution,
+                 origin_x=ox - tx, origin_y=oy - ty)
+
+
 class SimPlannerSmootherParams(RewrittenYaml):
     """同步车体几何与导航感知配置，并按开关注入规划插件。"""
 
@@ -686,6 +721,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
 
         if scene_config.get("passage_model"):
             configure_passage_goal_recovery(config)
+        _align_truth_costmap_grid(config, context.launch_configurations)
         with open(path, "w", encoding="utf-8") as stream:
             yaml.safe_dump(config, stream)
         return path

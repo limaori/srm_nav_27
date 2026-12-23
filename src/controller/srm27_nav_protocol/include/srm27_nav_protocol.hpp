@@ -22,6 +22,11 @@
 #include <atomic>
 #include <chrono>
 
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+#include <srm27_minco_interfaces/msg/passage_heading.hpp>
+#include <srm27_minco_interfaces/msg/passage_heading_feedback.hpp>
+#include <srm27_minco_interfaces/msg/passage_state.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <std_msgs/msg/float32.hpp>
@@ -85,6 +90,21 @@ private:
   // 编码器转速（云台相对底盘）不单独回传：它 = chassis_to_gimbal_yaw 的变化率。
   // 旧帧（data_length=16）没有这个字段，此时这条话题**不发**，也不报错。
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr gimbal_yaw_rate_pub_;
+
+  rclcpp::Publisher<srm27_minco_interfaces::msg::PassageHeadingFeedback>::SharedPtr passage_feedback_pub_;
+  rclcpp::Subscription<srm27_minco_interfaces::msg::PassageHeading>::SharedPtr passage_heading_sub_;
+  rclcpp::Subscription<srm27_minco_interfaces::msg::PassageState>::SharedPtr passage_state_sub_;
+  std::unique_ptr<tf2_ros::Buffer> passage_tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> passage_tf_listener_;
+  // 与速度指令共用 send_mutex_，串口反馈只确认本地仍有效且几何对齐的请求。
+  srm27_minco_interfaces::msg::PassageHeading passage_heading_{};
+  srm27_minco_interfaces::msg::PassageState passage_state_{};
+  std::chrono::steady_clock::time_point passage_heading_received_{};
+  std::chrono::steady_clock::time_point passage_state_received_{};
+  std::chrono::steady_clock::time_point passage_feedback_received_{};
+  uint8_t passage_feedback_flag_{0};
+  uint8_t passage_sent_flag_{0};
+  double passage_yaw_error_{0.0};
 
   // Subscribe
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
@@ -161,6 +181,9 @@ private:
   void receiveData();
   void sendData();
   void serialPortProtect();
+
+  void fillPassageCommand(SendRobotCmdData & frame);
+  void publishPassageFeedback(uint8_t flag);
 
   // 每帧组装发送量。启动或重连后先发送零速。
   // 调用者必须已持有 send_mutex_。

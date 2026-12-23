@@ -290,6 +290,23 @@ struct ReceiveChassisSpeedData
   uint16_t crc;
 } __attribute__((packed));
 
+// 过洞反馈在原 20 字节后追加同名状态字节，原速度布局保持不变。
+constexpr uint16_t DATA_LENGTH_PASSAGE_FEEDBACK = 21;
+struct ReceivePassageFeedbackData
+{
+  HeaderFrame frame_header;
+  uint16_t cmd_id;
+  struct
+  {
+    float vx, vy, wz, chassis_to_gimbal_yaw_deg, gimbal_yaw_rate_imu;
+    uint8_t passage_flag;  // 0 空闲，1 执行中，2 航向到位，3 航向和折叠均到位
+  } __attribute__((packed)) data;
+  uint16_t crc;
+} __attribute__((packed));
+static_assert(sizeof(ReceivePassageFeedbackData) == 30, "0x0010 过洞反馈整帧必须为 30 字节");
+static_assert(offsetof(ReceivePassageFeedbackData, data.passage_flag) == 27,
+  "过洞反馈状态必须紧跟原五个 float32");
+
 // 旧帧：只有前 4 个字段。单独一个结构体是**必须**的 ——
 // `fromVector<T>()` 在数据短于结构体时会 stderr 警告并补零，拿新结构体去读 25 字节旧帧
 // 会每帧刷一行警告（33 Hz），而且分不清"字段真的是 0"还是"帧里没有这个字段"。
@@ -326,37 +343,41 @@ static_assert(
 /* Send data                                            */
 /********************************************************/
 
-// [协议 §2.1] 上→下 数据段长度固定 12 字节, 整帧固定 19 字节。
+// 上→下：速度 12 字节后追加 passage_flag 与 yaw_delta，数据段 17 字节、整帧 24 字节。
 // 这个方向【没有】cmd_id —— 帧头 5 字节之后直接就是数据段。
-constexpr uint16_t DATA_LENGTH_CMD = 12;
-constexpr std::size_t FRAME_LENGTH_CMD = 5 + DATA_LENGTH_CMD + 2;   // 19
+constexpr uint16_t DATA_LENGTH_CMD = 17;
+constexpr std::size_t FRAME_LENGTH_CMD = 5 + DATA_LENGTH_CMD + 2;   // 24
+
+enum PassageFlag : uint8_t
+{
+  PASSAGE_NORMAL = 0,
+  PASSAGE_ALIGN = 1,
+  PASSAGE_HOLD = 2
+};
 
 struct SendRobotCmdData
 {
   HeaderFrame frame_header;
 
-  // 数据段: 只有 vx / vy / wz 三个 float32
+  // 速度部分维持原有布局，末尾追加两个过洞协议字段。
   struct
   {
     float vx;
     float vy;
     float wz;
   } __attribute__((packed)) speed_vector;
+  uint8_t passage_flag;
+  float yaw_delta;  // ALIGN 时为剩余角误差，rad，逆时针为正
 
   uint16_t checksum;
 } __attribute__((packed));
 
-// [协议 §2.1] 用静态断言把帧长钉死。
-// 原实现里数据段多了一个 `uint8_t is_recovering;` 决策状态字节, 使
-//   sizeof(SendRobotCmdData) = 20 -> data_length = 20-5-2 = 13, 整帧 20 字节,
-// 而下位机只接受 data_length == 12, 于是整帧被静默丢弃(CRC 全对也没用),
-// 表现就是"软件链路全对但车不动"。
-// 有了这个断言, 以后谁再往数据段里加字段会在编译期直接失败,
-// 而不是发出一个下位机不认的帧。
+// [协议 §2.1] 用静态断言固定上→下帧长，确保双方字段布局一致。
 static_assert(
   sizeof(SendRobotCmdData) == FRAME_LENGTH_CMD,
-  "SendRobotCmdData 必须严格 19 字节: 数据段只能是 vx/vy/wz 三个 float32。"
-  "加字段会让 data_length != 12, 下位机会整帧丢弃 (协议 §2.1)。");
+  "SendRobotCmdData 必须严格 24 字节: 数据段为 vx/vy/wz/passage_flag/yaw_delta。");
+static_assert(offsetof(SendRobotCmdData, passage_flag) == 17, "passage_flag 帧偏移必须为 17");
+static_assert(offsetof(SendRobotCmdData, yaw_delta) == 18, "yaw_delta 帧偏移必须为 18");
 
 // [协议 §4.1] 下→上 整帧 = 9 + data_length, 所以某个包的数据段长度
 // 应当等于 sizeof(T) - 9。用于接收侧长度自检, 避免把包认错。

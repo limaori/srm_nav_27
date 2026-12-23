@@ -642,6 +642,95 @@ def test_mesh_envelope_requires_supported_geometry():
         module._scene_for_robot({"navigation_use_mesh_envelope": True}, load_geometry(model="legacy"))
     with pytest.raises(ValueError, match="boolean"):
         module._scene_for_robot({"navigation_use_mesh_envelope": "true"}, load_geometry(model="dongshao"))
+    for model in ("legacy", "dongshao"):
+        geometry = load_geometry(model=model)
+        scene = module._scene_for_robot({"navigation_use_mesh_envelope": "auto"}, geometry)
+        assert scene["navigation_use_mesh_envelope"] == ("mesh_swept_radius" in geometry["collision"])
+
+
+def test_truth_rolling_costmap_preserves_static_grid_alignment():
+    import copy
+    import math
+    from tempfile import TemporaryDirectory
+    import yaml
+
+    module = _load_launch_module()
+    with TemporaryDirectory() as directory:
+        metadata = Path(directory) / "map.yaml"
+        metadata.write_text(yaml.safe_dump({
+            "resolution": 0.05000000074505806,
+            "origin": [-5.8115562887333665, -6.55701324285113, 0.0],
+        }))
+        settings = {
+            "truth_odom": "True", "use_scene_odom_origin": "True", "map": str(metadata),
+            "map_to_odom_x": "0.116657", "map_to_odom_y": "-0.066949",
+            "map_to_odom_yaw": "0.0",
+        }
+        source = {"local_costmap": {"local_costmap": {"ros__parameters": {
+            "global_frame": "odom", "rolling_window": True,
+            "plugins": ["static_layer"], "resolution": 0.05,
+        }}}}
+        config = copy.deepcopy(source)
+        module._align_truth_costmap_grid(config, settings)
+        local = config["local_costmap"]["local_costmap"]["ros__parameters"]
+        assert local["resolution"] == 0.05000000074505806
+        assert math.isclose(local["origin_x"], -5.928213288733367, abs_tol=1e-12)
+        assert math.isclose(local["origin_y"], -6.49006424285113, abs_tol=1e-12)
+        # Costmap2D moves the window by whole cells. Both directions preserve
+        # the static cell centers after repeated rolling-window updates.
+        for axis, translation, origin in (("x", 0.116657, -5.8115562887333665),
+                                          ("y", -0.066949, -6.55701324285113)):
+            for steps in (-127, -1, 0, 1, 237):
+                moved = local["origin_" + axis] + steps * local["resolution"]
+                index = (moved + translation - origin) / local["resolution"]
+                assert math.isclose(index, steps, abs_tol=1e-10)
+        for changes in ({"truth_odom": "False"}, {"use_scene_odom_origin": "False"},
+                        {"slam": "True"}, {"use_lio_odometry": "True"},
+                        {"use_pcd_localization": "True"}, {"use_zlocalization_backend": "True"},
+                        {"map_to_odom_yaw": "0.1"}):
+            config = copy.deepcopy(source)
+            module._align_truth_costmap_grid(config, dict(settings, **changes))
+            assert config == source
+        finer = copy.deepcopy(source)
+        finer["local_costmap"]["local_costmap"]["ros__parameters"]["resolution"] = 0.01
+        expected = copy.deepcopy(finer)
+        module._align_truth_costmap_grid(finer, settings)
+        assert finer == expected
+        metadata.write_text(yaml.safe_dump({
+            "resolution": 0.05, "origin": [0.0, 0.0, 0.1],
+        }))
+        config = copy.deepcopy(source)
+        module._align_truth_costmap_grid(config, dict(settings, map_to_odom_yaw="0.1"))
+        assert config == source
+
+
+def test_ulwzxt2_parameters_cover_mesh_and_publish_inflation_gradient():
+    import math
+    import yaml
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    root = PACKAGE_ROOT.parents[2]
+    scene_path = root / "maps/ULWZXT2/simulation/sim.yaml"
+    scene = yaml.safe_load(scene_path.read_text())
+    _, context, includes, _ = _make_context(module, {
+        "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene_path),
+        "robot_model": "dongshao", "dongshao_mode": "normal",
+        "map": str(root / "maps/ULWZXT2/ULWZXT2.yaml"),
+        "truth_odom": "True", "use_scene_odom_origin": "True", "use_lio_odometry": "False",
+        "odometry_frontend": "zlio", "use_zlocalization_backend": "False", "rviz_config_file": "",
+        **{"map_to_odom_" + key: str(value) for key, value in scene["map_to_odom"].items()},
+    })
+    path = _nav2_include_arguments(includes, context)["params_file"]
+    config = yaml.safe_load(Path(path).read_text())
+    safety = config["controller_server"]["ros__parameters"]["FollowPath"]["safety"]
+    assert safety["robot_radius"] == load_geometry(model="dongshao")["collision"]["mesh_swept_radius"]
+    assert safety["clearance_margin"] == 0.06
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        assert math.isclose(costmap["robot_radius"], safety["robot_radius"] + 0.07)
+        assert costmap["inflation_layer"]["inflation_radius"] > costmap["robot_radius"] + 0.2
+    assert "origin_x" in config["local_costmap"]["local_costmap"]["ros__parameters"]
 
 
 def _run_all():

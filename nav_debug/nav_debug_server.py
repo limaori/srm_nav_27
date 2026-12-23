@@ -682,6 +682,11 @@ def validate(c):
     mode, task = clean(c.get("mode")), clean(c.get("task"))
     if mode not in {"sim", "real"}: raise ValueError("mode 只能是 sim 或 real")
     if task not in {"mapping", "navigation"}: raise ValueError("task 只能是 mapping 或 navigation")
+    world = clean(c.get("world")).strip()
+    if mode == "real" and world:
+        raise ValueError("Gazebo 世界只适用于仿真")
+    if world and world not in available_worlds():
+        raise ValueError(f"仿真世界不在允许列表: {world}")
     map_name = clean(c.get("map"))
     frontend = clean(c.get("localization_frontend"), "zlio")
     if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
@@ -693,9 +698,8 @@ def validate(c):
             if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
                 raise ValueError("建图会话名只能包含字母/数字/下划线/点/短横线")
         else:
-            world = clean(c.get("world"), map_name)
-            if world not in available_worlds():
-                raise ValueError(f"仿真世界不在允许列表: {world}")
+            # Gazebo 世界可选。留空时交给启动脚本使用默认世界。
+            pass
         return c
     if map_name not in available_maps(mode):
         raise ValueError(f"地图不在允许列表: {map_name or '(空)'}")
@@ -748,16 +752,18 @@ def build_command(c):
     mode, task = c["mode"], c["task"]
     common = ["--robot-model", c.get("robot_model", "legacy")]
     if c.get("robot_model") == "dongshao":
-        common += ["--dongshao-mode", "normal"]
+        common += ["--dongshao-mode", c.get("dongshao_mode") or "normal"]
+    world = clean(c.get("world")).strip()
     if mode == "sim":
         common.append("--gui" if c.get("gazebo_gui", True) else "--no-gui")
     if task == "mapping":
         name = clean(c.get("mapping_name"), clean(c.get("map"), "mapping"))
         if mode == "sim":
-            world = clean(c.get("world"), clean(c.get("map"), "rmul_2027"))
             mapping_frontend = clean(c.get("mapping_frontend"), "point_lio")
-            argv = [str(SCRIPT / "start_sim_slam.sh"), "-w", world,
-                    "--lio-frontend", mapping_frontend]
+            argv = [str(SCRIPT / "start_sim_slam.sh")]
+            if world:
+                argv += ["-w", world]
+            argv += ["--lio-frontend", mapping_frontend]
             if not c.get("rviz", True): argv.append("--no-rviz")
         else:
             argv = [str(SCRIPT / "start_real_slam.sh"), "--lio-frontend",
@@ -770,15 +776,21 @@ def build_command(c):
     sim = mode == "sim"
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
     if sim:
-        # 自定义图名没有同名 Gazebo 世界，沿用建图场地，但不能拿场地自带栅格替换用户地图。
-        world = _mapping_source(c['map']).get('world')
-        if world and world not in available_worlds():
-            raise ValueError(f'找不到建图时的仿真世界：{world}')
+        # 显式选择 Gazebo 世界时透传 -w。调试台选择“无”时不加 -w，交给启动脚本处理。
+        # 未带 world 字段的旧 API 调用继续沿用保存地图时记录的配套世界。
+        world = clean(c.get('world')).strip()
         if world:
             argv += ['-w', world]
-            scene = MAP_ROOT / world / 'simulation/sim.yaml'
-            if scene.is_file():
-                argv += ['--sim-config', str(scene)]
+        elif "world" not in c:
+            # 自定义图名没有同名 Gazebo 世界时，沿用建图场地的配套世界。
+            inferred_world = _mapping_source(c['map']).get('world')
+            if inferred_world and inferred_world not in available_worlds():
+                raise ValueError(f'找不到建图时的仿真世界：{inferred_world}')
+            if inferred_world:
+                argv += ['-w', inferred_world]
+                scene = MAP_ROOT / inferred_world / 'simulation/sim.yaml'
+                if scene.is_file():
+                    argv += ['--sim-config', str(scene)]
     locmode = c.get("localization_mode", "lio")
     frontend = c.get("localization_frontend", "zlio")
     backend = selected_backend(c)

@@ -1,0 +1,36 @@
+world: ULWZXT2
+legacy_world: ULWZXT2
+world_sdf: world.sdf
+gui_config: ''
+gui: false
+robot:
+  name: red_standard_robot1
+  x: 0.116657
+  y: -0.066949
+  z: 0.002
+  yaw: 0.0
+velocity:
+  cmd_vel_topic: cmd_vel_sim
+  gz_command_topic: cmd_vel
+  odom_topic: odometry
+  command_timeout: 2.0
+  publish_rate: 200.0
+navigation_map: ../ULWZXT2.yaml
+map_to_odom:
+  x: 0.116657
+  y: -0.066949
+  yaw: 0.0
+# Use the verified swept mesh envelope when the selected model provides one.
+# Other models keep their configured envelope. Safety margins stay unchanged.
+navigation_use_mesh_envelope: auto
+navigation_overrides:
+  local_costmap:
+    local_costmap:
+      ros__parameters:
+        inflation_layer:
+          inflation_radius: 0.8
+  global_costmap:
+    global_costmap:
+      ros__parameters:
+        inflation_layer:
+          inflation_radius: 0.8

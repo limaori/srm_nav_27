@@ -18,6 +18,7 @@ find_package(std_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(example_interfaces REQUIRED)
 find_package(rm_decision_interfaces REQUIRED)
+find_package(srm27_minco_interfaces REQUIRED)
 
 # 2. 生成共享库
 add_library(${PROJECT_NAME} SHARED
@@ -44,6 +45,7 @@ ament_target_dependencies(${PROJECT_NAME}
   sensor_msgs
   example_interfaces
   rm_decision_interfaces
+  srm27_minco_interfaces
 )
 
 # 3. 注册组件并生成可执行文件

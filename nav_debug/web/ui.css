@@ -109,6 +109,18 @@ header {
 header > .wrap {
   height: 64px;
 }
+#openBasic {
+  flex: none;
+  color: #d5e5ef;
+  border-color: #587187;
+  background: #17364f;
+  white-space: nowrap;
+}
+#openBasic:hover {
+  color: white;
+  border-color: #7ba2bc;
+  background: #214965;
+}
 .brand {
   font: 700 18px var(--mono);
   color: #62e1c7;

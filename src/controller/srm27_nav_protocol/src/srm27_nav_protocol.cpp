@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2/utils.h>
 
 #include "crc_func.h"
 #include "packet_typedef.hpp"
@@ -50,6 +51,8 @@ Srm27NavProtocolNode::Srm27NavProtocolNode(const rclcpp::NodeOptions & options)
   RCLCPP_INFO(get_logger(), "Start Srm27NavProtocolNode!");
 
   getParams();
+  passage_tf_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
+  passage_tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*passage_tf_buffer_, this, true);
   createPublisher();
   createSubscription();
 
@@ -86,6 +89,8 @@ Srm27NavProtocolNode::~Srm27NavProtocolNode()
 
 void Srm27NavProtocolNode::createPublisher()
 {
+  passage_feedback_pub_ = create_publisher<srm27_minco_interfaces::msg::PassageHeadingFeedback>(
+    "passage/heading_feedback", 1);
   event_data_pub_ =
     this->create_publisher<rm_decision_interfaces::msg::EventData>("referee/event_data", 10);
   sefdefined_pub_ =
@@ -123,6 +128,27 @@ void Srm27NavProtocolNode::createPublisher()
 
 void Srm27NavProtocolNode::createSubscription()
 {
+  passage_heading_sub_ = create_subscription<srm27_minco_interfaces::msg::PassageHeading>(
+    "passage/heading_request", 1,
+    [this](srm27_minco_interfaces::msg::PassageHeading::ConstSharedPtr msg) {
+      std::lock_guard<std::mutex> lock(send_mutex_);
+      if (msg->request_id != passage_heading_.request_id ||
+          msg->enabled != passage_heading_.enabled ||
+          std::abs(wrapToPi(msg->yaw - passage_heading_.yaw)) > 0.001) {
+        passage_feedback_flag_ = 0;
+        passage_feedback_received_ = {};
+        passage_sent_flag_ = PASSAGE_NORMAL;
+      }
+      passage_heading_ = *msg;
+      passage_heading_received_ = std::chrono::steady_clock::now();
+    });
+  passage_state_sub_ = create_subscription<srm27_minco_interfaces::msg::PassageState>(
+    "passage/state", 1,
+    [this](srm27_minco_interfaces::msg::PassageState::ConstSharedPtr msg) {
+      std::lock_guard<std::mutex> lock(send_mutex_);
+      passage_state_ = *msg;
+      passage_state_received_ = std::chrono::steady_clock::now();
+    });
   cmd_vel_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
     "cmd_vel_chassis", 10,
     std::bind(&Srm27NavProtocolNode::CmdVelCallback, this, std::placeholders::_1));
@@ -258,7 +284,7 @@ void Srm27NavProtocolNode::getParams()
   if (!(send_rate_hz_ > 0.0)) {
     throw std::invalid_argument{"send_rate_hz 必须 > 0"};
   }
-  // 19 字节在 115200 baud 下约占 1.65 ms, 超过 200 Hz 就没有帧间空闲,
+  // 24 字节在 115200 baud 下约占 2.08 ms, 超过 200 Hz 就没有帧间空闲,
   // 会退化成背靠背连发, 违反协议 §6.2。推荐 100 Hz (§6.1)。
   if (send_rate_hz_ > 200.0) {
     throw std::invalid_argument{"send_rate_hz 不能超过 200 (协议 §6.1/§6.2: 推荐 100 Hz 且帧间需空闲)"};
@@ -502,11 +528,17 @@ void Srm27NavProtocolNode::receiveData()
             // 长度必须精确匹配: data_length 写错时 fromVector 只会部分拷贝,
             // 那样 vx/vy/wz/yaw 会是"帧里其它字节"的误读值, 比丢包更难查。
             //
-            // 2026-11-08（方案 §4.4.1）：0x0010 的数据段从 16 变成 20 字节（末尾追加
-            // 云台陀螺仪 yaw 转速）。上下位机不是同时升级的，所以**两种长度都认**：
-            //   20 = 新帧 -> 转速可用；
-            //   16 = 旧帧 -> 转速记为不可用（话题不发），不报错、不丢帧。
-            if (receive_length_matches<ReceiveChassisSpeedData>(header_frame.data_length)) {
+            // 21 字节含过洞状态。兼容原 20 字节速度/云台反馈和无云台转速的 16 字节旧帧。
+            if (receive_length_matches<ReceivePassageFeedbackData>(header_frame.data_length)) {
+              const auto data = fromVector<ReceivePassageFeedbackData>(full_packet).data;
+              if (std::isfinite(data.vx) && std::isfinite(data.vy) && std::isfinite(data.wz) &&
+                  std::isfinite(data.chassis_to_gimbal_yaw_deg) &&
+                  std::isfinite(data.gimbal_yaw_rate_imu)) {
+                publishPassageFeedback(data.passage_flag);
+              }
+              publishChassisSpeed(data.vx, data.vy, data.wz, data.chassis_to_gimbal_yaw_deg,
+                true, data.gimbal_yaw_rate_imu);
+            } else if (receive_length_matches<ReceiveChassisSpeedData>(header_frame.data_length)) {
               ReceiveChassisSpeedData chassis_speed_data =
                 fromVector<ReceiveChassisSpeedData>(full_packet);
               publishChassisSpeed(
@@ -532,7 +564,7 @@ void Srm27NavProtocolNode::receiveData()
               chassis_speed_bad_length_.fetch_add(1);
               RCLCPP_WARN_THROTTLE(
                 get_logger(), *get_clock(), 5000,
-                "0x0010 长度不符: data_length=%u, 期望 %u（新帧, 整帧 %zu）或 %u（旧帧, 整帧 %zu）, 已丢弃",
+                "0x0010 长度不符: data_length=%u, 期望 21（过洞反馈）或 %u（整帧 %zu）或 %u（整帧 %zu）, 已丢弃",
                 static_cast<unsigned>(header_frame.data_length),
                 static_cast<unsigned>(DATA_LENGTH_CHASSIS_SPEED),
                 sizeof(ReceiveChassisSpeedData),
@@ -935,7 +967,7 @@ void Srm27NavProtocolNode::sendData()
 {
   RCLCPP_INFO(get_logger(), "Start sendData!");
 
-  // [协议 §2.1] 帧长 19 字节 / 数据段 12 字节, 由 packet_typedef.hpp 里的
+  // [协议 §2.1] 帧长 24 字节 / 数据段 17 字节, 由 packet_typedef.hpp 里的
   // static_assert 在编译期钉死; 这里不再用 sizeof 现算, 避免将来静默漂移。
   send_robot_cmd_data_.frame_header.sof = SOF_SEND;
   send_robot_cmd_data_.frame_header.seq = 0;
@@ -966,6 +998,12 @@ void Srm27NavProtocolNode::sendData()
       send_robot_cmd_data_.frame_header.seq++;
       local_data_copy = send_robot_cmd_data_;
       fillSpeedVector(local_data_copy, last_sent, last_sent_at);
+      fillPassageCommand(local_data_copy);
+      if (last_sent_at == std::chrono::steady_clock::time_point{}) {
+        local_data_copy.passage_flag = passage_heading_.enabled ? PASSAGE_HOLD : PASSAGE_NORMAL;
+        local_data_copy.yaw_delta = 0.0F;
+        passage_sent_flag_ = PASSAGE_NORMAL;
+      }
     }
 
     try {
@@ -973,7 +1011,7 @@ void Srm27NavProtocolNode::sendData()
       append_CRC8_check_sum(
         reinterpret_cast<unsigned char *>(&local_data_copy), sizeof(HeaderFrame));
 
-      // 2. 整包 CRC16: 覆盖偏移 0-16, 低字节写在偏移 17
+      // 2. 整包 CRC16: 覆盖偏移 0-21, 低字节写在偏移 22
       append_CRC16_check_sum(
         reinterpret_cast<uint8_t *>(&local_data_copy), sizeof(SendRobotCmdData));
 
@@ -1023,6 +1061,77 @@ void Srm27NavProtocolNode::sendData()
   // [协议 §6.3] 正常结束 / Ctrl-C / 异常都要补发零速帧。
   // 此刻串口仍然打开 —— 析构函数是先 join 本线程, 之后才 close 端口。
   sendZeroFramesOnExit();
+}
+
+void Srm27NavProtocolNode::fillPassageCommand(SendRobotCmdData & frame)
+{
+  frame.passage_flag = PASSAGE_NORMAL;
+  frame.yaw_delta = 0.0F;
+  passage_sent_flag_ = PASSAGE_NORMAL;
+  if (!passage_heading_.enabled) {
+    return;
+  }
+  const auto steady_now = std::chrono::steady_clock::now();
+  const double request_age = (now() - rclcpp::Time(passage_heading_.stamp)).seconds();
+  const bool fresh = has_cmd_vel_ && std::isfinite(cmd_vx_) && std::isfinite(cmd_vy_) && std::isfinite(cmd_wz_) &&
+    std::chrono::duration<double>(steady_now - last_cmd_vel_time_).count() <= cmd_timeout_sec_ &&
+    std::chrono::duration<double>(steady_now - passage_heading_received_).count() <= 0.18 &&
+    request_age >= -0.05 && request_age <= 0.18 && std::isfinite(passage_heading_.yaw);
+  bool valid_pose = false;
+  if (fresh) {
+    try {
+      const auto pose = passage_tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      const double pose_age = (now() - rclcpp::Time(pose.header.stamp)).seconds();
+      const auto & q = pose.transform.rotation;
+      const double norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+      if (pose_age >= -0.05 && pose_age <= 0.25 && std::isfinite(norm) &&
+          std::abs(norm - 1.0) <= 0.01) {
+        passage_yaw_error_ = wrapToPi(passage_heading_.yaw - tf2::getYaw(q));
+        valid_pose = std::isfinite(passage_yaw_error_);
+      }
+    } catch (const tf2::TransformException &) {
+      // 姿态失效时停止平移并保持低姿态，避免横梁下自动抬起。
+    }
+  }
+  if (!valid_pose) {
+    frame.speed_vector = {};
+    frame.passage_flag = PASSAGE_HOLD;
+    passage_feedback_flag_ = 0;
+    return;
+  }
+  using State = srm27_minco_interfaces::msg::PassageState;
+  const bool traversing =
+    (passage_state_.phase == State::PHASE_TRAVERSE || passage_state_.phase == State::PHASE_REVERSE) &&
+    std::chrono::duration<double>(steady_now - passage_state_received_).count() <= 0.18 &&
+    std::abs(wrapToPi(passage_heading_.yaw - passage_state_.target_yaw)) <= 0.001;
+  const bool aligned = passage_feedback_flag_ >= 2 &&
+    std::chrono::duration<double>(steady_now - passage_feedback_received_).count() <= 0.18 &&
+    std::abs(passage_yaw_error_) <= 2.0 * kPi / 180.0;
+  frame.passage_flag = traversing && aligned ? PASSAGE_HOLD : PASSAGE_ALIGN;
+  frame.yaw_delta = frame.passage_flag == PASSAGE_ALIGN ? static_cast<float>(passage_yaw_error_) : 0.0F;
+  // 过洞转向只由底盘航向 PID 负责，避免与普通 wz 指令重复叠加。
+  frame.speed_vector.wz = 0.0F;
+  passage_sent_flag_ = frame.passage_flag;
+}
+
+void Srm27NavProtocolNode::publishPassageFeedback(uint8_t flag)
+{
+  std::lock_guard<std::mutex> lock(send_mutex_);
+  const auto steady_now = std::chrono::steady_clock::now();
+  const double request_age = (now() - rclcpp::Time(passage_heading_.stamp)).seconds();
+  const bool active = flag <= 3 && passage_heading_.enabled && passage_sent_flag_ != PASSAGE_NORMAL &&
+    std::chrono::duration<double>(steady_now - passage_heading_received_).count() <= 0.18 &&
+    request_age >= -0.05 && request_age <= 0.18;
+  passage_feedback_flag_ = active ? flag : 0;
+  passage_feedback_received_ = steady_now;
+  srm27_minco_interfaces::msg::PassageHeadingFeedback feedback;
+  feedback.stamp = now();
+  feedback.request_id = passage_heading_.request_id;
+  feedback.aligned = active && flag >= 2 && std::abs(passage_yaw_error_) <= 2.0 * kPi / 180.0;
+  feedback.gimbal_lowered = active && flag == 3;
+  feedback.ready = feedback.aligned && feedback.gimbal_lowered;
+  feedback.yaw_rate_command = 0.0;  // 航向闭环在下位机执行，上位机没有额外角速度指令。
+  passage_feedback_pub_->publish(feedback);
 }
 
 void Srm27NavProtocolNode::fillSpeedVector(
@@ -1126,6 +1235,7 @@ void Srm27NavProtocolNode::sendZeroFramesOnExit()
   {
     std::lock_guard<std::mutex> lk(send_mutex_);
     zero.frame_header.seq = send_robot_cmd_data_.frame_header.seq;
+    zero.passage_flag = passage_heading_.enabled ? PASSAGE_HOLD : PASSAGE_NORMAL;
   }
 
   // 连发若干帧, 保证在关串口前下位机一定收到至少一个有效零速帧

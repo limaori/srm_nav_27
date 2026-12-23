@@ -1698,6 +1698,8 @@ async function loadLaunchOptions() {
       fillSelect(form.elements.namedItem('controller'), o.controllers, launchOptionLabels);
       fillSelect(form.elements.namedItem('mappingFrontend'), o.frontends, launchOptionLabels);
       fillSelect(form.elements.namedItem('backendOptimization'), o.optimizations, optimizationLabels);
+      if (Array.isArray(o.worlds))
+        fillSelect(form.elements.namedItem('world'), ['', ...o.worlds], { '': '无', ...mapLabels });
       if (Array.isArray(o.pcds))
         fillSelect(form.elements.namedItem('priorPcd'), ['', ...o.pcds], {
           '': '（无默认，请选择）',
@@ -1741,7 +1743,8 @@ function launchConfig() {
       dongshao_mode: val('robotModel') === 'dongshao' ? 'normal' : undefined,
       task: val('launchTask'),
       map: val('map'),
-      world: mappingSim ? val('map') : undefined,
+      // 留空表示不显式指定 Gazebo 世界。导航会使用地图配套场景，建图会使用启动脚本默认场景。
+      world: val('world') || '',
       localization_mode: loc,
       localization_frontend: val('localizationFrontend'),
       localization_backend: backend,
@@ -1817,8 +1820,9 @@ function launchConfig() {
         : mapOptions.maps_by_mode?.[sim ? 'sim' : 'real'] || mapOptions.maps || []
       : null;
     if (mapValues && mapValues.length) fillSelect(mapSelect, mapValues, mapLabels, 'rmul_2027');
-    if ($('launchMapRow')) $('launchMapRow').hidden = mappingReal;
-    if ($('launchMapLabel')) $('launchMapLabel').textContent = mappingSim ? '仿真世界' : '地图';
+    if ($('launchWorldRow')) $('launchWorldRow').hidden = !sim;
+    if ($('launchMapRow')) $('launchMapRow').hidden = mappingReal || mappingSim;
+    if ($('launchMapLabel')) $('launchMapLabel').textContent = '地图';
     const frontSelect = form.elements.localizationFrontend;
     const zlioOption = frontSelect.querySelector('option[value="zlio"]');
     const plioOption = frontSelect.querySelector('option[value="point_lio"]');
