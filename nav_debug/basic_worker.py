@@ -50,6 +50,19 @@ def serial_open(pid, device):
         return False
 
 
+def existing_driver_or_navigation(node, package):
+    names = set(node.get_node_names())
+    known_drivers = {package, "livox_driver_node", "Srm27NavProtocolNode"}
+    subscribers = node.count_subscribers("/cmd_vel_chassis")
+    # The dashboard's live collector subscribes to this topic for display. Ignore
+    # that one internal endpoint, while keeping the guard for any additional
+    # subscriber or publisher that may belong to an active chassis driver.
+    dashboard_only_subscriber = "srm27_nav_debug_live" in names and subscribers == 1
+    return bool(names & known_drivers or
+                (subscribers and not dashboard_only_subscriber) or
+                node.count_publishers("/cmd_vel_chassis"))
+
+
 def run(mode, report):
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
@@ -132,9 +145,7 @@ def run(mode, report):
             if child is None and reader is None:
                 if now - started < 1.5:
                     continue
-                if (set(node.get_node_names()) & {package, "livox_driver_node", "Srm27NavProtocolNode"}
-                        or node.count_subscribers("/cmd_vel_chassis")
-                        or node.count_publishers("/cmd_vel_chassis")):
+                if existing_driver_or_navigation(node, package):
                     raise RuntimeError("检测到已有驱动或导航，请先停止")
                 if rx:
                     reader = open_feedback(device, settings["baud_rate"])

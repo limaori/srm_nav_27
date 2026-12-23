@@ -344,21 +344,21 @@ joints:
     parent: small_pitch
     child: camera_link
     xyz:
-    - 0.209417317
-    - -0.056194897
-    - 0.009679396
+    - 0.209413283
+    - -0.056323997
+    - 0.010102988
     rpy:
-    - 0.008743536
-    - -0.009523365
     - -0.0
+    - -0.009523365
+    - 0.0
     type: fixed
   camera_aux_left_link:
     parent: gimbal_yaw
     child: camera_aux_left_link
     xyz:
-    - -0.120881358
-    - 0.132527202
-    - 0.128
+    - -0.181183235
+    - 0.188094134
+    - 0.125
     rpy:
     - -0.0
     - -0.0
@@ -368,9 +368,9 @@ joints:
     parent: gimbal_yaw
     child: camera_aux_right_link
     xyz:
-    - -0.12122378
-    - -0.132220886
-    - 0.128
+    - -0.181702296
+    - -0.187595513
+    - 0.125
     rpy:
     - -0.0
     - 0.0

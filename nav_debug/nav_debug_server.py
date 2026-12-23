@@ -1205,9 +1205,9 @@ def basic_test(c):
                 raise ValueError("请先结束当前测试")
             if action == "drive" and c.get("confirmed") is not True:
                 raise ValueError("请先确认车轮架空、物理急停可用")
-            setup = ROOT / "install/setup.bash"
+            setup = ROOT / "scripts/setup/env_srm27.sh"
             if not setup.is_file():
-                raise ValueError("找不到 install/setup.bash")
+                raise ValueError("找不到 scripts/setup/env_srm27.sh")
             basic_report.unlink(missing_ok=True)
             with (live_dir / "basic.log").open("w") as log:
                 basic_proc = subprocess.Popen(

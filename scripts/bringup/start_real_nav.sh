@@ -281,6 +281,17 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 WS_DIR="${SRM27_WS_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 DATA_DIR="${SRM27_DATA_DIR:-$HOME/srm_nav_27_data}"
 
+# ~/.bashrc 可能先 source 了 srm_auto_sentry。它含有同名但较旧的
+# rm_decision_interfaces，若继续沿用 setup.bash 的嵌套 underlay，协议节点会加载
+# 旧 typesupport .so 并因 ProjectileAllowance / SwitchPosition 符号缺失而退出。
+# 每个新启动入口都先清理其它工作区，再只叠加本工作区。
+if [ -f "$WS_DIR/scripts/setup/env_srm27.sh" ]; then
+  # shellcheck disable=SC1091
+  set +u
+  source "$WS_DIR/scripts/setup/env_srm27.sh"
+  set -u
+fi
+
 # ---------- 环境消毒 ----------
 # 海康 MVS 客户端会把 /opt/MVS/lib/64 前置进 LD_LIBRARY_PATH，那里那份老 libusb-1.0
 # 缺 libusb_set_option()，任何链接 PCL 的程序（point_lio 最典型）一加载就以 exit 127
@@ -2272,7 +2283,7 @@ open_term() {
   local title="$1"
   local cmd="$2"
   # 先 cd 到工作空间并 source 环境; 命令结束后保留 shell 便于查看输出。
-  local full_cmd="cd '$WS_DIR' && source install/setup.bash && ${cmd}; exec bash"
+  local full_cmd="cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}; exec bash"
 
   if [ "$DRY_RUN" = "1" ]; then
     echo "--- [dry-run] 标签页: $title"
@@ -2286,7 +2297,7 @@ open_term() {
     mkdir -p "$direct_log_dir"
     local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
     echo "[direct] $title -> $direct_log_file"
-    bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
+    bash -c "cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}" >"$direct_log_file" 2>&1 &
     return 0
   fi
 
