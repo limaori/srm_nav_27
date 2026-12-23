@@ -110,6 +110,10 @@ public:
         void setCorridorShrink(float shrink){
             this->corridorShrink = shrink;
         }
+
+        // 0 disables the reference-path bound for compatibility with upstream.
+        void setMaxPathDeviation(float deviation){maxPathDeviation = deviation;}
+        [[nodiscard]] float getMaxPathDeviation() const {return maxPathDeviation;}
         
         void setInitVel(Eigen::Vector2f vel){
             this->initVelocity = vel;
@@ -166,6 +170,7 @@ public:
         Eigen::Vector2f initVelocity = Eigen::Vector2f(0.f, 0.f);
         float maxCorridorRange = std::numeric_limits<float>::max();
         float corridorShrink = 0.f;
+        float maxPathDeviation = 0.f;
         float maxSpeed = 5.f;
         float maxAcc = 2.f;
         int collisionIteration = 2;
@@ -286,6 +291,7 @@ protected:
         const std::vector<SolveInput::Item>& items,
         float maxCorridorRange,
         float corridorShrink,
+        float maxPathDeviation,
         int maxIter,
         bool normT
     );

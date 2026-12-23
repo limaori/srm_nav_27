@@ -33,9 +33,8 @@ namespace srm27_nav_smoother
 /// configure 与 GlobalPlanner 不同：第 4/5 参数是 CostmapSubscriber 与
 /// FootprintSubscriber（不是 Costmap2DROS）；smooth 的第二参数是 rclcpp::Duration。
 ///
-/// **失败时不得改动传入的 path**：上游 OSQP 不收敛会返回空路径且没有闭式兜底
-/// （PATCHES.md「未打补丁的已知上游问题」），此时直接返回 false，
-/// 让 smoother_server 保留原始路径继续下发。
+/// 无有效曲线时可保留经过碰撞检查的参考路径。两者都不可用时返回 false，
+/// 且不改动传入 path，避免把不安全的平滑结果交给控制器。
 class MinimumSnapSmoother : public nav2_core::Smoother
 {
 public:
@@ -81,11 +80,10 @@ private:
   srm27_map_adapter::CostmapConfig costmap_config_;
   bool treat_unknown_as_obstacle_{true};
 
-  /// 以下默认值全部对齐上游 main.cpp:145-164，不再保留本仓库的调参。
   /// order 是**多项式系数个数**：6 = 五次多项式（0~5 阶），不是阶数。
   int order_{6};
   int max_dx_{3};
-  bool strict_collision_{false};
+  bool strict_collision_{true};
   /// "path"（OSQPPath）| "close"（闭式）| "corridor"（OSQPCorridor）
   /// 上游 main.cpp:163 固定 OSQPCorridor，这里默认也用 corridor。
   std::string backend_{"corridor"};
@@ -97,9 +95,12 @@ private:
   float corridor_shrink_{0.0f};
   float max_speed_{3.0f};
   float max_acc_{1.0f};
-  double input_simplify_tolerance_{0.0};
-  double input_max_segment_length_{0.0};
+  double input_simplify_tolerance_{0.03};
+  double input_max_segment_length_{0.5};
   double minimum_clearance_{0.0};
+  double max_path_deviation_{0.08};
+  double straight_tolerance_{0.02};
+  double output_spacing_{0.05};
   /// "identity"（w=1）或 "tangent"（由相邻点求 yaw）。
   srm27_nav_common::OrientationMode orientation_mode_{
     srm27_nav_common::OrientationMode::kTangent};

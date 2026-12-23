@@ -89,7 +89,7 @@ public:
     PointPair getBound(float x, float y, float maxRange = std::numeric_limits<float>::max(), float shrink = 0.f);
 
     // 缩小走廊
-    static PointPair shrink(PointPair bound, float shrink, std::vector<Eigen::Vector2f> limits = {Eigen::Vector2f(-1, -1)});
+    static PointPair shrink(PointPair bound, float shrink, std::vector<Eigen::Vector2f> limits = {});
 
     // @name getCorridor
     // @brief 获取路径点的安全飞行走廊

@@ -47,14 +47,21 @@ bool SfcSquare::isUseable() const {
 }
 
 bool SfcSquare::isOutside(float x, float y) const {
-    int xint = static_cast<int>((x - originPos.x()) / mapping);
-    int yint = static_cast<int>((y - originPos.y()) / mapping);
-    return xint < 0 || xint >= map.cols() || yint < 0 || yint >= map.rows();
+    if(!isUseable() || !std::isfinite(mapping) || mapping <= 0.f ||
+       !std::isfinite(x) || !std::isfinite(y)){
+        return true;
+    }
+    const double gx = (static_cast<double>(x) - originPos.x()) / mapping;
+    const double gy = (static_cast<double>(y) - originPos.y()) / mapping;
+    return gx < 0. || gx >= map.cols() || gy < 0. || gy >= map.rows();
 }
 
 float SfcSquare::valueAt(float x, float y){
-    int xint = static_cast<int>((x - originPos.x()) / mapping);
-    int yint = static_cast<int>((y - originPos.y()) / mapping);
+    if(isOutside(x, y)){
+        return 0.f;
+    }
+    const int xint = static_cast<int>((static_cast<double>(x) - originPos.x()) / mapping);
+    const int yint = static_cast<int>((static_cast<double>(y) - originPos.y()) / mapping);
     return map(yint, xint);
 }
 
@@ -85,7 +92,7 @@ SfcSquare::PointPair SfcSquare::getBound(float x, float y, float maxRange, float
     }
     auto bo = _getBoundSquare2(x, y, maxRange);
     if(shrink){
-        bo = this->shrink(bo, shrink);
+        bo = this->shrink(bo, shrink, {{x, y}});
     }
     return bo;
 }
@@ -107,10 +114,7 @@ SfcSquare::CorridorOutput SfcSquare::getCorridor(const std::vector<Eigen::Vector
     result.index.emplace_back(0);
     // 为除了首尾的每个路径点都找一个安全走廊
     for(size_t a = 1; a<wayPoints.size() - 1; a++){
-        auto bo = _getBoundSquare2(wayPoints[a].x(), wayPoints[a].y(), maxRange);
-        if(shrink){
-            bo = this->shrink(bo, shrink);
-        }
+        auto bo = getBound(wayPoints[a].x(), wayPoints[a].y(), maxRange, shrink);
         result.corridor.push_back(bo);
         result.index.push_back(static_cast<int>(a));
         // result.corridor.emplace_back(wayPoints[a], wayPoints[a]);
@@ -364,127 +368,59 @@ SfcSquare::PointPair SfcSquare::_getBoundSquare(float x, float y, float maxRange
     return rect;
 }
 
+// P12: grow one checked strip at a time, including the new corners. Never
+// compensate for a blocked side by moving an unchecked opposite boundary.
 SfcSquare::PointPair SfcSquare::_getBoundSquare2(float x, float y, float maxRange){
-    int xint  = static_cast<int>(std::round((x - originPos.x()) / mapping));
-    int yint = static_cast<int>(std::round((y - originPos.y()) / mapping));
-    int maxRangeInt = static_cast<int>(std::round(maxRange / mapping));
-    if(map(yint, xint) == 0){
+    if(isOutside(x, y) || !std::isfinite(maxRange) || maxRange < 0.f){
+        const float invalid = std::numeric_limits<float>::quiet_NaN();
+        return {invalid, invalid, invalid, invalid};
+    }
+    const int xint = static_cast<int>((static_cast<double>(x) - originPos.x()) / mapping);
+    const int yint = static_cast<int>((static_cast<double>(y) - originPos.y()) / mapping);
+    if(map(yint, xint) == 0 || maxRange == 0.f){
         return {x, y, x, y};
     }
-    int left, top, right, bottom;
-    left = right = xint;
-    top = bottom = yint;
-    bool freeTop = true, freeBottom = true, freeLeft = true, freeRight = true;
-    for(int a = 1; a<maxRangeInt/2; a++){
-        // 此外不判断边界，因为边界会在地图膨胀的时候处理（除非我忘了）
-        // 两侧都夹住的时候。停止
-
-        // 判断边缘，单侧阻碍就往另一侧扩张，保证形状为方形（或者接近方形）
-        if(freeTop){
-            for(int i = left; i<=right; i++){
-                if(map(top - 1, i) == 0){
-                    freeTop = false;
-                    break;
-                }
-            }
+    const int range = static_cast<int>(std::min(
+        std::floor(static_cast<double>(maxRange) / mapping),
+        static_cast<double>(std::max(map.rows(), map.cols()))));
+    int left = xint, right = xint, top = yint, bottom = yint;
+    auto rowFree = [&](int row){
+        for(int col = left; col <= right; ++col){
+            if(map(row, col) == 0){return false;}
         }
-        else{
-            for(int i = left; i<=right; i++){
-                if(map(bottom + 1, i) == 0){
-                    freeBottom = false;
-                    break;
-                }
-            }
+        return true;
+    };
+    auto colFree = [&](int col){
+        for(int row = top; row <= bottom; ++row){
+            if(map(row, col) == 0){return false;}
         }
-        if(freeBottom){
-            for(int i = left; i<=right; i++){
-                if(map(bottom + 1, i) == 0){
-                    freeBottom = false;
-                    break;
-                }
-            }
+        return true;
+    };
+    for(int step = 0; step < range; ++step){
+        bool expanded = false;
+        if(top > 0 && yint - top < range && rowFree(top - 1)){
+            --top; expanded = true;
         }
-        else if(freeTop){
-            for(int i = left; i<=right; i++){
-                if(map(top - 1, i) == 0){
-                    freeTop = false;
-                    break;
-                }
-            }
+        if(bottom + 1 < map.rows() && bottom - yint < range && rowFree(bottom + 1)){
+            ++bottom; expanded = true;
         }
-        if(freeLeft){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, left - 1) == 0){
-                    freeLeft = false;
-                    break;
-                }
-            }
+        if(left > 0 && xint - left < range && colFree(left - 1)){
+            --left; expanded = true;
         }
-        else{
-            for(int i = top; i<=bottom; i++){
-                if(map(i, right + 1) == 0){
-                    freeRight = false;
-                    break;
-                }
-            }
+        if(right + 1 < map.cols() && right - xint < range && colFree(right + 1)){
+            ++right; expanded = true;
         }
-        if(freeRight){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, right + 1) == 0){
-                    freeRight = false;
-                    break;
-                }
-            }
-        }
-        else if(freeLeft){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, left - 1) == 0){
-                    freeLeft = false;
-                    break;
-                }
-            }
-        }
-
-        // 判断角点
-        if(freeTop && freeLeft && map(top - 1, left - 1) == 0){
-            freeTop = freeLeft = false;
-        }
-        if(freeTop && freeRight && map(top - 1, right + 1) == 0){
-            freeTop = freeRight = false;
-        }
-        if(freeBottom && freeLeft && map(bottom + 1, left - 1) == 0){
-            freeBottom = freeLeft = false;
-        }
-        if(freeBottom && freeRight && map(bottom + 1, right + 1) == 0){
-            freeBottom = freeRight = false;
-        }
-
-        // 更新边界
-        if(freeTop)top--;else bottom++;
-        if(freeBottom)bottom++;else if(freeTop) top--;
-        if(freeLeft)left--;else right++;
-        if(freeRight)right++;else if(freeLeft) left--;
-
-        if((!freeTop && !freeBottom) || (!freeLeft && !freeRight)){
-            break;
-        }
+        if(!expanded){break;}
     }
-    // return std::make_pair(
-    //     Eigen::Vector2f(
-    //         static_cast<float>(left) * mapping - originPos.x(),
-    //         static_cast<float>(top) * mapping - originPos.y()
-    //     ),
-    //     Eigen::Vector2f(
-    //         static_cast<float>(right) * mapping - originPos.x(),
-    //         static_cast<float>(bottom) * mapping - originPos.y()
-    //     )
-    // );
-    // [TDT-NAV-KIT PATCH P10] 索引 -> 世界坐标必须补回原点（见文件头注释）。
+    // Bounds describe the whole free cells. Keep the upper edges inside their
+    // cells so a later world-to-grid conversion cannot select the next cell.
     return {
-        static_cast<float>(left) * mapping + originPos.x(),
-        static_cast<float>(top) * mapping + originPos.y(),
-        static_cast<float>(right) * mapping + originPos.x(),
-        static_cast<float>(bottom) * mapping + originPos.y()
+        static_cast<float>(left * static_cast<double>(mapping) + originPos.x()),
+        static_cast<float>(top * static_cast<double>(mapping) + originPos.y()),
+        std::nextafter(static_cast<float>((right + 1) * static_cast<double>(mapping) + originPos.x()),
+            -std::numeric_limits<float>::infinity()),
+        std::nextafter(static_cast<float>((bottom + 1) * static_cast<double>(mapping) + originPos.y()),
+            -std::numeric_limits<float>::infinity())
     };
 }
 
@@ -574,30 +510,17 @@ SfcSquare::CorridorOutput SfcSquare::_removeRedundant(SfcSquare::CorridorOutput&
 }
 
 SfcSquare::PointPair SfcSquare::shrink(SfcSquare::PointPair bound, float shrink, std::vector<Eigen::Vector2f> limits){
-    float shrinkx = std::clamp(shrink, 0.f, (bound[2] - bound[0]) / 2 - 0.00001f);
-    float shrinky = std::clamp(shrink, 0.f, (bound[3] - bound[1]) / 2 - 0.00001f);
+    const float shrinkx = std::clamp(shrink, 0.f, std::max(0.f, (bound[2] - bound[0]) * 0.5f));
+    const float shrinky = std::clamp(shrink, 0.f, std::max(0.f, (bound[3] - bound[1]) * 0.5f));
     bound[0] += shrinkx;
     bound[1] += shrinky;
     bound[2] -= shrinkx;
     bound[3] -= shrinky;
-    // 限制，点必须在limit内
-    for(auto& limit :limits){
-        if (limit.x() != -1){
-            if (bound[0] > limit.x()){
-                bound[0] = limit.x();
-            }
-            if (bound[2] < limit.x()){
-                bound[2] = limit.x();
-            }
-        }
-        if (limit.y() != -1){
-            if (bound[1] > limit.y()){
-                bound[1] = limit.y();
-            }
-            if (bound[3] < limit.y()){
-                bound[3] = limit.y();
-            }
-        }
+    for(const auto& limit : limits){
+        bound[0] = std::min(bound[0], limit.x());
+        bound[1] = std::min(bound[1], limit.y());
+        bound[2] = std::max(bound[2], limit.x());
+        bound[3] = std::max(bound[3], limit.y());
     }
     return bound;
 }

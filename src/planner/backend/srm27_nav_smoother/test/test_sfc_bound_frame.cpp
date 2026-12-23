@@ -114,3 +114,44 @@ TEST(SfcBoundFrameTest, ShrinkKeepsQueryPointInside)
   EXPECT_LE(shrunk[2] - shrunk[0], bound[2] - bound[0] + 1e-4f);
   EXPECT_LE(shrunk[3] - shrunk[1], bound[3] - bound[1] + 1e-4f);
 }
+
+TEST(SfcBoundFrameTest, ExpansionNeverSkipsAnObstacleStrip)
+{
+  auto map = makeFreeMap();
+  // The upper wall stops one side. The lower obstacle lies in the strip that
+  // the old two-cell expansion skipped on the opposite side.
+  map.row(19).setZero();
+  map(22, 20) = 0;
+  SfcSquare sfc;
+  sfc.setMap(map, 0.1f, Eigen::Vector2f::Zero());
+  const auto box = sfc.getBound(2.05f, 2.05f, 2.0f);
+  EXPECT_TRUE(contains(box, 2.05f, 2.05f));
+  for (int y = 0; y < map.rows(); ++y) {
+    for (int x = 0; x < map.cols(); ++x) {
+      if (map(y, x) == 0) {
+        EXPECT_FALSE(contains(box, (x + 0.5f) * 0.1f, (y + 0.5f) * 0.1f))
+          << "obstacle " << x << ", " << y;
+      }
+    }
+  }
+}
+
+TEST(SfcBoundFrameTest, InitialShrinkPreservesOffCenterReferencePoint)
+{
+  auto map = makeFreeMap();
+  map.col(19).setZero();
+  SfcSquare sfc;
+  sfc.setMap(map, 0.1f, Eigen::Vector2f::Zero());
+  const std::vector<Eigen::Vector2f> path{{2.02f, 2.0f}, {2.02f, 2.5f}, {2.02f, 3.0f}};
+  const auto corridor = sfc.getCorridor(path, 2.5f, 0.4f);
+  ASSERT_EQ(corridor.corridor.size(), path.size());
+  EXPECT_TRUE(contains(corridor.corridor[1], path[1].x(), path[1].y()));
+}
+
+TEST(SfcBoundFrameTest, ShrinkHandlesDegenerateBoxesAndMinusOneCoordinates)
+{
+  const SfcSquare::PointPair point{-1.0f, -1.0f, -1.0f, -1.0f};
+  EXPECT_EQ(SfcSquare::shrink(point, 0.4f), point);
+  const auto box = SfcSquare::shrink({-1.0f, -1.0f, 1.0f, 1.0f}, 0.4f, {{-1.0f, -1.0f}});
+  EXPECT_TRUE(contains(box, -1.0f, -1.0f));
+}

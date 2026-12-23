@@ -1256,9 +1256,9 @@ planner_server:
 smoother_server:
   ros__parameters:
     use_sim_time: False
-    # 2026-11-24: 参数与调用逻辑直接对齐 tdt-nav-kit 开源 main.cpp:145-164。
-    # 不再使用本仓库此前的 path 后端 / 路径加密 / 切角 / fallback / odom 起点速度。
-    # QP 失败时保持原路径并返回 false（上游无闭式兜底）。
+    # 2026-12-23: 修复 MinimumSnap 走廊偏移和绕桩切角。
+    # 直线通过碰撞检查后保持直线，曲线限制在参考路径附近。
+    # QP 无有效解时仅允许保留经过严格碰撞检查的参考路径。
     smoother_plugins: ["minimum_snap_smoother"]
     minimum_snap_smoother:
       plugin: "srm27_nav_smoother::MinimumSnapSmoother"
@@ -1266,14 +1266,18 @@ smoother_server:
       treat_unknown_as_obstacle: False             # 未知格不按障碍（ROS 适配参数）
       order: 6                                     # 多项式参数数量：6 = 五次多项式（0~5 阶）
       max_dx: 3                                    # 最大导数阶数，3 = minimum jerk
-      strict_collision: False                      # 上游默认 false
+      strict_collision: True                       # 逐格碰撞检查
       backend: "corridor"                          # 上游 main.cpp:163 OSQPCorridor
       collision_iter: 6                            # 碰撞检测迭代次数
       norm_time: True                              # 段内归一化时间
       max_corridor_range: 2.5                      # SFC 最大膨胀范围（米）
-      # 2026-11-26：0.0 -> 0.40，与仿真 realmatch 对齐。SFC 方块每边收 0.40 m 后，
-      # 直道平滑路径的中位净空从 0.81 提到 1.13 m、偏心从 0.48 降到 0.20 m。
-      corridor_shrink: 0.40                        # SFC 初始收缩（米），迭代中自动减半
+      # 2026-12-23: 取消 0.40 m 的额外走廊收缩，净空继续由 253 膨胀障碍保证。
+      corridor_shrink: 0.0
+      input_simplify_tolerance: 0.03                # 去除厘米级栅格短折线，简化连线必须无碰撞
+      input_max_segment_length: 0.50               # 避免厘米短段紧邻六米长段
+      max_path_deviation: 0.08                     # 平滑结果偏离参考路径的上限（米）
+      straight_tolerance: 0.02                     # 近直线路径在无碰撞时拉直（米）
+      output_spacing: 0.05                         # 几何路径弧长采样间隔（米）
       max_speed: 3.0                               # 时间分配用最大速度（上游 3.0）
       max_acc: 1.0                                 # 时间分配用最大加速度（上游 1.0）
       orientation_mode: "tangent"                  # 由相邻点求 yaw（ROS 输出适配）

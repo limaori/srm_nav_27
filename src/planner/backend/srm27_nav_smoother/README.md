@@ -11,10 +11,11 @@ T-DT MinimumSnap（OSQP 求解）与 SfcSquare 方形安全走廊包装成路径
 | 地图输入 | `srm27_map_adapter::makeGridSnapshot`（Nav2 costmap → `srm27_map_core::GridSnapshot`），SFC 栅格由 `srm27_map_core::makeSfcGrid` 生成 |
 | 上游算法 | MinimumSnap + SfcSquare @ `tdt-nav-kit` `814d5ce0`（MIT，源码内置在本包 `vendor/src/MinimumSnapOsqp/`） |
 
-2026-11-24 起，参数与调用流程直接对齐上游 `main.cpp:145-164`：
-`setOrder(6)`、`setDt(0.1)`、`setTL(10)`、`backend=OSQPCorridor`、起点速度 `{0,0}`；
-输入路径不切角、不加密，失败时也不回退。只保留 Nav2 包装层（costmap→SFC 栅格的
-语义转换、origin、生命周期、话题和 Marker 发布）。
+2026-12-23 起，插件保留 MinimumSnap/OSQP 曲线并加上参考路径约束。无障碍近直线会
+直接输出直线，曲线相对规划器路径的偏移限制为 0.08 m。输出按弧长每 0.05 m 重采样，
+消除零速端点附近的极短样本。代价图走廊使用逐格验证的扩张，碰撞检查不放过障碍栅格。
+求解失败时仅保留通过同一占用图逐段碰撞检查的输入路径。输入路径自身有碰撞时，平滑失败
+并保持传入路径不变。
 
 行为树必须在 `ComputePathToPose` 与 `FollowPath` 之间插 `SmoothPath`
 （`srm27_nav_bringup/nav2_bt/navigate_to_pose_w_smoothing.xml` 已内置）。
@@ -55,13 +56,18 @@ ros2 param get /smoother_server smoother_plugins   # ["minimum_snap_smoother"]
 | `occupancy_threshold` | `252` | SFC 判障阈值；与规划器保持一致 |
 | `treat_unknown_as_obstacle` | `true` | 动态层留下的未观测格是否按障碍（实车用 `false`） |
 | `order` / `max_dx` | `6` / `3` | 多项式**系数个数**（6 = 五次）/ 最大导数阶数 |
-| `strict_collision` | `false` | 严格碰撞检查（更慢、更易失败） |
+| `strict_collision` | `true` | 严格逐格碰撞检查 |
 | `backend` | `corridor` | `corridor`（上游 main.cpp）\| `path` \| `close` |
 | `collision_iter` | `6` | 碰撞迭代轮数（上游 6） |
 | `norm_time` | `true` | 段内归一化时间 |
 | `max_corridor_range` | `2.5` | 走廊最大扩张范围（米），内部硬夹紧到 `1e6` |
-| `corridor_shrink` | `0.0` | 走廊初始收缩（米）；迭代中自动减半 |
+| `corridor_shrink` | `0.0` | 走廊初始收缩（米） |
 | `max_speed` / `max_acc` | `3.0` / `1.0` | 只用于时间分配，不是硬约束 |
+| `input_simplify_tolerance` | `0.03` | 仅在替代弦无碰撞时简化输入路径（米） |
+| `input_max_segment_length` | `0.5` | 平滑前的最大控制点间距（米） |
+| `max_path_deviation` | `0.08` | 最终平滑路径相对原规划路径的最大偏移（米） |
+| `straight_tolerance` | `0.02` | 直线判断横向误差上限（米） |
+| `output_spacing` | `0.05` | 输出几何路径按弧长采样间隔（米） |
 | `orientation_mode` | `tangent` | `identity` 或 `tangent` |
 | `publish_sfc` | `true` | 是否发布走廊 MarkerArray |
 | `sfc_topic` | `~/sfc_corridor` | 解析为 `/<smoother_server>/sfc_corridor` |
@@ -69,11 +75,11 @@ ros2 param get /smoother_server smoother_plugins   # ["minimum_snap_smoother"]
 
 ## 失败语义
 
-- QP 不收敛或超时（上游 `setTL(10)`）：**不改动传入路径**，返回 `false`；
-  上游没有闭式兜底，也没有本仓库此前的加密折线 fallback；
+- QP 不收敛或超时：若原路径逐段通过相同占用图的碰撞检查，输出重采样后的原路径并
+  返回 `true`。原路径有碰撞时**不改动传入路径**，返回 `false`；
 - 代价地图不可用：原样返回路径，节流 WARN；
-- `backend=corridor` 以方形走廊为硬约束；上游方块扩张会跳过未检查的环（方块内可能
-  含障碍，见本包 `PATCHES.md` 的「方块扩张缺陷」）。
+- `backend=corridor` 以经逐格验证的轴对齐走廊为硬约束，并叠加相对参考路径的局部
+  矩形约束。最终曲线仍会按原始占用快照做独立碰撞检查。
 
 ## SFC 走廊可视化（RViz）
 
@@ -96,11 +102,11 @@ ros2 topic hz /smoother_server/sfc_corridor
 ## 构建与测试
 
 ```bash
-colcon build --packages-select srm27_nav_smoother --symlink-install \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON --parallel-workers 2
+JOBS=2 PKG_WORKERS=1 ./scripts/build/build_safe.sh \
+  --packages-select srm27_nav_smoother --symlink-install \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 colcon test --packages-select srm27_nav_smoother --event-handlers console_direct+
 ```
 
-测试覆盖：MarkerArray 结构（`test_sfc_markers`）、pluginlib 注册
-（`test_pluginlib_load`）、SFC 原点补丁 P7（`test_sfc_origin`）与 P10 走廊落帧
-（`test_sfc_bound_frame`）；SFC 栅格语义/边界补圈在 `srm27_map_core`（`test_sfc_grid`）。
+测试覆盖：直道保持笔直、录制绕桩路径偏移限制、输出等弧长采样、失败安全回退和障碍
+净空（`test_reference_smoothing`）；MarkerArray、pluginlib、SFC 原点及逐格走廊边界。
