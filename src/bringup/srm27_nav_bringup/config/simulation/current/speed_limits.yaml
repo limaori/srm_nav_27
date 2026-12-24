@@ -1,33 +1,33 @@
-# 仿真限速按 config/real/current/speed_limits.yaml 同步，独立保存以便仿真调试。
+# 仿真限速档位，独立于实车配置，供调试台启动的仿真链使用。
 # 启动时按控制器选择配置，fakeyaw 覆盖对应的平滑器参数。
 # 线速度 m/s，角速度 rad/s，加速度 m/s² 或 rad/s²。
 
 controller_server@omni:
   ros__parameters:
-    FollowPath: {v_linear_max: 2.6, v_linear_min: -2.6, v_angular_max: 12.0, v_angular_min: -12.0}
+    FollowPath: {v_linear_max: 3.0, v_linear_min: -3.0, v_angular_max: 10.0, v_angular_min: -10.0}
 controller_server@minco:
   ros__parameters:
     FollowPath:
-      limits: {max_linear_speed: 4.0, max_linear_accel: 14.0, max_angular_speed: 12.0, max_angular_accel: 25.0}
+      limits: {max_linear_speed: 3.0, max_linear_accel: 10.0, max_angular_speed: 10.0, max_angular_accel: 30.0}
 velocity_smoother@omni:
   ros__parameters:
-    max_velocity: [2.6, 2.6, 0.0]
-    min_velocity: [-2.6, -2.6, 0.0]
-    max_accel: [7.0, 7.0, 0.0]
-    max_decel: [-7.0, -7.0, 0.0]
+    max_velocity: [3.0, 3.0, 0.0]
+    min_velocity: [-3.0, -3.0, 0.0]
+    max_accel: [10.0, 10.0, 0.0]
+    max_decel: [-10.0, -10.0, 0.0]
 velocity_smoother@minco:
   ros__parameters:
-    max_velocity: [4.0, 4.0, 0.0]
-    min_velocity: [-4.0, -4.0, 0.0]
-    max_accel: [14.0, 14.0, 0.0]
-    max_decel: [-7.0, -7.0, 0.0]
+    max_velocity: [3.0, 3.0, 0.0]
+    min_velocity: [-3.0, -3.0, 0.0]
+    max_accel: [10.0, 10.0, 0.0]
+    max_decel: [-10.0, -10.0, 0.0]
 velocity_smoother@fakeyaw:
   ros__parameters:
-    max_velocity: [4.0, 4.0, 0.0]
-    min_velocity: [-4.0, -4.0, 0.0]
-    max_accel: [14.0, 14.0, 0.0]
-    max_decel: [-7.0, -7.0, 0.0]
+    max_velocity: [3.0, 3.0, 0.0]
+    min_velocity: [-3.0, -3.0, 0.0]
+    max_accel: [10.0, 10.0, 0.0]
+    max_decel: [-10.0, -10.0, 0.0]
 srm_cmd_mux:
-  ros__parameters: {vx_max: 4.0, vy_max: 4.0, v_max: 4.0, wz_max: 12.0}
+  ros__parameters: {vx_max: 3.0, vy_max: 3.0, v_max: 3.0, wz_max: 10.0}
 behavior_server:
-  ros__parameters: {max_rotational_vel: 1.0, min_rotational_vel: 0.4, rotational_acc_lim: 3.2}
+  ros__parameters: {max_rotational_vel: 10.0, min_rotational_vel: 0.4, rotational_acc_lim: 30.0}

@@ -589,20 +589,24 @@ def test_slalom_scene_parameters_preserve_geometry_and_planner_ownership():
     assert planner["yastar"]["goal_recovery_radius"] == 0.15
 
 
-def test_slalom_limits_match_real_robot_without_overriding_drive_dynamics():
+def test_slalom_limits_keep_sim_and_real_drive_profiles_explicit():
     import yaml
 
     real_dir = PACKAGE_ROOT / "config/real"
-    assert yaml.safe_load((CONFIG_DIR / "speed_limits.yaml").read_text()) == yaml.safe_load(
-        (real_dir / "speed_limits.yaml").read_text())
     real = yaml.safe_load((real_dir / "nav2_params_srm_minco_fakeyaw.yaml").read_text())
     real_follow = real["controller_server"]["ros__parameters"]["FollowPath"]
     scene = yaml.safe_load((PACKAGE_ROOT.parents[2] / "maps/rmul_slalom/simulation/sim.yaml").read_text())
     overrides = scene["navigation_overrides"]
-    limits = yaml.safe_load((real_dir / "speed_limits.yaml").read_text())
-    linear = limits["controller_server@minco"]["ros__parameters"]["FollowPath"]["limits"]
-    assert linear["max_linear_speed"] == 4.0
-    assert linear["max_linear_accel"] == 14.0
+    sim_limits = yaml.safe_load((CONFIG_DIR / "speed_limits.yaml").read_text())
+    sim_linear = sim_limits["controller_server@minco"]["ros__parameters"]["FollowPath"]["limits"]
+    real_limits = yaml.safe_load((real_dir / "speed_limits.yaml").read_text())
+    real_linear = real_limits["controller_server@minco"]["ros__parameters"]["FollowPath"]["limits"]
+    assert sim_linear["max_linear_speed"] == 3.0
+    assert sim_linear["max_linear_accel"] == 10.0
+    assert sim_linear["max_angular_speed"] == 10.0
+    assert sim_linear["max_angular_accel"] == 30.0
+    assert real_linear["max_linear_speed"] == 4.0
+    assert real_linear["max_linear_accel"] == 14.0
     assert "velocity_smoother" not in overrides and "srm_cmd_mux" not in overrides
     follow = overrides["controller_server"]["ros__parameters"]["FollowPath"]
     planner = overrides["planner_server"]["ros__parameters"]["MincoPlanner"]
@@ -613,8 +617,8 @@ def test_slalom_limits_match_real_robot_without_overriding_drive_dynamics():
     assert "project_braking_velocity" not in real_follow["safety"]
     assert real_follow["mpc"].get("cruise_feedforward", 0.0) == 0.0
     smoother = overrides["smoother_server"]["ros__parameters"]["minimum_snap_smoother"]
-    assert smoother["max_speed"] == linear["max_linear_speed"]
-    assert smoother["max_acc"] == linear["max_linear_accel"]
+    assert smoother["max_speed"] == sim_linear["max_linear_speed"]
+    assert smoother["max_acc"] == sim_linear["max_linear_accel"]
     recovery = overrides["controller_server"]["ros__parameters"]["FollowPath"]["recovery"]
     assert recovery["escape_speed"] == real_follow["recovery"]["escape_speed"]
 

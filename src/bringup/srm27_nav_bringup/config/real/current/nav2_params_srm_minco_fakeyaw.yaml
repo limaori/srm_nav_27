@@ -1115,9 +1115,9 @@ local_costmap:
         # ★ 2026-11-27：0 → 2.0（与仿真对齐）。旧配置每个更新周期 resetMaps() 后
         #   只按 terrain_analysis 最近 decayTime(0.5 s) 的点重建，图层本身零记忆；
         #   云台/底盘自转、遮挡或偶尔丢帧时障碍会"看到 0.5 s、丢 1~2 s"地闪。
-        #   hold_time 把"最近一次被观测到"的世界格保留 2 s，有效记忆与重访周期解耦。
-        #   移动目标会留下最多 2 s 拖影，窄道里若发现贴着人走不动再降到 1.0。
-        hold_time: 2.0
+        #   hold_time 把"最近一次被观测到"的世界格保留 1.1 s，覆盖 200° 视野、
+        #   150°/s 大 yaw 转动时约 1.07 s 的盲区重访间隔。
+        hold_time: 1.1
         # ★ 2026-11-24：0.0 → 0.10。terrain_analysis 除障碍点外还会发一批
         #   “2D free-space 网格点”（z=vehicleZ≈0、intensity=vehicleHeight），
         #   0.0 会把它们全部当成障碍，局部/全局代价地图在机器人周围铺出一大片
@@ -1197,8 +1197,8 @@ global_costmap:
         unknown_threshold: 5
         z_resolution: 0.05
         z_voxels: 16
-        # ★ 2026-11-27：0 → 2.0（同 local；全局层 5 Hz，0.5~1 s 的遮挡就会让障碍消失）。
-        hold_time: 2.0
+        # ★ 2026-12-25：2.0 → 1.1（同 local；覆盖 200° 视野、150°/s 大 yaw 的重访间隔）。
+        hold_time: 1.1
         # ★ 2026-11-24：0.0 → 0.10（同 local；排除 terrain 的 free-space 网格点）。
         min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0

@@ -449,7 +449,7 @@ MINISNAP_SMOOTHER_OVERRIDE = {
     "max_corridor_range": 2.5,
     "corridor_shrink": 0.0,
     "max_speed": 3.0,
-    "max_acc": 1.0,
+    "max_acc": 10.0,
     "orientation_mode": "tangent",
     "publish_sfc": True,
     "sfc_topic": "~/sfc_corridor",
@@ -984,6 +984,9 @@ def generate_launch_description():
         condition=IfCondition(start_chassis_control),
         launch_arguments={
             "decision_required": LaunchConfiguration("decision_required"),
+            # 仿真角加速度档位与 speed_limits.yaml 中的 max_angular_accel=30 对齐。
+            # 实车入口不走这个覆盖，继续使用底盘基础配置的 25 rad/s²。
+            "wz_ramp": "30.0",
             "namespace": namespace,
             "use_sim_time": use_sim_time,
             # 显式传底盘控制自己的参数文件：底盘限速（vx_max/vy_max/v_max/wz_max）与超时
