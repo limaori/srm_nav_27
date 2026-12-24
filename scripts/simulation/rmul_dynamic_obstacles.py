@@ -5,10 +5,10 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 SDF=(ROOT/'maps/rmul_2027/simulation/models/legacy_obstacle.sdf').read_text()
 OBSTACLES=[
- ('legacy_obstacle_1',(0.2,7.0),(0.2,10.0)),
- ('legacy_obstacle_2',(11.2,5.0),(11.2,8.0)),
- ('legacy_obstacle_3',(11.0,0.4),(11.0,3.0)),
- ('legacy_obstacle_4',(0.4,1.0),(0.4,4.0)),
+ ('legacy_obstacle_1',(-3.0,-3.0),(-3.0,-1.0)),
+ ('legacy_obstacle_2',(12.0,10.0),(12.0,12.0)),
+ ('legacy_obstacle_3',(-3.0,10.0),(-1.0,10.0)),
+ ('legacy_obstacle_4',(12.0,-3.0),(10.0,-3.0)),
 ]
 rng=random.Random(20271225)
 
