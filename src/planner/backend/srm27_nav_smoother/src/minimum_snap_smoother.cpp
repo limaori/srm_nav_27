@@ -17,7 +17,6 @@
 #include <vector>
 
 #include "minimumSnap.hpp"
-#include "remove_adjacent_duplicate_points.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
@@ -332,22 +331,7 @@ bool MinimumSnapSmoother::smooth(
     return false;
   }
 
-  // 1) MinimumSnap allocates time per segment. Repeated adjacent positions
-  //    otherwise create zero-duration segments and invalidate the whole input.
-  const auto raw_points = pointsFromPath(path);
-  const auto points = detail::removeAdjacentDuplicatePoints(raw_points);
-  if (points.size() < 2) {
-    // A path with one unique position has nothing to smooth. Leave it untouched.
-    publishSfcMarkers(path, {}, {}, false);
-    return true;
-  }
-  if (points.size() != raw_points.size()) {
-    RCLCPP_DEBUG(
-      node->get_logger(), "MinimumSnapSmoother: removed %zu adjacent duplicate points",
-      raw_points.size() - points.size());
-  }
-
-  // 2) 取栅格快照。CostmapSubscriber 返回的是共享指针，
+  // 1) 取栅格快照。CostmapSubscriber 返回的是共享指针，
   //    但内容仍可能被 costmap 线程更新，故先深拷贝再算。
   auto costmap = costmap_sub_ ? costmap_sub_->getCostmap() : nullptr;
   if (!costmap) {
@@ -376,7 +360,7 @@ bool MinimumSnapSmoother::smooth(
     return false;
   }
 
-  // 3) 上游对象。setMap 必须传 originx/originy：SfcSquare 用
+  // 2) 上游对象。setMap 必须传 originx/originy：SfcSquare 用
   //    (x - originPos)/mapping 反算索引（P7 补丁已统一为减号）。
   MinimumSnap smoother;
   smoother.setMap(
@@ -387,6 +371,9 @@ bool MinimumSnapSmoother::smooth(
   smoother.setStrictCollision(strict_collision_);
   // 上游 main.cpp:147/149：采样间隔 0.1 s、迭代时间上限 10 s。
   smoother.setTL(10.0);
+
+  // 3) 输入：直接使用规划器给出的稀疏路径，不切角、不加密（上游 main.cpp:152）。
+  const std::vector<Eigen::Vector2f> points = pointsFromPath(path);
 
   // 诊断用：同一批路径点的**初始** getCorridor 方块（未经过碰撞迭代 shrink），
   // 这才是"实际还剩多少自由空间"。求解仍然只用 result.corridor。
