@@ -112,8 +112,8 @@ navigation_overrides:
     ros__parameters:
       minimum_snap_smoother:
         plugin: srm27_nav_smoother::MinimumSnapSmoother
-        max_speed: 4.0
-        max_acc: 14.0
+        max_speed: 3.0
+        max_acc: 10.0
         input_simplify_tolerance: 0.015
         input_max_segment_length: 1.2
         minimum_clearance: 0.425
