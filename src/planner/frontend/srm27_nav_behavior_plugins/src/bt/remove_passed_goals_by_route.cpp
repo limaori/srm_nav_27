@@ -60,7 +60,7 @@ BT::PortsList RemovePassedGoalsByRoute::providedPorts()
     BT::InputPort<Goals>("input_goals", "原始目标列表(顺序即规划意图的路线)"),
     BT::OutputPort<Goals>("output_goals", "删掉已通过的途径点之后的目标列表"),
     BT::OutputPort<Goals>("route_request", "供过洞锁存识别抢占的原始请求（可选）"),
-    BT::InputPort<double>("radius", 0.40, "车离该点小于该半径即判为已通过"),
+    BT::InputPort<double>("radius", 0.70, "车离该点小于该半径即判为已通过"),
     BT::InputPort<bool>("keep_last", true, "永不删除最后一个点(终点)"),
     BT::InputPort<std::string>("global_frame", std::string("map"), "全局坐标系"),
     BT::InputPort<std::string>("robot_base_frame", std::string("base_link"), "机器人坐标系"),
@@ -121,7 +121,7 @@ BT::NodeStatus RemovePassedGoalsByRoute::tick()
     }
   }
 
-  double radius = 0.40;
+  double radius = 0.70;
   bool keep_last = true;
   std::string global_frame = "map";
   std::string robot_base_frame = "base_link";

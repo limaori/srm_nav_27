@@ -418,14 +418,17 @@ void SensorScanGenerationNode::publishOdometry(
   // 差分分母使用消息采样时间差（不是回调到达时间差），因此仿真倍速/暂停/回放时
   // 速度不会因为“到达节奏”变化而产生错误量级（方案 §2.3 修正项 1）。
   const double dt = has_previous_odometry_ ? (stamp - previous_odometry_stamp_).seconds() : 0.0;
+  const double current_yaw = tf2::getYaw(transform.getRotation());
 
   bool velocity_valid = false;
   if (has_previous_odometry_ && dt > 1.0e-6) {
     const auto delta = transform.getOrigin() - previous_odometry_transform_.getOrigin();
     const double previous_yaw = tf2::getYaw(previous_odometry_transform_.getRotation());
-    const double current_yaw = tf2::getYaw(transform.getRotation());
     const double dyaw = normalizeAngle(current_yaw - previous_yaw);
-    const double translation = std::hypot(delta.x(), delta.y());
+    const double position_residual = std::hypot(
+      delta.x() - last_valid_parent_linear_x_ * dt,
+      delta.y() - last_valid_parent_linear_y_ * dt);
+    const double yaw_residual = normalizeAngle(dyaw - last_valid_angular_z_ * dt);
 
     if (dt > max_sample_gap_) {
       // 间隔过大（暂停、丢包、回放跳段）：不给速度，避免把长间隔噪声放大成尖峰。
@@ -433,20 +436,16 @@ void SensorScanGenerationNode::publishOdometry(
         this->get_logger(), *this->get_clock(), 5000,
         "里程计采样间隔 %.3f s 超过 max_sample_gap %.3f s，本次不输出差分速度", dt,
         max_sample_gap_);
-    } else if (translation > max_position_jump_ || std::abs(dyaw) > max_yaw_jump_) {
-      // 位姿跳变（重定位/坐标系跳变）：清零并标记不可用，让下游明确看到失效。
+    } else if (position_residual > max_position_jump_ || std::abs(yaw_residual) > max_yaw_jump_) {
+      // Use the prediction residual so normal travel across a missing frame
+      // does not look like a coordinate reset.
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 5000,
-        "里程计位姿跳变 (%.3f m, %.3f rad)，本次速度置零", translation, dyaw);
+        "里程计运动预测残差过大 (%.3f m, %.3f rad)，本次沿用上次父系速度",
+        position_residual, yaw_residual);
     } else {
-      // twist 表达在 child_frame_id 下：父系差分速度必须旋转到车体系。
-      // 二维平面刚体的关系为 v_child = R(yaw)^T * (dp/dt)_parent，旋转不改变角速度。
-      const double c = std::cos(previous_yaw);
-      const double s = std::sin(previous_yaw);
-      const double vx_parent = delta.x() / dt;
-      const double vy_parent = delta.y() / dt;
-      last_valid_linear_x_ = c * vx_parent + s * vy_parent;
-      last_valid_linear_y_ = -s * vx_parent + c * vy_parent;
+      last_valid_parent_linear_x_ = delta.x() / dt;
+      last_valid_parent_linear_y_ = delta.y() / dt;
       last_valid_angular_z_ = dyaw / dt;
       velocity_valid = true;
     }
@@ -459,8 +458,12 @@ void SensorScanGenerationNode::publishOdometry(
   } else {
     last_odometry_velocity_valid_ = velocity_valid;
   }
-  out.twist.twist.linear.x = last_valid_linear_x_;
-  out.twist.twist.linear.y = last_valid_linear_y_;
+  // The twist and pose share the current stamp and child frame. Using the
+  // previous yaw rotates the velocity again when a consumer returns to odom.
+  const double c = std::cos(current_yaw);
+  const double s = std::sin(current_yaw);
+  out.twist.twist.linear.x = c * last_valid_parent_linear_x_ + s * last_valid_parent_linear_y_;
+  out.twist.twist.linear.y = -s * last_valid_parent_linear_x_ + c * last_valid_parent_linear_y_;
   out.twist.twist.linear.z = 0.0;
   out.twist.twist.angular.x = 0.0;
   out.twist.twist.angular.y = 0.0;

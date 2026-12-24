@@ -48,6 +48,7 @@ TEST(DiagnosticsTest, ContainsAllRequiredMetricKeys)
 {
   srm27_minco_controller::ControllerDiagnostics diagnostics;
   diagnostics.planning_result = "success";
+  diagnostics.trajectory_invalidation_reason = "odometry reset";
   diagnostics.terminal_reason = "planning_horizon";
   diagnostics.terminal_speed = 0.8;
   diagnostics.esdf_time_ms = 0.11;
@@ -92,10 +93,12 @@ TEST(DiagnosticsTest, ContainsAllRequiredMetricKeys)
   EXPECT_EQ(array.status.front().message, "success");
   EXPECT_EQ(valueOf(array, "terminal_reason"), "planning_horizon");
   EXPECT_EQ(valueOf(array, "terminal_speed"), "0.8");
+  EXPECT_EQ(valueOf(array, "trajectory_invalidation_reason"), "odometry reset");
 
   // 方案 §11.3 列出的指标必须全部存在。
   const std::vector<std::string> required = {
     "planning_result",
+    "trajectory_invalidation_reason",
     "esdf_time_ms",
     "frontend_time_ms",
     "pre_time_ms",

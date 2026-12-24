@@ -595,7 +595,7 @@ controller_server:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
       # 制动后重新检查位置，避免进过目标范围又滑出时仍报告成功。
       stateful: False
-      # 给 UL 的 0.50m 驻守范围留出 0.10m 栅格端点误差余量，且大于巡逻过点半径 0.35m。
+      # 给 UL 的 0.50m 驻守范围留出 0.10m 栅格端点误差余量。途径点经过半径为 0.70m。
       # MINCO 终点停车读取同一个 GoalChecker 容差，保持到点与急停判据一致。
       xy_goal_tolerance: 0.40                           # 平面位置容差（米）
       yaw_goal_tolerance: 6.28                          # 航向角容差（弧度），自由 yaw

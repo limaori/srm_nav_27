@@ -145,8 +145,9 @@ private:
   tf2::Transform previous_odometry_transform_;
   rclcpp::Time previous_odometry_stamp_{0, 0, RCL_ROS_TIME};
   bool has_previous_odometry_{false};
-  double last_valid_linear_x_{0.0};
-  double last_valid_linear_y_{0.0};
+  // Preserve velocity in the parent frame across changing child-frame yaw.
+  double last_valid_parent_linear_x_{0.0};
+  double last_valid_parent_linear_y_{0.0};
   double last_valid_angular_z_{0.0};
   /// \brief 上一次里程计发布是否带着有效速度。
   bool last_odometry_velocity_valid_{false};

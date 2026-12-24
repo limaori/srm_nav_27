@@ -608,21 +608,17 @@ controller_server:
     general_goal_checker:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
       stateful: True
-      # 与实车 Omni 配置保持一致（main 已由 0.15 放宽到 0.4）：航点跳过半径 0.35 必须小于
-      # 本容差，否则最后一个航点会在判定到达前被删掉、车掉头往回走（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的约束说明）。
+      # 终点位置容差；途径点由 BT 以 0.70 m 半径按序确认，keep_last=true 保留最终目标，
+      # 因此最终到达仍由本 GoalChecker 独立判定。
       # 平面位置容差（米）。它同时是**终点急停的进入半径**（terminal.tolerance = 0 会跟随它），
       # 所以这一个数同时决定"在哪开始急刹"和"多近算到点"。
       # 0.50 的含义：车距末点 0.50 m 时立刻给零速，滑行 v²/(2·a_chassis) 后停下；
       # 只要底盘减速能力 >= v_entry²/(4·tol)（见 terminal 段注释）停车点就仍在末点 ±0.5 m 内。
-      # 约束：必须大于行为树的航点跳过半径 0.35（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的说明），且不小于
-      # terminal_reached_radius（0.20）。0.50 > 0.35 与 0.50 > 0.20 都满足。
+      # 约束：不小于 terminal_reached_radius（0.20）。途径点半径不控制最终目标判定。
       # ★ 2026-11-14：0.50 → 0.20（0.7 m 窄道测试）。0.50 时车停在离目标 0.47~0.49 m
       #   就判"Reached the goal!"（本轮日志 13 次），等于从来没真正走到点上，窄道
       #   测试完全测不出来。0.20 是下限：必须 >= terminal_reached_radius(0.20)。
-      #   ⚠ 0.20 < 航点跳过半径 0.35：只做单目标（navigate_to_pose）没问题；改用
-      #     waypoint / navigate_through_poses 时要改回 0.40 以上，否则末航点会被提前删掉。
+      #     waypoint / navigate_through_poses 的最终目标仍保留，由 GoalChecker 独立判定。
       xy_goal_tolerance: 0.20                           # 平面位置容差（米）
       yaw_goal_tolerance: 6.28                          # 航向角容差（弧度），自由 yaw
       trans_stopped_velocity: 0.1                      # 判定停稳的平移速度阈值（米/秒）

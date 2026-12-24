@@ -107,14 +107,15 @@ protected:
 
   /// \brief 建立适配层；`velocity_filter_alpha = 1` 表示关闭低通，便于精确断言。
   bool configureAdapter(
-    const std::string & _planning_frame = "odom", const std::string & _odom_topic = "odometry")
+    const std::string & _planning_frame = "odom", const std::string & _odom_topic = "odometry",
+    double _max_sample_gap = 0.20)
   {
     srm27_minco_controller::StateAdapter::Config config;
     config.odometry_topic = _odom_topic;
     config.base_frame = "base_link";
     config.planning_frame = _planning_frame;
     config.timeout = 0.10;
-    config.max_sample_gap = 0.20;
+    config.max_sample_gap = _max_sample_gap;
     config.max_position_jump = 0.75;
     config.max_yaw_jump = 1.20;
     config.twist_in_child_frame = true;
@@ -270,6 +271,42 @@ TEST_F(StateAdapterTest, PositionJumpIncrementsResetCount)
   // 0.1 s 内平移 5 m 视为定位重置，而不是真实运动。
   publish(50.100, 5.0, 0.0, 0.0);
   EXPECT_GE(adapter_.resetCount(), 1u) << "位姿跳变必须计入重置计数，控制器据此作废旧轨迹与热启动";
+}
+
+TEST_F(StateAdapterTest, Recorded182838MotionAcrossDroppedFramesDoesNotReset)
+{
+  ASSERT_TRUE(configureAdapter("odom", "odometry", 0.60)) << reason_;
+  // Recording 5446 -> 5741 ms. The 0.887 m motion follows the preceding
+  // measured velocity over a 0.295 s gap, with continuous map correction.
+  const double yaw = -2.10600024699533;
+  const double vx = 1.9512833229;
+  const double vy = 3.6361576038;
+  const double child_x = std::cos(yaw) * vx + std::sin(yaw) * vy;
+  const double child_y = -std::sin(yaw) * vx + std::cos(yaw) * vy;
+  publish(100.0, 1.6493791258, 3.7890880521, yaw, child_x, child_y, 2.6644831014);
+  publish(100.295, 2.1442925146, 4.5253782403, -1.2944440437, 0.0, 3.0, 2.7);
+  EXPECT_EQ(adapter_.resetCount(), 0u);
+}
+
+TEST_F(StateAdapterTest, ContinuousFastYawDoesNotResetButUnexpectedJumpDoes)
+{
+  ASSERT_TRUE(configureAdapter("odom", "odometry", 0.60)) << reason_;
+  publish(110.0, 0.0, 0.0, 0.0, 4.0, 0.0, 5.0);
+  publish(110.3, 1.2, 0.0, 1.5, 4.0 * std::cos(1.5), -4.0 * std::sin(1.5), 5.0);
+  EXPECT_EQ(adapter_.resetCount(), 0u);
+  publish(110.4, 3.6, 0.0, 2.0, 0.0, 0.0, 0.0);
+  EXPECT_EQ(adapter_.resetCount(), 1u);
+  srm27_minco_core::State2D state;
+  ASSERT_TRUE(adapter_.stateAt(110.4, steadyNow(), state, &reason_)) << reason_;
+  EXPECT_DOUBLE_EQ(state.velocity.norm(), 0.0);
+}
+
+TEST_F(StateAdapterTest, PredictionDoesNotCoverAnUnusableSampleGap)
+{
+  ASSERT_TRUE(configureAdapter()) << reason_;
+  publish(120.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0);
+  publish(121.0, 4.0, 0.0, 0.0, 4.0, 0.0, 0.0);
+  EXPECT_EQ(adapter_.resetCount(), 1u);
 }
 
 TEST_F(StateAdapterTest, OutOfOrderSampleIsDroppedAndDoesNotProduceVelocitySpike)

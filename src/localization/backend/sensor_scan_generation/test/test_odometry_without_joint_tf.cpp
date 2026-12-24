@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -61,6 +62,8 @@ rclcpp::QoS inputQos()
 class OdometryWithoutJointTfTest : public ::testing::Test
 {
 protected:
+  void TearDown() override {stop();}
+
   static void SetUpTestSuite()
   {
     // 沙箱/CI 里 ~/.ros 可能是只读的，rclcpp::init() 会因为建日志文件失败直接抛异常。
@@ -88,7 +91,7 @@ protected:
   /// \param _publish_robot_base_tf TF 树反转模式（发 odom->gimbal_yaw，不碰 base_link）
   void start(
     bool _cache_robot_base_transform, bool _publish_robot_base_tf = false,
-    bool _with_joint_tf = false, bool _publish_tf = true)
+    bool _with_joint_tf = false, bool _publish_tf = true, double _max_sample_gap = 0.20)
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides(
@@ -99,6 +102,7 @@ protected:
         rclcpp::Parameter("publish_tf", _publish_tf),
         rclcpp::Parameter("cache_robot_base_transform", _cache_robot_base_transform),
         rclcpp::Parameter("publish_robot_base_tf", _publish_robot_base_tf),
+        rclcpp::Parameter("max_sample_gap", _max_sample_gap),
       });
     generation_ =
       std::make_shared<sensor_scan_generation::SensorScanGenerationNode>(options);
@@ -110,6 +114,10 @@ protected:
     odometry_sub_ = driver_->create_subscription<nav_msgs::msg::Odometry>(
       "odometry", rclcpp::QoS(10).reliable(),
       [this](nav_msgs::msg::Odometry::ConstSharedPtr _msg) {
+        {
+          std::lock_guard<std::mutex> lock(odometry_mutex_);
+          last_odometry_ = *_msg;
+        }
         ++odometry_count_;
         last_odometry_child_frame_ = _msg->child_frame_id;
         last_odometry_z_ = _msg->pose.pose.position.z;
@@ -213,6 +221,31 @@ protected:
     }
   }
 
+  nav_msgs::msg::Odometry publishPose(double seconds, double x, double y, double yaw)
+  {
+    nav_msgs::msg::Odometry odometry;
+    odometry.header.stamp = rclcpp::Time(static_cast<int64_t>(seconds * 1e9));
+    odometry.header.frame_id = "odom";
+    odometry.child_frame_id = "livox_imu";
+    odometry.pose.pose.position.x = x;
+    odometry.pose.pose.position.y = y;
+    odometry.pose.pose.orientation.w = std::cos(yaw / 2.0);
+    odometry.pose.pose.orientation.z = std::sin(yaw / 2.0);
+    sensor_msgs::msg::PointCloud2 scan;
+    scan.header = odometry.header;
+    scan.height = 1;
+    scan.is_dense = true;
+    odom_pub_->publish(odometry);
+    scan_pub_->publish(scan);
+    waitFor(1000ms, [this, &odometry]() {
+        std::lock_guard<std::mutex> lock(odometry_mutex_);
+        return last_odometry_.header.stamp == odometry.header.stamp;
+      });
+    std::lock_guard<std::mutex> lock(odometry_mutex_);
+    EXPECT_EQ(last_odometry_.header.stamp, odometry.header.stamp);
+    return last_odometry_;
+  }
+
   template<typename Predicate>
   static void waitFor(std::chrono::milliseconds _duration, Predicate _done)
   {
@@ -240,7 +273,53 @@ protected:
   std::atomic<int> odom_gimbal_tf_count_{0};
   std::string last_odometry_child_frame_;
   double last_odometry_z_{0.0};
+  std::mutex odometry_mutex_;
+  nav_msgs::msg::Odometry last_odometry_;
 };
+
+TEST_F(OdometryWithoutJointTfTest, TurningTwistUsesCurrentChildFrame)
+{
+  start(true, true, false, true, 0.60);
+  publishPose(100.0, 0.0, 0.0, 0.0);
+  const auto out = publishPose(100.1, 0.3, 0.0, 0.3);
+  const double parent_x = std::cos(0.3) * out.twist.twist.linear.x -
+    std::sin(0.3) * out.twist.twist.linear.y;
+  const double parent_y = std::sin(0.3) * out.twist.twist.linear.x +
+    std::cos(0.3) * out.twist.twist.linear.y;
+  EXPECT_NEAR(parent_x, 3.0, 1e-6);
+  EXPECT_NEAR(parent_y, 0.0, 1e-6);
+}
+
+TEST_F(OdometryWithoutJointTfTest, DroppedFrameMotionKeepsMeasuredVelocity)
+{
+  start(true, true, false, true, 0.60);
+  publishPose(100.0, 0.0, 0.0, 0.0);
+  publishPose(100.1, 0.3, 0.0, 0.3);
+  // More than 0.75 m and 1.20 rad, consistent with the preceding motion.
+  const auto out = publishPose(100.6, 1.9, 0.0, 1.8);
+  const double parent_x = std::cos(1.8) * out.twist.twist.linear.x -
+    std::sin(1.8) * out.twist.twist.linear.y;
+  const double parent_y = std::sin(1.8) * out.twist.twist.linear.x +
+    std::cos(1.8) * out.twist.twist.linear.y;
+  EXPECT_NEAR(parent_x, 3.2, 1e-6);
+  EXPECT_NEAR(parent_y, 0.0, 1e-6);
+  EXPECT_NEAR(out.twist.twist.angular.z, 3.0, 1e-6);
+}
+
+TEST_F(OdometryWithoutJointTfTest, UnexpectedJumpDoesNotBecomeAVelocitySpike)
+{
+  start(true, true, false, true, 0.60);
+  publishPose(100.0, 0.0, 0.0, 0.0);
+  publishPose(100.1, 0.1, 0.0, 0.1);
+  const auto out = publishPose(100.2, 5.0, 0.0, 1.8);
+  const double parent_x = std::cos(1.8) * out.twist.twist.linear.x -
+    std::sin(1.8) * out.twist.twist.linear.y;
+  const double parent_y = std::sin(1.8) * out.twist.twist.linear.x +
+    std::cos(1.8) * out.twist.twist.linear.y;
+  EXPECT_NEAR(parent_x, 1.0, 1e-6);
+  EXPECT_NEAR(parent_y, 0.0, 1e-6);
+  EXPECT_NEAR(out.twist.twist.angular.z, 1.0, 1e-6);
+}
 
 /// \brief 缓存固定外参时：关节角 TF 缺失不影响 /odometry。
 TEST_F(OdometryWithoutJointTfTest, OdometryKeepsFlowingWithoutJointTf)

@@ -45,7 +45,7 @@ const char * kTreeXml = R"(
 <root BTCPP_format="3">
   <BehaviorTree ID="MainTree">
     <RemovePassedGoalsByRoute input_goals="{goals}" output_goals="{goals_out}"
-                              radius="0.40" keep_last="true"/>
+                              radius="0.70" keep_last="true"/>
   </BehaviorTree>
 </root>
 )";
@@ -193,7 +193,7 @@ TEST_F(RemovePassedGoalsByRouteTest, SlalomProgressBetweenGlobalPlans)
 // 严格半径判据(直线路线 (2,0)-(3.2,0)-(4.4,0))
 // ============================================================================
 
-// 车站在 (2.8, 0.512)，离队首 A(2,0) 0.95 m，未进入 0.40 m 到达半径。
+// 车站在 (2.8, 0.512)，离队首 A(2,0) 0.95 m，未进入 0.70 m 到达半径。
 // 离下一个点 B(3.2,0) 0.65 m 更近，仍然不能删除未进入到达半径的 A
 TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadAfterApproachingAndMovingOn)
 {
@@ -202,10 +202,10 @@ TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadAfterApproachingAndMovingOn)
   expectSame(out, kLineRoute, 0, 3);
 }
 
-// 车站在 (2.3, 0.6)，离 A 0.67 m，未进入到达半径，一个点都不删。
+// 车站在 (2.3, 0.8)，离 A 约 0.85 m，未进入到达半径，一个点都不删。
 TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadWhenNotMovingOn)
 {
-  setRobot(2.3, 0.6);
+  setRobot(2.3, 0.8);
   const auto out = tick(makeGoals(kLineRoute));
   expectSame(out, kLineRoute, 0, 3);
 }
@@ -254,7 +254,7 @@ TEST_F(RemovePassedGoalsByRouteTest, EachHeadRequiresItsOwnArrival)
 
 TEST_F(RemovePassedGoalsByRouteTest, CannotRememberNearMissAsArrival)
 {
-  setRobot(2.0, 0.41);
+  setRobot(2.0, 0.7001);
   expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 0, 3);
   setRobot(3.2, 0.0);
   expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 0, 3);
@@ -262,10 +262,16 @@ TEST_F(RemovePassedGoalsByRouteTest, CannotRememberNearMissAsArrival)
 
 TEST_F(RemovePassedGoalsByRouteTest, ArrivalBoundaryIsInclusive)
 {
-  setRobot(2.0, 0.40);
+  setRobot(2.0, 0.70);
   expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
-  setRobot(2.0, 0.4001);
+  setRobot(2.0, 0.7001);
   expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);  // 已到达点永不复活
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ReachesHeadWithinSeventyCentimetres)
+{
+  setRobot(2.0, 0.65);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
 }
 
 TEST_F(RemovePassedGoalsByRouteTest, ConsecutiveReachedPointsKeepFinalGoal)

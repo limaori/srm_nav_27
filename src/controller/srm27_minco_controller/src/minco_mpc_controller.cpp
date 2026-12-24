@@ -615,6 +615,8 @@ PlanarCommandLimits MincoMpcController::planarLimits() const
 void MincoMpcController::activate()
 {
   path_progress_.reset();
+  last_diagnostics_stop_reason_ = "none";
+  last_trajectory_invalidation_reason_ = "none";
   active_ = true;
   passage_executor_.activate();
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
@@ -1075,6 +1077,7 @@ void MincoMpcController::refreshMap(double _stamp)
 
 void MincoMpcController::invalidateTrajectory(const std::string & _reason, double _now_stamp)
 {
+  last_trajectory_invalidation_reason_ = _reason;
   std::atomic_store(&trajectory_, std::shared_ptr<const Trajectory2D>());
   if (path_request_pub_) {
     ++path_request_.path_version;
@@ -2523,16 +2526,19 @@ void MincoMpcController::publishDiagnostics(
   }
   // A throttled sample can hide a complete stop/replan transition. Emit those
   // edges immediately.
-  const bool transition = guard_ && last_gate_reason_ != _diag.localization_gate;
+  const bool transition = (guard_ && last_gate_reason_ != _diag.localization_gate) ||
+    last_diagnostics_stop_reason_ != _diag.stop_reason;
   if (!transition && (_now_stamp - last_diagnostics_stamp_) < diagnostics_period_) {
     return;
   }
   last_gate_reason_ = _diag.localization_gate;
+  last_diagnostics_stop_reason_ = _diag.stop_reason;
   last_diagnostics_stamp_ = _now_stamp;
   const bool healthy = _diag.planning_result == "success" || _diag.planning_result == "idle" ||
                        _diag.planning_result == "external_trajectory";
   ControllerDiagnostics diagnostic = _diag;
   diagnostic.external_validation_result = last_external_validation_result_;
+  diagnostic.trajectory_invalidation_reason = last_trajectory_invalidation_reason_;
   diagnostic_msgs::msg::DiagnosticArray array =
     toDiagnosticArray(diagnostic, planning_frame_, healthy ? kDiagnosticOk : kDiagnosticWarn);
   array.header.stamp = _node->now();

@@ -56,7 +56,7 @@ class WaypointMissionTest(unittest.TestCase):
 
     def test_default_radius_matches_behavior_trees(self):
         from xml.etree import ElementTree
-        self.assertEqual(mission.parse_args(['--pass-through']).passed_radius, 0.40)
+        self.assertEqual(mission.parse_args(['--pass-through']).passed_radius, 0.70)
         self.assertFalse(mission.parse_args(['--pass-through']).backtrack_guard)
         paths = list((ROOT / 'src/bringup/srm27_nav_bringup/nav2_bt').glob(
             'navigate_through_poses_*.xml'))
@@ -198,6 +198,7 @@ class WaypointMissionTest(unittest.TestCase):
     def test_invalid_radius_and_skip_rejected_before_ros_init(self):
         for extra in [
             ['--passed-radius', '0.8'], ['--passed-radius', '0.2'],
+            ['--passed-radius', '0.4'], ['--passed-radius', '0.5'],
             ['--passed-radius', 'nan'], ['--passed-radius', 'inf'],
             ['--passed-radius', '0'], ['--on-failure', 'skip'],
         ]:

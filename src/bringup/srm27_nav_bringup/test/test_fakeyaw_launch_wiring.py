@@ -467,7 +467,7 @@ def test_route_progress_is_not_throttled_with_global_planning():
         progress, rate = pipeline[:2]
         assert progress.tag == "RemovePassedGoalsByRoute", name
         assert progress.get("keep_last") == "true"
-        assert float(progress.get("radius")) == 0.40
+        assert float(progress.get("radius")) == 0.70
         assert progress.get("approach_radius") is None
         assert progress.get("route_margin") is None
         assert pipeline[-1].tag == "AllIntermediateGoalsReached"
