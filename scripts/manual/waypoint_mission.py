@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 # =============================================================
-# SRM 航点任务 (自己的"行为树", 替代 RViz Nav2 面板的途经点模式)
+# SRM 航点任务 (替代 RViz Nav2 面板的途经点模式)
 #
 # 为什么不用面板的航点模式:
-#   RViz Nav2 面板按 Start 发的是 navigate_through_poses —— 一条路径串起所有航点,
-#   BT 里 RemovePassedGoals(radius) 决定"车离多近才把航点从待走列表删掉"。车切内弯
-#   擦过航点时删不掉它, 下一个 3 Hz 重规划又把路径绕回该点, 车就来回折返(实车见过
-#   "Failed to make progress")。本脚本改用**逐个航点独立导航**:
+#   --pass-through 使用 navigate_through_poses。平滑版行为树把整组航点交给全局规划器
+#   生成一条有序路线，再平滑并交给 FollowPath。中间航点只用于塑造路线，不逐点验收；
+#   MINCO 持续局部重规划，任务只在最后一个目标到达后成功。本脚本也支持逐点模式:
 #     waypoint[i] --NavigateToPose--> 成功才发 waypoint[i+1]
-#   每个点只受 goal checker 的 xy_goal_tolerance 约束, 不存在"路径绕回旧航点"。
+#   逐点模式每个点都受 goal checker 的 xy_goal_tolerance 约束。
 #
 #   ⚠ 代价: 逐点导航 = 每个航点都要停车 —— goal checker 必须等车在 0.4 m 内停稳
 #     才算"到达", 到了再发下一个, 车在每个点都会刹一下。想要"除了最后一个点, 其它
@@ -46,16 +45,12 @@
 #        ./scripts/manual/waypoint_mission.py --file mission.yaml --pass-through
 #
 # 途径点模式 (--pass-through) 的到达与速度语义
-#   - 整个列表交给 navigate_through_poses，按列表顺序进入当前点 0.40 m 范围才通过。
-#     行为树 RemovePassedGoalsByRoute 每个 BT 周期检查当前点，终点始终保留。
-#     靠近后远离、离下一点更近都不能算到达，没到当前点就不能跳过它。
-#   - 控制器持续跟踪整条路径，中间点没有终点减速、停稳检查或任务间等待。
-#     终点沿用导航配置的减速和停稳判定。避障、曲率与加速度限幅仍生效。
-#   - 到达进度唯一来源为导航行为树的 waypoint_progress，脚本不再用 TF 单独判点。
-#     新任务带独立时间戳，自动重试保留同一身份和到达锁存，重试只发未到达点。
-#   - 中间点到达后立即触发规划，进行中的跟踪不取消，过期规划结果不能覆盖新路线。
-#     --backtrack-guard 仅记录距离跳变，不取消导航，也不插入停车等待。
-#     终点成功以导航行为树的完整到达检查为准，不因话题延迟重跑已到达点。
+#   - 全部航点按顺序用于一次全局路径规划，MinimumSnap 平滑后交给 FollowPath。
+#     中间点不做距离判定，规划曲线可以从中间点一侧通过。
+#   - FollowPath / MINCO 跟踪至最后一个航点，只有最终目标的 goal checker 决定成功。
+#     中间点不触发停车或等待，避障、曲率、加速度与安全校验仍然生效。
+#   - 路径失败时若没有可信的路线进度，脚本停止自动重发整条路线，避免车已前进后
+#     又被要求折返经过旧点。用户可检查现场后显式重新启动任务。
 #
 # 仿真 (Gazebo) 里怎么用:
 #   ./scripts/bringup/start_waypoints.sh --file missions/xxx.yaml --namespace red_standard_robot1
@@ -92,7 +87,8 @@
 #
 # 失败策略 (每个航点 / 每段途径点航段独立判定):
 #   --retry N        失败后的重试次数 (默认 1; 0 = 失败即按策略处理)。
-#                    --pass-through 时仅在收到行为树进度后重发剩余点，取消后停止自动重试。
+#                    --pass-through 时只有收到兼容行为树发布的可信剩余路线进度才会重试；
+#                    平滑版不发布中间点进度，因此失败后安全停止自动重发。
 #   --on-failure     重试用尽后: abort(默认, 停下并保留现场) / skip(仅逐点停车模式允许)
 #   --timeout SEC    单个航点/整段途径点超时秒数 (默认 0 = 不限时)
 #   --pause SEC      航点之间停顿
@@ -102,7 +98,7 @@
 #   --namespace/-n <ns>  导航栈的命名空间 (仿真默认 red_standard_robot1, 实车留空)。
 #                    把导航 action、进度和 TF 话题挂到 /<ns>/ 下, 本节点自己的服务/话题不动。
 #   --pass-through   途径点模式: 除最后一个点(终点)外都当途径点, 途径点不刹车 (见上)
-#   --passed-radius  途径点模式下"这个点已经开过"的判定半径 (默认 0.40 m)
+#   --passed-radius  兼容旧行为树的途径点判定参数；当前平滑版不使用
 #   --base-frame     判定"已开过"时用的机器人本体坐标系 (默认 base_link)
 #   --frame <frame>  航点统一转到该坐标系 (默认 map); 点击时的固定坐标系不同也能用
 #   --accept-timeout SEC  发出目标后等"已接受"应答的秒数 (默认 8)。超时按失败处理并重试。
@@ -212,7 +208,7 @@ class WaypointMission(Node):
 
         self.waypoints = []          # list[PoseStamped]
         self.state = IDLE
-        self.index = 0               # 逐点模式: 当前目标下标; 途径点模式: 还没开过的第一个点
+        self.index = 0               # 逐点模式的当前目标；途径点模式完成时直接跳到末尾
         self.attempts = 0
         self.pause_until = 0.0
         self.mission_running = False
@@ -626,7 +622,7 @@ class WaypointMission(Node):
         self.result_future = None
         self.state = SEND
         self.publish_markers()
-        self.target_pub.publish(poses[0])
+        self.target_pub.publish(poses[-1])
 
     def send_to_pose(self, pose, count_attempt=True, note=""):
         goal = NavigateToPose.Goal()
@@ -770,8 +766,8 @@ class WaypointMission(Node):
         # 没有权威进度时不能盲目重发旧列表，否则会把已到达点重新设为目标。
         if self.active_mode == "through" and not self.progress_received:
             self.get_logger().error(
-                f"导航失败 ({status_name}) 且没有有效的 waypoint_progress，停止自动重试。"
-                "请确认导航已加载更新后的途径点插件。"
+                f"导航失败 ({status_name}) 且没有可信的剩余路线进度，停止自动重发整条路线。"
+                "检查现场后可显式重新启动任务。"
             )
             self.state = IDLE
             self.mission_running = False
@@ -872,8 +868,8 @@ class WaypointMission(Node):
             elapsed = self.now_sec() - self.goal_started_at
             if status == GoalStatus.STATUS_SUCCEEDED:
                 if self.active_mode == "through":
-                    # BT 的 AllIntermediateGoalsReached 已检查所有中间点。
-                    # action 结果可能先于最后一条进度消息到达，不能因此重跑旧点。
+                    # NavigateThroughPoses 成功意味着完整路径的最终目标已到达。
+                    # 途径点模式不要求中间点逐个通过。
                     self.get_logger().info(
                         f"[终点 {len(self.waypoints)}/{len(self.waypoints)}] 到达, "
                         f"任务完成 (用时 {elapsed:.1f} s, 恢复 {self.recoveries} 次)"
@@ -968,7 +964,7 @@ def parse_args(argv):
     parser.add_argument("--backtrack-limit", type=int, default=3,
                         help="兼容旧命令行，距离跳变不再触发重试或停车")
     parser.add_argument("--passed-radius", type=float, default=PASS_THROUGH_RADIUS,
-                        help="途径点到达半径 (当前统一为 0.40 m)，由导航行为树判定并发布进度")
+                        help="旧行为树兼容参数；当前平滑版不逐个判定途径点")
     parser.add_argument("--base-frame", default="base_link",
                         help="TF 诊断用机器人本体坐标系 (默认 base_link)，到达由导航行为树判定")
     parser.add_argument("--retry", type=int, default=1,
@@ -995,11 +991,6 @@ def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.retry < 0:
         print("[错误] --retry 不能是负数", file=sys.stderr)
-        return 2
-    if args.pass_through and (not math.isfinite(args.passed_radius)
-                              or args.passed_radius != PASS_THROUGH_RADIUS):
-        # 脚本不得比行为树更早放过当前点，也不能接受 NaN/无穷值。
-        print("[错误] --pass-through 的 --passed-radius 需要与导航行为树一致，为 0.40", file=sys.stderr)
         return 2
     if args.pass_through and args.on_failure == "skip":
         print("[错误] 途径点模式必须到达当前点，不允许 --on-failure skip", file=sys.stderr)

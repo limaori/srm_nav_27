@@ -56,12 +56,20 @@ class WaypointMissionTest(unittest.TestCase):
 
     def test_default_radius_matches_behavior_trees(self):
         from xml.etree import ElementTree
-        self.assertEqual(mission.parse_args(['--pass-through']).passed_radius, 0.70)
+        self.assertEqual(
+            mission.parse_args(['--pass-through']).passed_radius, mission.PASS_THROUGH_RADIUS)
         self.assertFalse(mission.parse_args(['--pass-through']).backtrack_guard)
         paths = list((ROOT / 'src/bringup/srm27_nav_bringup/nav2_bt').glob(
             'navigate_through_poses_*.xml'))
         self.assertEqual(len(paths), 4)
         for path in paths:
+            if path.name == 'navigate_through_poses_w_smoothing.xml':
+                root = ElementTree.parse(path)
+                self.assertIsNone(root.find('.//RemovePassedGoalsByRoute'), str(path))
+                self.assertIsNone(root.find('.//AllIntermediateGoalsReached'), str(path))
+                self.assertEqual(
+                    root.find('.//ComputePathThroughPoses').get('goals'), '{goals}')
+                continue
             node = ElementTree.parse(path).find('.//RemovePassedGoalsByRoute')
             self.assertIsNotNone(node, str(path))
             self.assertEqual(float(node.get('radius')), mission.PASS_THROUGH_RADIUS)
@@ -193,17 +201,14 @@ class WaypointMissionTest(unittest.TestCase):
         mission.WaypointMission.send_through_poses(task, task.waypoints)
         self.assertNotEqual(task.through_request_stamp, first_stamp)
         self.assertEqual(task.state, mission.SEND)
-        task.target_pub.publish.assert_called_with(task.waypoints[0])
+        task.target_pub.publish.assert_called_with(task.waypoints[-1])
 
-    def test_invalid_radius_and_skip_rejected_before_ros_init(self):
-        for extra in [
-            ['--passed-radius', '0.8'], ['--passed-radius', '0.2'],
-            ['--passed-radius', '0.4'], ['--passed-radius', '0.5'],
-            ['--passed-radius', 'nan'], ['--passed-radius', 'inf'],
-            ['--passed-radius', '0'], ['--on-failure', 'skip'],
-        ]:
-            with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(mission.main(['--pass-through', *extra]), 2)
+    def test_legacy_radius_is_ignored_but_skip_is_rejected(self):
+        self.assertNotEqual(
+            mission.parse_args(['--pass-through', '--passed-radius', 'nan']).passed_radius,
+            mission.parse_args(['--pass-through', '--passed-radius', 'nan']).passed_radius)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(mission.main(['--pass-through', '--on-failure', 'skip']), 2)
 
 
 if __name__ == '__main__':

@@ -359,10 +359,18 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     // Both transit and stop trajectories must cover the measured state's
     // braking time. A moving horizon also needs a real MPC prefix because it
     // cannot use the validator's stationary extension at the endpoint.
-    const double stopping_time = _request.state.valid
-      ? validator_config.reaction_latency +
-          _request.state.velocity.norm() / validator_config.braking_deceleration
+    // The controller validates this trajectory against a newer odometry sample.
+    // During the planner's request/solve/publish latency the robot can accelerate,
+    // so sizing the horizon from only this request's measured speed can leave the
+    // controller with less stopping coverage than it requires. Reserve enough
+    // time for the fastest speed the controller is allowed to command. The
+    // measured speed remains the validator's per-request requirement, while this
+    // upper bound makes the published moving horizon safe across that speed drift.
+    const double stopping_speed = _request.state.valid
+      ? _request.limits.max_linear_speed
       : 0.0;
+    const double stopping_time = validator_config.reaction_latency +
+      stopping_speed / validator_config.braking_deceleration;
     const double min_duration = result.terminal_speed <= 1.0e-6
       ? stopping_time
       : std::max(stopping_time, validator_config.required_prefix_duration);

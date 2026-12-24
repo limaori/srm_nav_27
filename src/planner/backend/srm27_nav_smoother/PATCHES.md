@@ -14,6 +14,7 @@
 | P7 | `vendor/src/MinimumSnapOsqp/sfcSquare.cpp` | 46-47, 145-146, 236-237, 297-298, 356-357 | 10 行 `(x + originPos)/mapping` → `(x - originPos)/mapping` | **单测验证** |
 | P10 | `vendor/src/MinimumSnapOsqp/sfcSquare.cpp` | 226-231、287-292、469-474 | 3 处 `index * mapping - originPos` → `+ originPos`（索引 → 世界坐标补回原点） | **`test_sfc_bound_frame` + 实车地图实测** |
 | P11 | `vendor/src/MinimumSnapOsqp/minimumSnap.cpp` | `iterate()`、`osqpExecute()` | 新增节流诊断日志（`[smooth-iter]` / `[osqp-fail]` / `[osqp-execute]`）+ `<iomanip>`/`<limits>` | 编译 + 现场日志 |
+| P12 | `vendor/src/MinimumSnapOsqp/sfcSquare.cpp` | `_getBoundSquare2()` | 逐格检查扩张边界，修复跳格漏检与地图越界访问 | `ExpansionNeverIncludesObstacleOrOutsideCells` |
 
 ---
 
@@ -114,19 +115,12 @@ P7 只统一了**世界 → 索引**方向，漏掉了反方向，两个方向�
 - 2026-11-23 实车地图端到端：`/global_costmap/costmap_raw` + 2.5 m 空闲走廊路径，
   发布的 10 个方块全部含平滑路径点、中心到路径最近 0.28 m、中心全部落在空闲格上。
 
-### P10 暴露出的上游方块扩张缺陷（未修，登记）
+### P12 · SFC 扩张逐格边界检查（2026-12-24）
 
-`_getBoundSquare2` 在某一侧贴到障碍后会**每轮把另一侧扩 2 格，却只检查 1 格**：
-
-```cpp
-if(freeTop){top--;}else{bottom++;}     // 贴顶后：bottom 先 +1
-if(freeBottom){bottom++;}else if(freeTop){top--;}   // 再 +1，共 +2
-```
-
-被跳过的那一行/列永远不会再做障碍检查，所以**方块内部可能含障碍**（实车地图实测
-约 4.5% 的方块内部采样格为障碍）。这与「SFC 不保证无碰撞」的既有登记一致，也是
-`backend: corridor` 仍不建议上车的另一半原因。本包不修它：修了会改变 corridor 后端的
-求解语义，需要单独评估；可视化里如实画出原始方块，不做美化。
+上游 `_getBoundSquare2()` 一侧贴障后会在同一轮把另一侧移动两格，却只检查一格，
+也会直接访问地图边界外的格子。现在每轮每个方向最多扩一格，先完整检查新增边，
+并检查前序扩张产生的角格。遇障或地图边缘时停止该方向的扩张。这样方块内部格
+都经过检查，且边界访问不会越界。新增的纯算法测试遍历最终方块内每个栅格断言自由。
 
 > 2026-11-24：按“参数和逻辑直接抄开源 main.cpp”的要求，默认后端已切到
 > `OSQPCorridor`、`order=6`、起点速度 0，并移除了路径加密/切角/fallback。
@@ -167,8 +161,6 @@ if(freeBottom){bottom++;}else if(freeTop){top--;}   // 再 +1，共 +2
 - `autoBackend()` 返回 `OSQPCorridor`，但仅在 `backend==Invalid` 时被调用（默认 `Close`）。
 - OSQP 未收敛 `return {}` → `success=false`，**并无**上游 `main.cpp:163` 注释所说的闭式 fallback。
 - `strictCollision` 默认 `false`，`obstacleTolerance=2` 硬编码；SFC「安全走廊」不保证无碰撞。
-- `_getBoundSquare2` 一侧贴墙时另一侧每轮扩 2 格只查 1 格，会跳过一行/列的障碍检查，
-  方块内部可能含障碍（P10 节末实测约 4.5%），`backend: corridor` 的约束因此不严格。
 - `setDt()` 在当前 `solve()` 路径实际不生效（`lineDecoder` 每段固定采样 11 点）。
 - 上游 `CMakeLists.txt` 注释掉了 `CXX_STANDARD`，却无条件 `find_package(OpenCV REQUIRED)`；
   本工作区不使用该文件。

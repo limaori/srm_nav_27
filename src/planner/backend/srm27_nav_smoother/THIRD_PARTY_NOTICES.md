@@ -28,10 +28,10 @@
 | `src/MinimumSnapOsqp/minimumSnap.hpp` | 11916 | `1dff6839799fe7f8a6193eabbec2d9adce985d2c69bc5f0c423fb838b9439b3c` | 同左（未改） |
 | `src/MinimumSnapOsqp/minimumSnap.cpp` | 40612 | `368e220c8cfc4928decd8668c3d09c7bebaf8492b59be134a8337b5f5a56d1c0` | `f11c7bb98ac988446e573dc775197627753963c0fad7f42e6c3b60a7141f6112` |
 | `src/MinimumSnapOsqp/sfcSquare.hpp` | 4674 | `bfaee73cbfda1f46aea794b80da29d7ea3651ed80a45efd50a5f05fe57145c8b` | `b4f98ca8ef7e741bb33312eb79902d764068c2f145227e1f1e20af028d6bc3f7` |
-| `src/MinimumSnapOsqp/sfcSquare.cpp` | 19545 | `05f9d5c028af2d0a353abf2a85ff44ef7569877758cf3c374cc735e8050986dd` | `84c516d4bc1637cfbce78aeb75e190f61319ba30cd2eb4d29f25935c08cfa43a` |
+| `src/MinimumSnapOsqp/sfcSquare.cpp` | 19545 | `05f9d5c028af2d0a353abf2a85ff44ef7569877758cf3c374cc735e8050986dd` | `af840a8d8ad2d9f8e6581d5798e4b746e7fc2f1d94169947e479d161774d0da8` |
 | `LICENCE` | 1091 | `fab3c8fd7e83f54e1d8a45d08d3683eb8ba47a52a08bb7dbaac550d7160677a0` | 同左（**原样不改**） |
 
-> 「当前工作区 sha256」含全部已登记补丁（P3/P6/P7/P10/P11）。最初引入时该列记的是
+> 「当前工作区 sha256」含全部已登记补丁（P3/P6/P7/P10/P11/P12）。最初引入时该列记的是
 > P3/P6/P7 之后的值；2026-11-23 追加 P10（索引→世界补原点）、P11（OSQP 失败诊断日志）
 > 后变了，2026-11-24 迁包时按实际内容重算。**新增/修改补丁时必须同步更新本列**。
 >

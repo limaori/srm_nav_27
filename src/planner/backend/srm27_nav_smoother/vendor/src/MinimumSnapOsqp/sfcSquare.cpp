@@ -374,98 +374,34 @@ SfcSquare::PointPair SfcSquare::_getBoundSquare2(float x, float y, float maxRang
     int left, top, right, bottom;
     left = right = xint;
     top = bottom = yint;
-    bool freeTop = true, freeBottom = true, freeLeft = true, freeRight = true;
+    // [TDT-NAV-KIT PATCH P12] Grow by one cell only after checking the entire
+    // new edge. This also guards map bounds, which upstream indexed unchecked.
+    auto cellIsFree = [this](int row, int col) {
+        return row >= 0 && row < map.rows() && col >= 0 && col < map.cols() &&
+               map(row, col) != 0;
+    };
+    auto rowIsFree = [&cellIsFree](int row, int firstCol, int lastCol) {
+        for(int col = firstCol; col <= lastCol; ++col){
+            if(!cellIsFree(row, col)) return false;
+        }
+        return true;
+    };
+    auto colIsFree = [&cellIsFree](int col, int firstRow, int lastRow) {
+        for(int row = firstRow; row <= lastRow; ++row){
+            if(!cellIsFree(row, col)) return false;
+        }
+        return true;
+    };
     for(int a = 1; a<maxRangeInt/2; a++){
-        // 此外不判断边界，因为边界会在地图膨胀的时候处理（除非我忘了）
-        // 两侧都夹住的时候。停止
-
-        // 判断边缘，单侧阻碍就往另一侧扩张，保证形状为方形（或者接近方形）
-        if(freeTop){
-            for(int i = left; i<=right; i++){
-                if(map(top - 1, i) == 0){
-                    freeTop = false;
-                    break;
-                }
-            }
-        }
-        else{
-            for(int i = left; i<=right; i++){
-                if(map(bottom + 1, i) == 0){
-                    freeBottom = false;
-                    break;
-                }
-            }
-        }
-        if(freeBottom){
-            for(int i = left; i<=right; i++){
-                if(map(bottom + 1, i) == 0){
-                    freeBottom = false;
-                    break;
-                }
-            }
-        }
-        else if(freeTop){
-            for(int i = left; i<=right; i++){
-                if(map(top - 1, i) == 0){
-                    freeTop = false;
-                    break;
-                }
-            }
-        }
-        if(freeLeft){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, left - 1) == 0){
-                    freeLeft = false;
-                    break;
-                }
-            }
-        }
-        else{
-            for(int i = top; i<=bottom; i++){
-                if(map(i, right + 1) == 0){
-                    freeRight = false;
-                    break;
-                }
-            }
-        }
-        if(freeRight){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, right + 1) == 0){
-                    freeRight = false;
-                    break;
-                }
-            }
-        }
-        else if(freeLeft){
-            for(int i = top; i<=bottom; i++){
-                if(map(i, left - 1) == 0){
-                    freeLeft = false;
-                    break;
-                }
-            }
-        }
-
-        // 判断角点
-        if(freeTop && freeLeft && map(top - 1, left - 1) == 0){
-            freeTop = freeLeft = false;
-        }
-        if(freeTop && freeRight && map(top - 1, right + 1) == 0){
-            freeTop = freeRight = false;
-        }
-        if(freeBottom && freeLeft && map(bottom + 1, left - 1) == 0){
-            freeBottom = freeLeft = false;
-        }
-        if(freeBottom && freeRight && map(bottom + 1, right + 1) == 0){
-            freeBottom = freeRight = false;
-        }
-
-        // 更新边界
-        if(freeTop)top--;else bottom++;
-        if(freeBottom)bottom++;else if(freeTop) top--;
-        if(freeLeft)left--;else right++;
-        if(freeRight)right++;else if(freeLeft) left--;
-
-        if((!freeTop && !freeBottom) || (!freeLeft && !freeRight)){
+        // Grow each side by at most one cell per pass. Include corners created
+        // by earlier side growth in every subsequent border check. The old
+        // logic could move a far side by two cells after checking only one.
+        bool grew = false;
+        if(rowIsFree(top - 1, left, right)) { --top; grew = true; }
+        if(rowIsFree(bottom + 1, left, right)) { ++bottom; grew = true; }
+        if(colIsFree(left - 1, top, bottom)) { --left; grew = true; }
+        if(colIsFree(right + 1, top, bottom)) { ++right; grew = true; }
+        if(!grew){
             break;
         }
     }

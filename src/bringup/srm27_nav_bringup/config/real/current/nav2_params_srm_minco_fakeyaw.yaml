@@ -517,8 +517,8 @@ bt_navigator:
     # 两个 BT 都换成带 SmoothPath 的版本 —— 不换的话 smoother_server 完全不会被调用
     # （行为树里没有 SmoothPath 节点，2026-11-16 教训）。
     default_nav_to_pose_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_smoothing.xml
-    # through_poses 平滑版 = route_aware（自研 RemovePassedGoalsByRoute）+ SmoothPath，
-    # 并与 to_pose 平滑安全版一致地移除了 BackUp（规划/平滑失败只清图重试，不主动给速度）。
+    # through_poses 平滑版将整组有序航点用于生成单条路线，再经 SmoothPath 跟踪；
+    # 中间点只塑造路线，不逐点验收。规划/平滑失败只清图重试，不主动给速度。
     default_nav_through_poses_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_smoothing.xml
     plugin_lib_names:
       - nav2_compute_path_to_pose_action_bt_node
@@ -608,13 +608,12 @@ controller_server:
     general_goal_checker:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
       stateful: True
-      # 终点位置容差；途径点由 BT 以 0.70 m 半径按序确认，keep_last=true 保留最终目标，
-      # 因此最终到达仍由本 GoalChecker 独立判定。
+      # 终点位置容差；through_poses 平滑版只检查最终目标，中间点不做半径到达判断。
       # 平面位置容差（米）。它同时是**终点急停的进入半径**（terminal.tolerance = 0 会跟随它），
       # 所以这一个数同时决定"在哪开始急刹"和"多近算到点"。
       # 0.50 的含义：车距末点 0.50 m 时立刻给零速，滑行 v²/(2·a_chassis) 后停下；
       # 只要底盘减速能力 >= v_entry²/(4·tol)（见 terminal 段注释）停车点就仍在末点 ±0.5 m 内。
-      # 约束：不小于 terminal_reached_radius（0.20）。途径点半径不控制最终目标判定。
+      # 约束：不小于 terminal_reached_radius（0.20）。
       # ★ 2026-11-14：0.50 → 0.20（0.7 m 窄道测试）。0.50 时车停在离目标 0.47~0.49 m
       #   就判"Reached the goal!"（本轮日志 13 次），等于从来没真正走到点上，窄道
       #   测试完全测不出来。0.20 是下限：必须 >= terminal_reached_radius(0.20)。
@@ -1272,25 +1271,19 @@ smoother_server:
       treat_unknown_as_obstacle: False             # 未知格不按障碍（ROS 适配参数）
       order: 6                                     # 多项式参数数量：6 = 五次多项式（0~5 阶）
       max_dx: 3                                    # 最大导数阶数，3 = minimum jerk
-      strict_collision: True                       # 逐格碰撞检查
+      strict_collision: False                      # 上游默认 false
       backend: "corridor"                          # 上游 main.cpp:163 OSQPCorridor
       collision_iter: 6                            # 碰撞检测迭代次数
       norm_time: True                              # 段内归一化时间
       max_corridor_range: 2.5                      # SFC 最大膨胀范围（米）
-      # 2026-12-23: 取消 0.40 m 的额外走廊收缩，净空继续由 253 膨胀障碍保证。
-      corridor_shrink: 0.0
-      input_simplify_tolerance: 0.03                # 去除厘米级栅格短折线，简化连线必须无碰撞
-      input_max_segment_length: 0.50               # 避免厘米短段紧邻六米长段
-      max_path_deviation: 0.08                     # 平滑结果偏离参考路径的上限（米）
-      straight_tolerance: 0.02                     # 近直线路径在无碰撞时拉直（米）
-      output_spacing: 0.05                         # 几何路径弧长采样间隔（米）
+      corridor_shrink: 0.40                        # SFC 初始收缩（米），迭代中自动减半
       max_speed: 3.0                               # 时间分配用最大速度（上游 3.0）
       max_acc: 1.0                                 # 时间分配用最大加速度（上游 1.0）
       orientation_mode: "tangent"                  # 由相邻点求 yaw（ROS 输出适配）
       # SFC（方形安全飞行走廊）可视化：每次平滑后把走廊方块发成 MarkerArray。
       # 话题默认私有名 -> /<smoother_server>/sfc_corridor；RViz 的 MarkerArray
       # 显示已在 srm27_nav_bringup/rviz/nav2_default_view.rviz 里预置。
-      publish_sfc: True                            # 总开关；关掉不影响平滑结果
+      publish_sfc: False                           # 关闭方形走廊可视化，不影响平滑结果
       sfc_topic: "~/sfc_corridor"                  # 发布话题
       sfc_line_width: 0.02                         # 方块线宽（米）
 

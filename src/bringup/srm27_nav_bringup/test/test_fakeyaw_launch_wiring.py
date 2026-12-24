@@ -459,7 +459,7 @@ def test_yastar_override_keeps_a_params_file_that_is_already_yastar():
 def test_route_progress_is_not_throttled_with_global_planning():
     from xml.etree import ElementTree
 
-    for variant, hz in (("w_smoothing", 0.2), ("route_aware", 3.0), ("slalom", 0.02),
+    for variant, hz in (("route_aware", 3.0), ("slalom", 0.02),
                         ("w_replanning_and_recovery", 3.0)):
         name = f"navigate_through_poses_{variant}.xml"
         root = ElementTree.parse(PACKAGE_ROOT / "nav2_bt" / name)
@@ -467,7 +467,7 @@ def test_route_progress_is_not_throttled_with_global_planning():
         progress, rate = pipeline[:2]
         assert progress.tag == "RemovePassedGoalsByRoute", name
         assert progress.get("keep_last") == "true"
-        assert float(progress.get("radius")) == 0.70
+        assert float(progress.get("radius")) == 0.40
         assert progress.get("approach_radius") is None
         assert progress.get("route_margin") is None
         assert pipeline[-1].tag == "AllIntermediateGoalsReached"
@@ -487,6 +487,23 @@ def test_route_progress_is_not_throttled_with_global_planning():
             "route_request") == "{route_request}"
 
 
+def test_smoothed_through_poses_uses_waypoints_only_to_shape_one_route():
+    from xml.etree import ElementTree
+
+    root = ElementTree.parse(
+        PACKAGE_ROOT / "nav2_bt" / "navigate_through_poses_w_smoothing.xml")
+    sequence = root.find(".//SequenceStar")
+    assert sequence is not None
+    compute = sequence.find("./RecoveryNode/ComputePathThroughPoses")
+    assert compute is not None and compute.get("goals") == "{goals}"
+    assert sequence.find("./SmoothPath") is not None
+    follow = sequence.find("./RecoveryNode[@name='FollowPath']/FollowPath")
+    assert follow is not None and follow.get("path") == "{smoothed_path}"
+    assert root.find(".//RemovePassedGoalsByRoute") is None
+    assert root.find(".//AllIntermediateGoalsReached") is None
+    assert root.find(".//ReplanOnGoalUpdate") is None
+
+
 def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():
     from xml.etree import ElementTree
 
@@ -497,7 +514,6 @@ def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():
         "navigate_through_poses_route_aware.xml",
         "navigate_through_poses_slalom.xml",
         "navigate_to_pose_w_smoothing.xml",
-        "navigate_through_poses_w_smoothing.xml",
     ):
         root = ElementTree.parse(trees / name)
         rate = root.find(".//RateController")

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <vector>
 
+#include "srm27_nav_smoother/remove_adjacent_duplicate_points.hpp"
 #include "sfcSquare.hpp"
 
 namespace
@@ -113,4 +114,45 @@ TEST(SfcBoundFrameTest, ShrinkKeepsQueryPointInside)
   EXPECT_TRUE(contains(shrunk, point.x(), point.y()));
   EXPECT_LE(shrunk[2] - shrunk[0], bound[2] - bound[0] + 1e-4f);
   EXPECT_LE(shrunk[3] - shrunk[1], bound[3] - bound[1] + 1e-4f);
+}
+
+TEST(SfcBoundFrameTest, ExpansionNeverIncludesObstacleOrOutsideCells)
+{
+  constexpr int kSize = 40;
+  constexpr float kOrigin = -10.0f;
+  SfcSquare::Map map(kSize, kSize);
+  map.setConstant(static_cast<unsigned char>(255));
+  // A one-cell wall above the query catches the old two-cell edge advance.
+  map(16, 20) = 0;
+
+  SfcSquare sfc;
+  sfc.setMap(map, kRes, Eigen::Vector2f(kOrigin, kOrigin));
+  const Eigen::Vector2f point(0.0f, 0.0f);
+  const auto box = sfc.getBound(point.x(), point.y(), 10.0f);
+  ASSERT_TRUE(std::all_of(box.begin(), box.end(), [](float v) {return std::isfinite(v);}));
+
+  const int left = static_cast<int>(std::round((box[0] - kOrigin) / kRes));
+  const int right = static_cast<int>(std::round((box[2] - kOrigin) / kRes));
+  const int top = static_cast<int>(std::round((box[1] - kOrigin) / kRes));
+  const int bottom = static_cast<int>(std::round((box[3] - kOrigin) / kRes));
+  ASSERT_GE(left, 0);
+  ASSERT_GE(top, 0);
+  ASSERT_LT(right, map.cols());
+  ASSERT_LT(bottom, map.rows());
+  for (int row = top; row <= bottom; ++row) {
+    for (int col = left; col <= right; ++col) {
+      EXPECT_NE(map(row, col), 0) << "obstacle leaked into SFC at " << row << "," << col;
+    }
+  }
+}
+
+TEST(MinimumSnapInputTest, RemovesOnlyExactAdjacentDuplicates)
+{
+  const std::vector<Eigen::Vector2f> points = {
+    {0.0f, 0.0f}, {0.0f, 0.0f}, {1e-7f, 0.0f}, {1e-7f, 0.0f}, {1.0f, 0.0f}};
+  const auto cleaned = srm27_nav_smoother::detail::removeAdjacentDuplicatePoints(points);
+  ASSERT_EQ(cleaned.size(), 3U);
+  EXPECT_EQ(cleaned[0], points[0]);
+  EXPECT_EQ(cleaned[1], points[2]);
+  EXPECT_EQ(cleaned[2], points[4]);
 }

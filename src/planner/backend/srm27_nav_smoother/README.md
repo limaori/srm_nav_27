@@ -72,8 +72,9 @@ ros2 param get /smoother_server smoother_plugins   # ["minimum_snap_smoother"]
 - QP 不收敛或超时（上游 `setTL(10)`）：**不改动传入路径**，返回 `false`；
   上游没有闭式兜底，也没有本仓库此前的加密折线 fallback；
 - 代价地图不可用：原样返回路径，节流 WARN；
-- `backend=corridor` 以方形走廊为硬约束；上游方块扩张会跳过未检查的环（方块内可能
-  含障碍，见本包 `PATCHES.md` 的「方块扩张缺陷」）。
+- `backend=corridor` 以方形走廊为硬约束；P12 修复后扩张时逐格检查新增边界并拒绝
+  地图外栅格，详见本包 `PATCHES.md`。
+- 输入路径中的相邻完全重复位置会被移除，避免零长度段产生无效的零时长约束。
 
 ## SFC 走廊可视化（RViz）
 
@@ -103,4 +104,5 @@ colcon test --packages-select srm27_nav_smoother --event-handlers console_direct
 
 测试覆盖：MarkerArray 结构（`test_sfc_markers`）、pluginlib 注册
 （`test_pluginlib_load`）、SFC 原点补丁 P7（`test_sfc_origin`）与 P10 走廊落帧
-（`test_sfc_bound_frame`）；SFC 栅格语义/边界补圈在 `srm27_map_core`（`test_sfc_grid`）。
+（`test_sfc_bound_frame`），以及 P12 障碍/地图边界扩张和 MinimumSnap 输入去重；
+SFC 栅格语义/边界补圈在 `srm27_map_core`（`test_sfc_grid`）。
