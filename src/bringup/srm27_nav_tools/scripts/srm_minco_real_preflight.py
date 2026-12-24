@@ -850,8 +850,8 @@ def check_safety_geometry(cfg, report):
             % (hard, soft, _first_scalar(cfg, "local_costmap.local_costmap.inflation_layer.inflation_radius"),
                costmap_radius),
         )
-        report.add(WARN, "safety.robot_radius 是模型包络而非实测外接圆",
-                   "robot_radius = %.3f m。窄通道前必须实测车身外接圆(含轮子外廓)。" % radius)
+        report.add(NOTE, "导航半径采用配置值，不与 CAD 包络比较",
+                   "robot_radius = %.3f m。实际车体尺寸及通行余量需要独立确认。" % radius)
 
 
 def detect_fakeyaw(cfg):

@@ -141,7 +141,7 @@ class SimulationSceneTest(unittest.TestCase):
         grid_y = (y - map_info["origin"][1]) / map_info["resolution"] - 0.5
         clearance = float(map_coordinates(distance, [[grid_y], [grid_x]], order=1)[0])
         radius = load_geometry(model="dongshao")["collision"]["mesh_swept_radius"]
-        self.assertEqual(config["navigation_use_mesh_envelope"], "auto")
+        self.assertEqual(config["navigation_clearance_radius"], 0.35)
         self.assertGreater(clearance, radius + 0.06 + 0.01)
 
         world = ET.parse(scene_dir / "world.sdf").getroot()

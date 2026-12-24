@@ -61,7 +61,7 @@
 # 由 nav2_stack_launch.py 消费并覆盖下面的历史外形参数，只作用于实车。
 # 0.0146 是 0.05 m 栅格下的初始调参值，不能据此保证实际墙面净空。
 # costmap_radius 为规划半径，已经包含目标的每侧 0.05 m 几何余量。
-# 降云台姿态和显式 passage_profile 继续使用各自原有外形与通道标定。
+# 降云台姿态继续使用 YAML 半径，通道标定仍负责过洞长宽和净高。
 real_robot_geometry:
   ros__parameters:
     dongshao:

@@ -59,12 +59,15 @@ def rewrite(tmp_path, source=None, plugin="srm27_nav_planner::YAstarGlobalPlanne
 REAL_PARAMS = ("nav2_params_srm_minco.yaml", "nav2_params_srm_minco_fakeyaw.yaml")
 
 
-def _rewrite_real(filename, model="dongshao", mode="normal", passage_profile="", measured=None):
+def _rewrite_real(filename, model="dongshao", mode="normal", passage_profile="", measured=None,
+                  use_measured_profile=True):
     source = ROOT / "config/real/current" / filename
     original = source.read_text()
     config = yaml.safe_load(original)
     if measured is not None:
         config["real_robot_geometry"]["ros__parameters"]["dongshao"]["normal"].update(measured)
+    if not use_measured_profile:
+        config.pop("real_robot_geometry", None)
     radius = {"legacy": 0.33, "cos": 0.388, "dongshao": 0.433 if mode == "normal" else 0.533}[model]
     geometry = {"collision": {"envelope_radius": radius, "overall_height": 1.0},
                 "lidar": {"rpy": [0.0, 0.0, 0.0]}}
@@ -106,21 +109,41 @@ def test_real_dongshao_normal_uses_measured_radius_for_080m_target():
 
 def test_real_measured_radius_preserves_other_models_and_passage_geometry():
     cases = (("legacy", "normal", "", 0.33), ("cos", "normal", "", 0.388),
-             ("dongshao", "passage", "", 0.533),
-             ("dongshao", "normal", "calibrated_passage.yaml", 0.433))
+             ("dongshao", "passage", "", 0.533))
     for filename in REAL_PARAMS:
         original = yaml.safe_load((ROOT / "config/real/current" / filename).read_text())
         for model, mode, passage_profile, radius in cases:
             config = _rewrite_real(filename, model, mode, passage_profile)
             follow = config["controller_server"]["ros__parameters"]["FollowPath"]
             old_safety = original["controller_server"]["ros__parameters"]["FollowPath"]["safety"]
-            assert follow["safety"]["robot_radius"] == max(radius, old_safety["robot_radius"])
+            assert follow["safety"]["robot_radius"] == old_safety["robot_radius"]
             assert follow["safety"]["clearance_margin"] == old_safety["clearance_margin"]
             for name in ("local_costmap", "global_costmap"):
                 costmap = config[name][name]["ros__parameters"]
                 old_costmap = original[name][name]["ros__parameters"]
-                assert costmap["robot_radius"] == max(radius, old_costmap["robot_radius"])
+                assert costmap["robot_radius"] == old_costmap["robot_radius"]
                 assert "footprint_padding" not in costmap
+
+
+def test_real_without_measured_profile_keeps_yaml_radius_below_cad():
+    for filename in REAL_PARAMS:
+        original = yaml.safe_load((ROOT / "config/real/current" / filename).read_text())
+        config = _rewrite_real(filename, use_measured_profile=False)
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        old_follow = original["controller_server"]["ros__parameters"]["FollowPath"]
+        assert follow["safety"] == old_follow["safety"]
+        for name in ("local_costmap", "global_costmap"):
+            assert (config[name][name]["ros__parameters"]["robot_radius"] ==
+                    original[name][name]["ros__parameters"]["robot_radius"])
+
+
+def test_real_passage_profile_does_not_restore_cad_radius():
+    for filename in REAL_PARAMS:
+        config = _rewrite_real(filename, passage_profile="calibrated_passage.yaml")
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        assert follow["safety"]["robot_radius"] == 0.35
+        for name in ("local_costmap", "global_costmap"):
+            assert config[name][name]["ros__parameters"]["robot_radius"] == 0.40
 
 
 def test_real_measured_geometry_rejects_invalid_values():

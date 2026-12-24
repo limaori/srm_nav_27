@@ -121,18 +121,8 @@ def _scene_for_robot(scene, geometry):
     """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
     config = dict(scene)
     collision = geometry["collision"]
-    mesh_envelope = config.get("navigation_use_mesh_envelope", False)
-    if mesh_envelope == "auto":
-        mesh_envelope = "mesh_swept_radius" in collision
-    if not isinstance(mesh_envelope, bool):
-        raise ValueError("navigation_use_mesh_envelope must be a boolean or 'auto'")
-    if mesh_envelope and "mesh_swept_radius" not in collision:
-        raise ValueError("The active model has no verified swept mesh envelope")
-    config["navigation_use_mesh_envelope"] = mesh_envelope
-    body_radius = collision["mesh_swept_radius"] if mesh_envelope else collision["envelope_radius"]
-    if "dongshao" in geometry:
-        # 显式配置采用用户指定半径，未配置时才回退到模型包络。
-        config.setdefault("navigation_clearance_radius", body_radius)
+    # 兼容旧场景字段，但不再用 CAD 包络选取或校验导航半径。
+    config.pop("navigation_use_mesh_envelope", None)
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
@@ -520,7 +510,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
             # 建图参数使用底盘系，不装配场地专用的导航控制器和通道插件。
             scene_config.pop("passage_model", None)
             trajectory_source = ""
-        # 场地参数先合并，车体包络与动力学继续由模型同步逻辑约束。
+        # 场地参数先合并，导航半径由场地或控制器配置决定。
         overrides = scene_config.get("navigation_overrides", {})
         if not isinstance(overrides, dict):
             raise ValueError("navigation_overrides must be a ROS parameter mapping")
@@ -571,14 +561,6 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if fake is not None:
             fake["actuation_delay"] = control["sim_actuation_delay"]
         collision = geometry["collision"]
-        body_radius = (collision["mesh_swept_radius"]
-                       if scene_config.get("navigation_use_mesh_envelope", False)
-                       else collision["envelope_radius"])
-        clearance_radius = scene_config.get("navigation_clearance_radius", body_radius)
-        if (isinstance(clearance_radius, bool) or
-                not isinstance(clearance_radius, (int, float)) or
-                not math.isfinite(clearance_radius) or clearance_radius <= 0.0):
-            raise ValueError("navigation_clearance_radius must be a finite positive number")
         costmap_padding = scene_config.get("navigation_costmap_padding", 0.01)
         if (not isinstance(costmap_padding, (int, float)) or not math.isfinite(costmap_padding)
                 or costmap_padding < 0.0):
@@ -586,10 +568,12 @@ class SimPlannerSmootherParams(RewrittenYaml):
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
         if "safety" in follow:
             safety = follow["safety"]
-            # A paired simulation scene may provide a model-specific clearance
-            # margin.  Keep the profile default for existing scenes, while
-            # allowing a physically tight course to use the exact CAD envelope
-            # when its waypoints were designed for that envelope.
+            clearance_radius = scene_config.get("navigation_clearance_radius", safety.get("robot_radius"))
+            if (isinstance(clearance_radius, bool) or
+                    not isinstance(clearance_radius, (int, float)) or
+                    not math.isfinite(clearance_radius) or clearance_radius <= 0.0):
+                raise ValueError("navigation_clearance_radius must be a finite positive number")
+            # 场地显式配置优先，其余沿用控制器参数，不查询 CAD 半径。
             scene_margin = scene_config.get("navigation_clearance_margin")
             if scene_margin is not None:
                 if (not isinstance(scene_margin, (int, float)) or

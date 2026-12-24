@@ -590,6 +590,7 @@ def test_dongshao_posture_reaches_localization_and_collision_parameters():
                     'map': str(SIM_MAP) if platform == 'real' else 'rmul_2027',
                     'robot_model': 'dongshao', 'dongshao_mode': mode, 'slam': 'False'})
                 assert args['dongshao_mode'] == mode
+                configured = yaml.safe_load(Path(args['params_file']).read_text())
                 args = expand('nav2_stack_launch.py', 'localization_launch.py', args)
                 params = yaml.safe_load(Path(args['params_file']).read_text())
                 mapping = params['point_lio']['ros__parameters']['mapping']
@@ -605,7 +606,7 @@ def test_dongshao_posture_reaches_localization_and_collision_parameters():
                         assert costmap['footprint_padding'] == 0.0
                         assert costmap['inflation_layer']['inflation_radius'] >= 0.40
                     else:
-                        assert costmap['robot_radius'] >= geometry['collision']['envelope_radius']
+                        assert costmap['robot_radius'] == configured[name][name]['ros__parameters']['robot_radius']
                 follow = params['controller_server']['ros__parameters']['FollowPath']
                 if measured_real:
                     assert follow['safety']['robot_radius'] == 0.35
@@ -614,7 +615,7 @@ def test_dongshao_posture_reaches_localization_and_collision_parameters():
                     assert planner['GridBased']['safety'] == follow['safety']
                     assert abs(planner['yastar']['minimum_clearance'] - 0.3646) < 1e-9
                 else:
-                    assert follow['safety']['robot_radius'] >= geometry['collision']['envelope_radius']
+                    assert follow['safety']['robot_radius'] == configured['controller_server']['ros__parameters']['FollowPath']['safety']['robot_radius']
                 if platform == 'simulation':
                     # rmul_2027 为普通姿态自动配置降云台，passage 姿态已降下。
                     assert follow['passage']['lower_gimbal'] is (mode == 'normal')

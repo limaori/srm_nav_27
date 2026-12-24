@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import nav_debug_server as server
+import nav_debug_clearance as clearance
 
 try:
     import nav_debug_live as live
@@ -17,6 +18,91 @@ except ModuleNotFoundError as exc:
     if exc.name != 'rclpy':
         raise
     live = None
+
+
+def gap_parameters(radius=0.35, costmap_radius=0.40, namespace='yastar'):
+    grid = dict(robot_radius=costmap_radius, footprint_padding=0.0, footprint='[]', resolution=0.05)
+    return {
+        'local_costmap/local_costmap': dict(grid),
+        'global_costmap/global_costmap': dict(grid),
+        'controller_server': {
+            'controller_plugins': ['FollowPath'],
+            'FollowPath.plugin': 'srm27_minco_controller::MincoMpcController',
+            'FollowPath.safety.robot_radius': radius,
+            'FollowPath.safety.clearance_margin': 0.0146,
+            'FollowPath.safety.use_center_space_costmap': False,
+        },
+        'planner_server': {
+            'planner_plugins': ['GridBased'],
+            'GridBased.plugin': 'srm27_minco_planner::MincoPlanner',
+            'GridBased.yastar_plugin_name': namespace,
+            'GridBased.safety.robot_radius': radius,
+            'GridBased.safety.clearance_margin': 0.0146,
+            'GridBased.safety.use_center_space_costmap': False,
+            namespace + '.minimum_clearance': radius + 0.0146,
+            namespace + '.occupancy_threshold': 252,
+        },
+    }
+
+
+class GapClearanceTests(unittest.TestCase):
+    def test_live_values_determine_width_in_both_namespaces(self):
+        for namespace in ('', '/red_standard_robot1'):
+            result = clearance.estimate_gap(gap_parameters(), namespace, 1)
+            self.assertEqual(result['status'], 'ok')
+            self.assertAlmostEqual(result['width_m'], 0.8)
+            self.assertEqual(result['namespace'], namespace)
+            self.assertEqual(len(result['components']), 5)
+            # 尚未重启、仍运行旧参数时必须显示旧栈的 0.85。
+            old = clearance.estimate_gap(gap_parameters(0.375, 0.425), namespace, 1)
+            self.assertAlmostEqual(old['width_m'], 0.85)
+
+    def test_all_hard_limits_and_grid_resolution(self):
+        values = gap_parameters()
+        values['controller_server']['FollowPath.safety.robot_radius'] = 0.50
+        result = clearance.estimate_gap(values, '', 0)
+        self.assertEqual(result['bottleneck'], '控制器硬净空')
+        self.assertAlmostEqual(result['width_m'], 2 * (0.50 + 0.0146 + math.sqrt(2) * 0.025))
+        values = gap_parameters()
+        values['planner_server']['yastar.minimum_clearance'] = 0.55
+        self.assertEqual(clearance.estimate_gap(values, '', 0)['bottleneck'], 'YAstar 搜索净空')
+        values = gap_parameters()
+        values['local_costmap/local_costmap']['footprint_padding'] = 0.02
+        self.assertAlmostEqual(clearance.estimate_gap(values, '', 0)['width_m'], 0.84)
+        values['controller_server']['FollowPath.safety.use_center_space_costmap'] = True
+        self.assertGreater(clearance.estimate_gap(values, '', 0)['width_m'], 0.90)
+
+    def test_direct_yastar_frontend(self):
+        values = gap_parameters(namespace='GridBased')
+        values['planner_server']['GridBased.plugin'] = 'srm27_nav_planner::YAstarGlobalPlanner'
+        result = clearance.estimate_gap(values, '', 0)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(len(result['components']), 4)
+
+    def test_incomplete_stale_unsupported_parameters_never_claim_width(self):
+        cases = []
+        for node, key, value in [
+            ('local_costmap/local_costmap', 'robot_radius', None),
+            ('global_costmap/global_costmap', 'footprint', '[[1,1],[-1,1],[0,-1]]'),
+            ('global_costmap/global_costmap', 'resolution', float('nan')),
+            ('controller_server', 'FollowPath.safety.robot_radius', True),
+            ('controller_server', 'FollowPath.safety.clearance_margin', -1),
+            ('planner_server', 'GridBased.plugin', 'other::Planner'),
+            ('planner_server', 'yastar.occupancy_threshold', 250),
+        ]:
+            values = gap_parameters()
+            values[node][key] = value
+            cases.append(clearance.estimate_gap(values, '', 0))
+        cases.extend([
+            clearance.estimate_gap({}, '', 0),
+            clearance.estimate_gap(gap_parameters(), '', 0, ['参数读取超时']),
+            clearance.estimate_gap(gap_parameters(), '', 11),
+        ])
+        for result in cases:
+            with self.subTest(reason=result.get('reason')):
+                self.assertNotEqual(result['status'], 'ok')
+                self.assertIsNone(result['width_m'])
+                self.assertTrue(result['reason'])
 
 
 class ReleaseLayoutTests(unittest.TestCase):
@@ -461,6 +547,81 @@ class WaypointTests(unittest.TestCase):
 
 @unittest.skipUnless(live, '先 source ROS 环境以检查采集器')
 class CollectorTests(unittest.TestCase):
+    def test_gap_timeout_clears_previous_width_without_blocking(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+        collector = object.__new__(live.LiveCollector)
+        collector.selected_prefix = collector.gap_namespace = ''
+        collector.gap_started, collector.gap_received = 100, 98
+        collector.gap_values = gap_parameters()
+        collector.gap_errors = collector.gap_pending_errors = []
+        future = Future()
+        client = Mock()
+        client.service_is_ready.return_value = False
+        collector.gap_pending = {'planner_server': future}
+        collector.gap_clients = {'planner_server': client}
+        collector.create_client = Mock(return_value=client)
+        with patch.object(live.time, 'monotonic', return_value=100.5):
+            collector.poll_gap_parameters()
+            self.assertAlmostEqual(collector.gap_snapshot()['width_m'], 0.8)
+            collector.create_client.assert_not_called()
+        with patch.object(live.time, 'monotonic', return_value=103):
+            collector.poll_gap_parameters()
+            self.assertIsNone(collector.gap_snapshot()['width_m'])
+            self.assertIn('参数读取超时', collector.gap_snapshot()['errors'][0])
+        self.assertTrue(future.cancelled())
+        client.remove_pending_request.assert_called_once_with(future)
+
+    def test_gap_parameters_are_batched_read_only_and_namespace_scoped(self):
+        from concurrent.futures import Future
+        from rclpy.parameter import Parameter
+        from unittest.mock import Mock
+        collector = object.__new__(live.LiveCollector)
+        collector.selected_prefix = '/red_standard_robot1'
+        collector.gap_clients = {}
+        collector.gap_pending = collector.gap_values = None
+        collector.gap_started = collector.gap_received = None
+        collector.gap_namespace = None
+        collector.gap_errors = collector.gap_pending_errors = []
+        parameters = gap_parameters()
+        clients = []
+
+        def create_client(service, name):
+            self.assertIs(service, live.GetParameters)
+            self.assertTrue(name.startswith('/red_standard_robot1/'))
+            node = name[len('/red_standard_robot1/'):-len('/get_parameters')]
+
+            def read(request):
+                future = Future()
+                response = SimpleNamespace(values=[
+                    Parameter(key, value=parameters[node].get(key)).get_parameter_value()
+                    for key in request.names])
+                future.set_result(response)
+                return future
+
+            client = Mock()
+            client.service_is_ready.return_value = True
+            client.call_async.side_effect = read
+            clients.append(client)
+            return client
+
+        collector.create_client = create_client
+        collector.destroy_client = Mock()
+        with patch.object(live.time, 'monotonic', return_value=100):
+            collector.poll_gap_parameters()
+        self.assertIsNone(collector.gap_snapshot()['width_m'])
+        with patch.object(live.time, 'monotonic', return_value=101):
+            collector.poll_gap_parameters()
+            self.assertAlmostEqual(collector.gap_snapshot()['width_m'], 0.8)
+        with patch.object(live.time, 'monotonic', return_value=112):
+            self.assertEqual(collector.gap_snapshot()['status'], 'stale')
+        self.assertTrue(all(c.call_async.call_count == 1 for c in clients))
+        collector.selected_prefix = ''
+        self.assertIsNone(collector.gap_snapshot()['width_m'])
+        collector.reset_gap_parameters('')
+        self.assertEqual(collector.destroy_client.call_count, 4)
+        self.assertIsNone(collector.gap_snapshot()['width_m'])
+
     def test_host_usage(self):
         ticks, first = live.host_usage(None)
         self.assertIsNone(first[0])

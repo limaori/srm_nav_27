@@ -580,8 +580,18 @@ function deskCharts() {
     plotWave(plots, matchWave());
   });
 }
+function gapClearanceRow() {
+  const gap = d.gapClearance;
+  const stale = gap?.status === 'stale' || gap?.age_ms > 10000;
+  const ready = gap?.status === 'ok' && !stale && Number.isFinite(gap.width_m);
+  return ['最窄缝宽', ready ? `${fmt(gap.width_m, 3)} m` : stale ? '已过期' : '待确认',
+    ready ? 'info' : 'warn', ready ? `配置估算 · ${gap.bottleneck}` :
+      stale ? '等待重新读取运行参数' : gap?.reason || '等待当前栈运行参数',
+    'gapClearance', '运行参数 · 只读采集', 'minco'];
+}
 function moduleRows() {
   const out = [];
+  if (d.live) out.push(gapClearanceRow());
   function row(k, title, state, desc, topic, tool, cl = 'ok', limit = 0) {
     const r = sample(k),
       age = r ? t - r[0] : 0;
@@ -807,6 +817,20 @@ function openDetail(i) {
     arr = d[key] || [],
     body = $('detailBody');
   $('detailTitle').textContent = title;
+  if (key === 'gapClearance') {
+    const gap = d.gapClearance || {};
+    body.innerHTML = `<p class="${cl} dot">${esc(state)}　${esc(desc)}</p>` + stats([
+      ['数据来源', '当前栈运行参数'],
+      ['命名空间', gap.namespace || '/'],
+      ['参数采样距今', Number.isFinite(gap.age_ms) ? fmt(gap.age_ms / 1000, 1) + ' s' : '—'],
+      ['计算方式', '各分项宽度取最大值'],
+    ]) + (gap.components || []).map(c =>
+      kv(c.label, fmt(c.width_m, 4) + ' m') + `<p><code>${esc(c.source)}</code> ${esc(c.formula)}</p>`
+    ).join('') + (gap.errors || []).map(error => note(error)).join('') +
+      note(gap.scope || '等待读取参数。当前值仅为配置估算，实际通过性需验证。');
+    if (!detail.open) detail.showModal();
+    return;
+  }
   const j = lastIndex(arr);
   let start = j;
   while (start > 0 && arr[start - 1][0] >= t - 2000) start--;

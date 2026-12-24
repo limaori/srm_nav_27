@@ -20,8 +20,6 @@ map_to_odom:
   x: 0.116657
   y: -0.066949
   yaw: 0.0
-# 未显式配置导航半径时，优先使用模型网格包络。
-navigation_use_mesh_envelope: auto
 # 按用户指定的 0.35 m 导航半径规划，不由 CAD 包络抬高；仿真碰撞网格保持原样。
 navigation_clearance_radius: 0.35
 # 0.05 m 栅格下的初始净空调参值，不保证实际墙面余量。

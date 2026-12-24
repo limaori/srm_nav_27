@@ -308,7 +308,8 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
 
     collision = load_geometry()["collision"]
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
-    radius = collision["envelope_radius"]
+    base = yaml.safe_load(FAKEYAW_PARAMS.read_text())
+    radius = base["controller_server"]["ros__parameters"]["FollowPath"]["safety"]["robot_radius"]
     for changes in ({}, {"navigation_clearance_radius": radius - 0.04},
                     {"terrain_vehicle_height": height + 0.05,
                          "navigation_clearance_radius": radius + 0.04,
@@ -327,11 +328,13 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
             read_parameters({"navigation_clearance_radius": invalid})
 
     lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
-    parameters = read_parameters({"passage_model": lanes, "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)})
+    parameters = read_parameters({"navigation_clearance_radius": 0.15,
+                                  "passage_model": lanes,
+                                  "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)})
     follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
     assert follow["passage"]["model"] == lanes[0]
     assert follow["safety"]["use_center_space_costmap"]
-    assert follow["safety"]["robot_radius"] == radius
+    assert follow["safety"]["robot_radius"] == 0.15
     for name in ("local_costmap", "global_costmap"):
         costmap = parameters[name][name]["ros__parameters"]
         assert costmap["plugins"][-2:] == ["inflation_layer", "passage_layer"]
@@ -515,7 +518,7 @@ def test_slalom_scene_parameters_preserve_geometry_and_planner_ownership():
     merged = stack.MincoPlannerParams(source_file=path, param_rewrites={}).perform(context)
     config = yaml.safe_load(Path(merged).read_text())
     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
-    radius = load_geometry(model="dongshao", dongshao_mode="normal")["collision"]["envelope_radius"]
+    radius = yaml.safe_load(FAKEYAW_PARAMS.read_text())["controller_server"]["ros__parameters"]["FollowPath"]["safety"]["robot_radius"]
     assert follow["safety"]["robot_radius"] == radius
     assert follow["safety"]["clearance_margin"] == 0.02
     assert config["controller_server"]["ros__parameters"]["general_goal_checker"]["xy_goal_tolerance"] == 0.18
@@ -635,8 +638,8 @@ def test_mesh_swept_circle_covers_dongshao_visual_and_collision_geometry():
                                          [math.sin(yaw), math.cos(yaw)]])
                     assert np.linalg.norm((points - pivot) @ rotation.T + pivot, axis=1).max() <= radius
         scene = module._scene_for_robot({"navigation_use_mesh_envelope": True}, geometry)
-        assert scene["navigation_clearance_radius"] == radius
-        assert module._scene_for_robot({}, geometry)["navigation_clearance_radius"] == collision["envelope_radius"]
+        assert "navigation_clearance_radius" not in scene
+        assert "navigation_clearance_radius" not in module._scene_for_robot({}, geometry)
         explicit = module._scene_for_robot({"navigation_use_mesh_envelope": True,
                                            "navigation_clearance_radius": 0.35}, geometry)
         assert explicit["navigation_clearance_radius"] == 0.35
@@ -681,19 +684,17 @@ def test_ulwzxt2_dongshao_uses_explicit_035m_radius():
         assert costmap["inflation_layer"]["inflation_radius"] == 0.50
 
 
-def test_mesh_envelope_requires_supported_geometry():
-    import pytest
+def test_old_mesh_envelope_option_cannot_validate_or_override_navigation_radius():
     from srm27_robot_description import load_geometry
 
     module = _load_launch_module()
-    with pytest.raises(ValueError, match="verified swept mesh"):
-        module._scene_for_robot({"navigation_use_mesh_envelope": True}, load_geometry(model="legacy"))
-    with pytest.raises(ValueError, match="boolean"):
-        module._scene_for_robot({"navigation_use_mesh_envelope": "true"}, load_geometry(model="dongshao"))
     for model in ("legacy", "dongshao"):
         geometry = load_geometry(model=model)
-        scene = module._scene_for_robot({"navigation_use_mesh_envelope": "auto"}, geometry)
-        assert scene["navigation_use_mesh_envelope"] == ("mesh_swept_radius" in geometry["collision"])
+        for option in (True, False, "true", "auto"):
+            scene = module._scene_for_robot({"navigation_use_mesh_envelope": option,
+                                             "navigation_clearance_radius": 0.35}, geometry)
+            assert "navigation_use_mesh_envelope" not in scene
+            assert scene["navigation_clearance_radius"] == 0.35
 
 
 def test_truth_rolling_costmap_preserves_static_grid_alignment():

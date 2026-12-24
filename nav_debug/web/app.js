@@ -433,6 +433,10 @@ function buildLiveData(payload) {
     session: `${payload.mode}:${payload.session}`,
     host: payload.host,
     launch: payload.launch,
+    gapClearance: payload.gap_clearance && {
+      ...payload.gap_clearance,
+      age_ms: (payload.gap_clearance.age_ms || 0) + (payload.snapshot_age_ms || 0),
+    },
     staticTF: payload.tf_static,
     tfAge: payload.tf_age_ms == null ? null : payload.tf_age_ms + (payload.snapshot_age_ms || 0),
     format: 'ROS 实时',
@@ -486,7 +490,8 @@ async function pollLive() {
       applyLiveData(buildLiveData(payload));
     } else {
       liveState.active = false;
-      applyLiveData(buildLiveData({ mode: payload.mode, host: payload.host, launch: payload.launch }));
+      applyLiveData(buildLiveData({ mode: payload.mode, host: payload.host, launch: payload.launch,
+        gap_clearance: payload.gap_clearance, snapshot_age_ms: payload.snapshot_age_ms }));
       if (payload.error) setLiveError(payload.error);
       else {
         $('title').textContent = '实时数据';

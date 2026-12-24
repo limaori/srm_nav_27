@@ -81,7 +81,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         plugin_libs.append("srm27_passage_bt_nodes")
 
     safety = follow["safety"]
-    safety["robot_radius"] = max(safety["robot_radius"], collision["envelope_radius"])
+    # 通道装配沿用配置的导航半径，不按 CAD 外接圆抬高。
     safety["use_center_space_costmap"] = True
     circle = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
     config["planner_server"]["ros__parameters"]["passage_model"] = list(model)

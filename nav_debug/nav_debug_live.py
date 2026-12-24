@@ -14,6 +14,10 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy, qos_profile_sensor_data
+from rcl_interfaces.srv import GetParameters
+from rclpy.parameter import parameter_value_to_python
+
+from nav_debug_clearance import PARAMETERS, estimate_gap
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_DIR = ROOT / ".nav_debug"
@@ -310,6 +314,13 @@ class LiveCollector(Node):
         self.topic_types = {}
         self.subs = {}
         self.selected_prefix = None
+        self.gap_clients = {}
+        self.gap_pending = None
+        self.gap_values = None
+        self.gap_started = self.gap_received = None
+        self.gap_namespace = None
+        self.gap_errors = []
+        self.gap_pending_errors = []
         self.map_version = 0
         self.last_map_sig = None
         self.last_emit = {}
@@ -349,7 +360,73 @@ class LiveCollector(Node):
         self.create_timer(0.1, self.update_tf)
         self.create_timer(2.0, self.guard_parent)
         self.create_timer(0.2, self.record_tick)
+        self.create_timer(1.0, self.poll_gap_parameters)
         self.discover()
+
+    def poll_gap_parameters(self):
+        """低频异步读取当前命名空间的运行参数，不阻塞话题采集，不写参数。"""
+        prefix = self.selected_prefix
+        now = time.monotonic()
+        if prefix != self.gap_namespace:
+            self.reset_gap_parameters(prefix)
+        if prefix is None:
+            return
+        if self.gap_pending is not None:
+            if not all(future.done() for future in self.gap_pending.values()) and now - self.gap_started < 2.0:
+                return
+            values, errors = {}, list(self.gap_pending_errors)
+            for node, future in self.gap_pending.items():
+                try:
+                    if not future.done():
+                        self.gap_clients[node].remove_pending_request(future)
+                        future.cancel()
+                        raise TimeoutError("参数读取超时")
+                    response = future.result()
+                    if response is None or len(response.values) != len(PARAMETERS[node]):
+                        raise ValueError("参数响应不完整")
+                    values[node] = dict(zip(PARAMETERS[node], map(parameter_value_to_python, response.values)))
+                except Exception as exc:
+                    errors.append(f"{prefix}/{node} {exc}")
+            self.gap_values, self.gap_errors = values, errors
+            self.gap_received = now
+            self.gap_pending = None
+            self.dirty = True
+        if self.gap_started is not None and now - self.gap_started < 3.0:
+            return
+        self.gap_started = now
+        self.gap_pending, self.gap_pending_errors = {}, []
+        for node, names in PARAMETERS.items():
+            try:
+                client = self.gap_clients.get(node)
+                if client is None:
+                    client = self.create_client(GetParameters, f"{prefix}/{node}/get_parameters")
+                    self.gap_clients[node] = client
+                if not client.service_is_ready():
+                    raise RuntimeError("参数服务未就绪")
+                request = GetParameters.Request()
+                request.names = names
+                self.gap_pending[node] = client.call_async(request)
+            except Exception as exc:
+                self.gap_pending_errors.append(f"{prefix}/{node} {exc}")
+
+    def reset_gap_parameters(self, prefix):
+        for node, future in (self.gap_pending or {}).items():
+            self.gap_clients[node].remove_pending_request(future)
+            future.cancel()
+        for client in self.gap_clients.values():
+            self.destroy_client(client)
+        self.gap_clients = {}
+        self.gap_pending = self.gap_values = None
+        self.gap_started = self.gap_received = None
+        self.gap_namespace = prefix
+        self.gap_errors = []
+        self.gap_pending_errors = []
+
+    def gap_snapshot(self):
+        if self.gap_received is None or self.selected_prefix != self.gap_namespace:
+            return dict(status="unavailable", width_m=None, reason="等待读取当前栈运行参数")
+        return estimate_gap(self.gap_values or {}, self.gap_namespace,
+                            time.monotonic() - self.gap_received, self.gap_errors)
 
     # ---------- session / time ----------
     def now_ms(self):
@@ -803,6 +880,7 @@ class LiveCollector(Node):
                 for name, count in sorted(self.topic_counts.items())
             ],
             "map_version": self.map_version,
+            "gap_clearance": self.gap_snapshot(),
         }
         payload.update(self.samples)
         for key, row in self.paths.items():

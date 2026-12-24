@@ -68,13 +68,12 @@ def _apply_real_geometry(config, settings):
     if mapping is not None:
         gravity = gravity_from_mounting(geometry["lidar"]["rpy"])
         mapping.update(gravity=gravity, gravity_init=list(gravity))
-    # 普通实车允许采用独立实测外形。按车模和姿态选择，避免把普通姿态的
-    # 半径用于降云台过洞，或覆盖已有的场地通道标定。
+    # 按车模和姿态选取显式实车配置。未匹配时保留原 YAML 半径，
+    # 不设置 CAD 包络下限，也不从 CAD 推导导航半径。
     profiles = config.pop("real_robot_geometry", {}).get("ros__parameters", {})
     measured = None
-    if "dongshao" in geometry and not settings.get("passage_profile"):
+    if "dongshao" in geometry:
         measured = profiles.get("dongshao", {}).get(geometry["dongshao"]["mode"])
-    radius = geometry["collision"]["envelope_radius"]
     if measured is not None:
         radius = float(measured["robot_radius"])
         clearance = float(measured["clearance_margin"])
@@ -96,9 +95,6 @@ def _apply_real_geometry(config, settings):
             safety.update(robot_radius=radius, clearance_margin=clearance)
             planner = config.setdefault("planner_server", {}).setdefault("ros__parameters", {})
             planner.setdefault("yastar", {})["minimum_clearance"] = radius + clearance
-        else:
-            # 未配置实测外形时保留原有 CAD 下限及更大的安全余量。
-            safety["robot_radius"] = max(radius, safety["robot_radius"])
         recovery = follow.get("recovery", {})
         if "stuck_clearance" in recovery and "escaped_clearance" in recovery:
             margin = (0.01 if measured is not None else
@@ -109,9 +105,8 @@ def _apply_real_geometry(config, settings):
     for name in ("local_costmap", "global_costmap"):
         costmap = config.get(name, {}).get(name, {}).get("ros__parameters", {})
         if "robot_radius" in costmap:
-            costmap["robot_radius"] = (costmap_radius if measured is not None else
-                                      max(radius, costmap["robot_radius"]))
             if measured is not None:
+                costmap["robot_radius"] = costmap_radius
                 costmap["footprint_padding"] = 0.0
             inflation = costmap.get("inflation_layer", {})
             if "inflation_radius" in inflation:
