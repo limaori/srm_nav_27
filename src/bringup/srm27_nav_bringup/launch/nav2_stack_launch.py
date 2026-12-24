@@ -68,8 +68,21 @@ def _apply_real_geometry(config, settings):
     if mapping is not None:
         gravity = gravity_from_mounting(geometry["lidar"]["rpy"])
         mapping.update(gravity=gravity, gravity_init=list(gravity))
-    # 保留实车参数里更大的安全余量，但不能小于所选车模的包络。
+    # 普通实车允许采用独立实测外形。按车模和姿态选择，避免把普通姿态的
+    # 半径用于降云台过洞，或覆盖已有的场地通道标定。
+    profiles = config.pop("real_robot_geometry", {}).get("ros__parameters", {})
+    measured = None
+    if "dongshao" in geometry and not settings.get("passage_profile"):
+        measured = profiles.get("dongshao", {}).get(geometry["dongshao"]["mode"])
     radius = geometry["collision"]["envelope_radius"]
+    if measured is not None:
+        radius = float(measured["robot_radius"])
+        clearance = float(measured["clearance_margin"])
+        costmap_radius = float(measured["costmap_radius"])
+        if (not all(math.isfinite(value) for value in (radius, clearance, costmap_radius))
+                or radius <= 0.0 or clearance < 0.0
+                or costmap_radius < radius + clearance):
+            raise ValueError("实车实测外形需要有限正半径、非负裕量，代价地图半径须覆盖二者之和")
     if "dongshao" in geometry:
         for name in ("terrain_analysis", "terrain_analysis_ext"):
             terrain = config.get(name, {}).get("ros__parameters", {})
@@ -79,16 +92,27 @@ def _apply_real_geometry(config, settings):
     follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
     safety = follow.get("safety", {})
     if "robot_radius" in safety:
-        safety["robot_radius"] = max(radius, safety["robot_radius"])
+        if measured is not None:
+            safety.update(robot_radius=radius, clearance_margin=clearance)
+            planner = config.setdefault("planner_server", {}).setdefault("ros__parameters", {})
+            planner.setdefault("yastar", {})["minimum_clearance"] = radius + clearance
+        else:
+            # 未配置实测外形时保留原有 CAD 下限及更大的安全余量。
+            safety["robot_radius"] = max(radius, safety["robot_radius"])
         recovery = follow.get("recovery", {})
         if "stuck_clearance" in recovery and "escaped_clearance" in recovery:
-            margin = max(0.01, recovery["escaped_clearance"] - recovery["stuck_clearance"])
-            recovery["stuck_clearance"] = max(safety["robot_radius"], recovery["stuck_clearance"])
+            margin = (0.01 if measured is not None else
+                      max(0.01, recovery["escaped_clearance"] - recovery["stuck_clearance"]))
+            recovery["stuck_clearance"] = (radius + clearance if measured is not None else
+                                           max(safety["robot_radius"], recovery["stuck_clearance"]))
             recovery["escaped_clearance"] = recovery["stuck_clearance"] + margin
     for name in ("local_costmap", "global_costmap"):
         costmap = config.get(name, {}).get(name, {}).get("ros__parameters", {})
         if "robot_radius" in costmap:
-            costmap["robot_radius"] = max(radius, costmap["robot_radius"])
+            costmap["robot_radius"] = (costmap_radius if measured is not None else
+                                      max(radius, costmap["robot_radius"]))
+            if measured is not None:
+                costmap["footprint_padding"] = 0.0
             inflation = costmap.get("inflation_layer", {})
             if "inflation_radius" in inflation:
                 inflation["inflation_radius"] = max(costmap["robot_radius"], inflation["inflation_radius"])

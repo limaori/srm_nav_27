@@ -20,17 +20,28 @@ map_to_odom:
   x: 0.116657
   y: -0.066949
   yaw: 0.0
-# Use the verified swept mesh envelope when the selected model provides one.
-# Other models keep their configured envelope. Safety margins stay unchanged.
+# 未显式配置导航半径时，优先使用模型网格包络。
 navigation_use_mesh_envelope: auto
+# 按用户指定的 0.35 m 导航半径规划，不由 CAD 包络抬高；仿真碰撞网格保持原样。
+navigation_clearance_radius: 0.35
+# 0.05 m 栅格下的初始净空调参值，不保证实际墙面余量。
+navigation_clearance_margin: 0.0146
+# 代价地图半径 = 0.35 + 0.0146 + 0.0354 = 0.40 m。
+navigation_costmap_padding: 0.0354
 navigation_overrides:
   local_costmap:
     local_costmap:
       ros__parameters:
+        footprint_padding: 0.0
         inflation_layer:
-          inflation_radius: 0.8
+          inflation_radius: 0.50
   global_costmap:
     global_costmap:
       ros__parameters:
+        footprint_padding: 0.0
         inflation_layer:
-          inflation_radius: 0.8
+          inflation_radius: 0.50
+  planner_server:
+    ros__parameters:
+      yastar:
+        minimum_clearance: 0.3646

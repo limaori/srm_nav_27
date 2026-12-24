@@ -9,23 +9,26 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <iomanip>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "minimumSnap.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
 #include "srm27_map_core/grid_snapshot.hpp"
-#include "srm27_map_core/esdf_2d.hpp"
-#include "srm27_nav_smoother/path_preprocessing.hpp"
-#include "srm27_nav_smoother/reference_smoothing.hpp"
+#include "srm27_map_core/sfc_grid.hpp"
+#include "srm27_nav_common/path_utils.hpp"
 
 using nav2_util::declare_parameter_if_not_declared;
 using srm27_map_adapter::makeGridSnapshot;
 using srm27_map_core::GridSnapshot;
+using srm27_map_core::makeSfcGrid;
+using srm27_map_core::SfcGrid;
 using srm27_nav_common::pointsFromPath;
 using srm27_nav_common::writePath;
 
@@ -33,6 +36,33 @@ namespace srm27_nav_smoother
 {
 namespace
 {
+
+/// max_corridor_range 的安全上限。上游 _getBound 把 maxRange/mapping 转 int，
+/// 必须保证结果落在 int 范围内（1e6 / 0.05 = 2e7）。
+constexpr float kMaxCorridorRangeLimit = 1.0e6f;
+
+MinimumSnap::Backend toBackend(const std::string & name)
+{
+  if (name == "path") {
+    return MinimumSnap::Backend::OSQPPath;
+  }
+  if (name == "close") {
+    return MinimumSnap::Backend::Close;
+  }
+  return MinimumSnap::Backend::OSQPCorridor;
+}
+
+/// 把栅格拷进 SfcSquare 的 Eigen::Map（行主序，rows=y, cols=x）。
+/// 上游 Map 是 `Eigen::Matrix<unsigned char, Dynamic, Dynamic, RowMajor>`
+/// （sfcSquare.hpp:34），线性索引同为 y * cols + x，顺序拷贝即可，不做 Y 翻转。
+MinimumSnap::Map toEigenMap(const SfcGrid & grid)
+{
+  MinimumSnap::Map map(grid.size_y, grid.size_x);
+  std::memcpy(
+    map.data(), grid.data.data(),
+    grid.data.size() * sizeof(unsigned char));
+  return map;
+}
 
 std::string frameIdOf(const nav_msgs::msg::Path & path)
 {
@@ -164,18 +194,6 @@ void MinimumSnapSmoother::configure(
   declare_parameter_if_not_declared(node, p + "max_speed", rclcpp::ParameterValue(max_speed_));
   declare_parameter_if_not_declared(node, p + "max_acc", rclcpp::ParameterValue(max_acc_));
   declare_parameter_if_not_declared(
-    node, p + "input_simplify_tolerance", rclcpp::ParameterValue(input_simplify_tolerance_));
-  declare_parameter_if_not_declared(
-    node, p + "input_max_segment_length", rclcpp::ParameterValue(input_max_segment_length_));
-  declare_parameter_if_not_declared(
-    node, p + "minimum_clearance", rclcpp::ParameterValue(minimum_clearance_));
-  declare_parameter_if_not_declared(
-    node, p + "max_path_deviation", rclcpp::ParameterValue(max_path_deviation_));
-  declare_parameter_if_not_declared(
-    node, p + "straight_tolerance", rclcpp::ParameterValue(straight_tolerance_));
-  declare_parameter_if_not_declared(
-    node, p + "output_spacing", rclcpp::ParameterValue(output_spacing_));
-  declare_parameter_if_not_declared(
     node, p + "orientation_mode",
     rclcpp::ParameterValue(
       std::string(srm27_nav_common::orientationModeName(orientation_mode_))));
@@ -199,24 +217,6 @@ void MinimumSnapSmoother::configure(
   corridor_shrink_ = static_cast<float>(node->get_parameter(p + "corridor_shrink").as_double());
   max_speed_ = static_cast<float>(node->get_parameter(p + "max_speed").as_double());
   max_acc_ = static_cast<float>(node->get_parameter(p + "max_acc").as_double());
-  input_simplify_tolerance_ = node->get_parameter(p + "input_simplify_tolerance").as_double();
-  input_max_segment_length_ = node->get_parameter(p + "input_max_segment_length").as_double();
-  minimum_clearance_ = node->get_parameter(p + "minimum_clearance").as_double();
-  max_path_deviation_ = node->get_parameter(p + "max_path_deviation").as_double();
-  straight_tolerance_ = node->get_parameter(p + "straight_tolerance").as_double();
-  output_spacing_ = node->get_parameter(p + "output_spacing").as_double();
-  if (!std::isfinite(input_simplify_tolerance_) || input_simplify_tolerance_ < 0.0 ||
-    !std::isfinite(input_max_segment_length_) || input_max_segment_length_ < 0.0 ||
-    !std::isfinite(minimum_clearance_) || minimum_clearance_ < 0.0 ||
-    !std::isfinite(max_path_deviation_) || max_path_deviation_ <= 0.0 ||
-    !std::isfinite(straight_tolerance_) || straight_tolerance_ < 0.0 ||
-    straight_tolerance_ > max_path_deviation_ ||
-    !std::isfinite(output_spacing_) || output_spacing_ <= 0.0 ||
-    !std::isfinite(max_corridor_range_) || max_corridor_range_ < 0.0f ||
-    !std::isfinite(corridor_shrink_) || corridor_shrink_ < 0.0f)
-  {
-    throw std::runtime_error("MinimumSnapSmoother: invalid input path spacing parameters");
-  }
 
   orientation_mode_ = srm27_nav_common::parseOrientationMode(
     node->get_parameter(p + "orientation_mode").as_string());
@@ -240,7 +240,7 @@ void MinimumSnapSmoother::configure(
 
   RCLCPP_INFO(
     node->get_logger(),
-    "MinimumSnapSmoother: TDT order=%d max_dx=%d backend=%s "
+    "MinimumSnapSmoother: 上游 main.cpp 参数 order=%d max_dx=%d backend=%s "
     "collision_iter=%d norm_time=%s corridor=[%.2f m, shrink %.2f m]",
     order_, max_dx_, backend_.c_str(), collision_iter_,
     norm_time_ ? "true" : "false",
@@ -315,6 +315,8 @@ bool MinimumSnapSmoother::smooth(
   nav_msgs::msg::Path & path,
   const rclcpp::Duration & max_time)
 {
+  // 上游 main.cpp:149 固定 setTL(10)；Nav2 的 max_smoothing_duration 不再截断求解。
+  (void)max_time;
   if (!active_) {
     return false;
   }
@@ -340,28 +342,16 @@ bool MinimumSnapSmoother::smooth(
     return false;
   }
 
-  GridSnapshot snapshot;
+  SfcGrid grid;
   try {
+    GridSnapshot snapshot;
     std::string reason;
     if (!makeGridSnapshot(
         costmap.get(), costmap_config_, node->now().seconds(), snapshot, nullptr, &reason))
     {
       throw std::runtime_error(reason);
     }
-    if (minimum_clearance_ > 0.0) {
-      auto raw_config = costmap_config_;
-      raw_config.occupied_cost_threshold = kSmoothingRawObstacleThreshold;
-      GridSnapshot raw;
-      GridSnapshot padded;
-      if (!makeGridSnapshot(
-          costmap.get(), raw_config, snapshot.stamp(), raw, nullptr, &reason) ||
-        !buildSmoothingClearanceMap(
-          raw, snapshot, minimum_clearance_, treat_unknown_as_obstacle_, padded))
-      {
-        throw std::runtime_error("unable to build footprint clearance for smoothing");
-      }
-      snapshot = std::move(padded);
-    }
+    grid = makeSfcGrid(snapshot, treat_unknown_as_obstacle_);
   } catch (const std::exception & e) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000,
@@ -370,53 +360,79 @@ bool MinimumSnapSmoother::smooth(
     return false;
   }
 
-  ReferenceSmoothingOptions options;
-  options.order = order_;
-  options.max_dx = max_dx_;
-  options.strict_collision = strict_collision_;
-  options.backend = backend_;
-  options.collision_iter = collision_iter_;
-  options.norm_time = norm_time_;
-  options.unknown_is_obstacle = treat_unknown_as_obstacle_;
-  options.max_corridor_range = max_corridor_range_;
-  options.corridor_shrink = corridor_shrink_;
-  options.max_speed = max_speed_;
-  options.max_acc = max_acc_;
-  options.simplify_tolerance = input_simplify_tolerance_;
-  options.max_segment_length = input_max_segment_length_;
-  options.max_path_deviation = max_path_deviation_;
-  options.straight_tolerance = straight_tolerance_;
-  options.output_spacing = output_spacing_;
-  const auto input_size = path.poses.size();
+  // 2) 上游对象。setMap 必须传 originx/originy：SfcSquare 用
+  //    (x - originPos)/mapping 反算索引（P7 补丁已统一为减号）。
+  MinimumSnap smoother;
+  smoother.setMap(
+    toEigenMap(grid), grid.resolution, grid.origin_x, grid.origin_y);
+  smoother.setOrder(order_);
+  smoother.setMaxDx(max_dx_);
+  smoother.setDt(0.1f);
+  smoother.setStrictCollision(strict_collision_);
+  // 上游 main.cpp:147/149：采样间隔 0.1 s、迭代时间上限 10 s。
+  smoother.setTL(10.0);
+
+  // 3) 输入：直接使用规划器给出的稀疏路径，不切角、不加密（上游 main.cpp:152）。
+  const std::vector<Eigen::Vector2f> points = pointsFromPath(path);
+
+  // 诊断用：同一批路径点的**初始** getCorridor 方块（未经过碰撞迭代 shrink），
+  // 这才是"实际还剩多少自由空间"。求解仍然只用 result.corridor。
+  std::vector<SfcBox> free_space_boxes;
+  if (smoother.getSfc().isUseable() && max_corridor_range_ > 0.0f) {
+    const auto free_corridor = smoother.getSfc().getCorridor(
+      points, std::min(max_corridor_range_, kMaxCorridorRangeLimit), corridor_shrink_);
+    free_space_boxes.assign(free_corridor.corridor.begin(), free_corridor.corridor.end());
+  }
+
+  MinimumSnap::SolveInput input;
+  input.setPath(points);
+  // 上游 main.cpp:164：起点速度显式约束为 0；setPath 已把终点速度设为 0。
+  input.setInitVel(Eigen::Vector2f::Zero());
+  input.setBackend(toBackend(backend_));
+  input.setMaxSpeed(max_speed_);
+  input.setMaxAcc(max_acc_);
+  input.setNormTime(norm_time_);
+  input.setCollisionCheckIter(collision_iter_);
+
+  // 上游 SfcSquare::_getBound() 把 maxRange 直接 static_cast<int>(maxRange/mapping)。
+  // 若参数给 1e9（"相当于不限"），在 0.05 m/格 的地图上得到 2e10，超出 int 范围，
+  // 溢出后循环边界异常，_getBound 会越界读并直接把进程打崩。
+  // 这里做一次硬性夹紧：1e6 / 0.05 = 2e7，仍在 int 范围内。
+  input.setMaxCorridorRange(std::min(max_corridor_range_, kMaxCorridorRangeLimit));
+  input.setCorridorShrink(corridor_shrink_);
+
+  // 4) 求解。上游不收敛时返回空路径且 success=false（无闭式兜底、不回退），
+  //    此时保留原路径并返回 false，由 smoother_server 决定后续行为。
   const auto t0 = std::chrono::steady_clock::now();
-  const auto result = smoothReferencePath(pointsFromPath(path), snapshot, options, max_time.seconds());
+  MinimumSnap::SolveOutput result = smoother.solve(input);
   const double elapsed =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  publishSfcMarkers(path, result.free_space_boxes, result.final_boxes, result.success);
-  if (!result.success) {
+
+  // 上游 main.cpp:184-190：橙色方块是求解迭代里真正当约束用的那组（可能被 shrink）；
+  // 黄色方块是初始自由空间，即使 OSQP 失败也会发出来，便于判断是"空间小"还是"解失败"。
+  const bool solved = result.success && result.path.size() >= 2;
+  std::vector<SfcBox> final_boxes;
+  if (solved) {
+    final_boxes.assign(result.corridor.begin(), result.corridor.end());
+  }
+  publishSfcMarkers(path, free_space_boxes, final_boxes, solved);
+
+  if (!solved) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000,
-      "MinimumSnapSmoother: %s (%.1f ms), input unchanged",
-      result.reason.c_str(), elapsed * 1000.0);
+      "MinimumSnapSmoother: OSQP solve failed (backend=%s, iter=%d, %.1f ms), keep original path",
+      backend_.c_str(), result.iter, result.time * 1000.0);
     return false;
   }
 
-  // Only publish a validated geometric path. Polynomial timing is internal to
-  // the smoother and does not command a vehicle stop at each input waypoint.
-  path.header.stamp = node->now();
+  // 5) 写回。只有确认成功后才改 path，保证失败路径不被破坏。
   writePath(path, result.path, orientation_mode_);
-  if (result.used_reference) {
-    RCLCPP_WARN_THROTTLE(
-      node->get_logger(), *clock_, 2000,
-      "MinimumSnapSmoother: %s, %zu -> %zu points, %.1f ms",
-      result.reason.c_str(), input_size, result.path.size(), elapsed * 1000.0);
-  } else {
-    RCLCPP_INFO_THROTTLE(
-      node->get_logger(), *clock_, 2000,
-      "MinimumSnapSmoother: %s, %zu -> %zu points, iter=%d/%d, %.1f ms",
-      result.reason.c_str(), input_size, result.path.size(), result.iterations,
-      collision_iter_, elapsed * 1000.0);
-  }
+  path.header.stamp = node->now();
+
+  RCLCPP_DEBUG(
+    node->get_logger(),
+    "MinimumSnapSmoother: %zu -> %zu points, iter=%d, solve %.1f ms, wall %.1f ms",
+    points.size(), result.path.size(), result.iter, result.time * 1000.0, elapsed * 1000.0);
   return true;
 }
 

@@ -108,7 +108,7 @@ static std::vector<int> insertMidpoints(
 }
 
 // 两个后端共用碰撞迭代。插入中间点时保留已有Item中的速度约束。
-template<typename Solve, typename Sample, typename Collision, typename Validate, typename Update>
+template<typename Solve, typename Sample, typename Collision, typename Update>
 static MinimumSnap::SolveOutput iterate(
     const std::vector<double>& times,
     const std::vector<Item>& items,
@@ -117,7 +117,6 @@ static MinimumSnap::SolveOutput iterate(
     Solve solve,
     Sample sample,
     Collision collision,
-    Validate validate,
     Update update
 ){
     MinimumSnap::SolveOutput result;
@@ -147,7 +146,7 @@ static MinimumSnap::SolveOutput iterate(
                 result.time = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
                 return result;
             }
-            bool hit = !validate(curve, points[i].xy, points[i + 1].xy);
+            bool hit = false;
             for(size_t j = 1; j < curve.size(); j++){
                 hit = hit || collision(curve[j - 1], curve[j]);
             }
@@ -292,7 +291,7 @@ MinimumSnap::SolveOutput MinimumSnap::solve(SolveInput &input){
     if(backend == Backend::OSQPPath || backend == Backend::OSQPCorridor){
         float range = backend == Backend::OSQPPath ? 0.f : input.getMaxCorridorRange();
         return _solve(timeAllocated, items, range, input.getCorridorShrink(),
-            input.getMaxPathDeviation(), input.getIterNum(), input.getNormTime());
+            input.getIterNum(), input.getNormTime());
     }
     return {};
 }
@@ -945,7 +944,6 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
     const std::vector<SolveInput::Item>& items,
     float maxCorridorRange,
     float corridorShrink,
-    float maxPathDeviation,
     int maxIter,
     bool normT
 ){
@@ -979,13 +977,6 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             if(!points[i].autoCorridor){
                 corridor[i] = points[i].corridor;
             }
-            if(maxPathDeviation > 0.f){
-                const auto& xy = points[i].xy;
-                corridor[i][0] = std::max(corridor[i][0], xy.x() - maxPathDeviation);
-                corridor[i][1] = std::max(corridor[i][1], xy.y() - maxPathDeviation);
-                corridor[i][2] = std::min(corridor[i][2], xy.x() + maxPathDeviation);
-                corridor[i][3] = std::min(corridor[i][3], xy.y() + maxPathDeviation);
-            }
         }
         return osqpExecute(times, points, corridor, normT);
     };
@@ -994,21 +985,6 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
     };
     auto collision = [&](const Eigen::Vector2f& start, const Eigen::Vector2f& end){
         return sfc.isUseable() && lineInObsticle(start, end);
-    };
-    auto validate = [&](const std::vector<Eigen::Vector2f>& curve,
-                        const Eigen::Vector2f& from, const Eigen::Vector2f& to){
-        if(maxPathDeviation <= 0.f){return true;}
-        const Eigen::Vector2f delta = to - from;
-        const float squaredLength = delta.squaredNorm();
-        for(size_t i = 0; i < curve.size(); ++i){
-            const float alpha = squaredLength > 1.e-12f
-                ? std::clamp((curve[i] - from).dot(delta) / squaredLength, 0.f, 1.f) : 0.f;
-            if((curve[i] - from - alpha * delta).norm() > maxPathDeviation + 1.e-5f ||
-               (i > 0 && (curve[i] - curve[i - 1]).dot(delta) < -1.e-6f)){
-                return false;
-            }
-        }
-        return true;
     };
     // 交替插入控制点和收紧相邻自动走廊，避免每轮都重新生成整条走廊。
     auto update = [&](std::vector<double>& times, std::vector<Item>& points,
@@ -1047,7 +1023,7 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             }
         }
     };
-    auto result = iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, validate, update);
+    auto result = iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, update);
     result.corridor = corridor;
     return result;
 }
@@ -1083,6 +1059,5 @@ MinimumSnap::SolveOutput MinimumSnap::_solve(
             }
         }
     };
-    auto validate = [](const auto&, const auto&, const auto&){return true;};
-    return iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, validate, update);
+    return iterate(timeAllocated, items, maxIter, timeLimit, solveOnce, sample, collision, update);
 }

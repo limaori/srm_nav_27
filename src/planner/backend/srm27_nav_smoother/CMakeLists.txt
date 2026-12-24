@@ -25,8 +25,6 @@ ament_auto_add_library(${PROJECT_NAME} SHARED
   vendor/src/MinimumSnapOsqp/minimumSnap.cpp
   vendor/src/MinimumSnapOsqp/sfcSquare.cpp
   src/minimum_snap_smoother.cpp
-  src/path_preprocessing.cpp
-  src/reference_smoothing.cpp
   src/sfc_visualization.cpp
 )
 
@@ -55,12 +53,6 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_sfc_markers test/test_sfc_markers.cpp)
   target_link_libraries(test_sfc_markers ${PROJECT_NAME})
-
-  ament_add_gtest(test_path_preprocessing test/test_path_preprocessing.cpp)
-  target_link_libraries(test_path_preprocessing ${PROJECT_NAME})
-
-  ament_add_gtest(test_reference_smoothing test/test_reference_smoothing.cpp)
-  target_link_libraries(test_reference_smoothing ${PROJECT_NAME})
 
   ament_add_gtest(test_pluginlib_load test/test_pluginlib_load.cpp)
   target_link_libraries(test_pluginlib_load ${PROJECT_NAME})

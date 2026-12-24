@@ -57,6 +57,19 @@
 #
 # 回退：把 --params 指回 config/real/nav2_params_srm_minco.yaml（或 -c omni 回 Omni 旧链）。
 # =============================================================
+# dongshao 普通姿态采用用户确认的实车外接半径，目标缝宽 0.80 m。
+# 由 nav2_stack_launch.py 消费并覆盖下面的历史外形参数，只作用于实车。
+# 0.0146 是 0.05 m 栅格下的初始调参值，不能据此保证实际墙面净空。
+# costmap_radius 为规划半径，已经包含目标的每侧 0.05 m 几何余量。
+# 降云台姿态和显式 passage_profile 继续使用各自原有外形与通道标定。
+real_robot_geometry:
+  ros__parameters:
+    dongshao:
+      normal:
+        robot_radius: 0.35
+        clearance_margin: 0.0146
+        costmap_radius: 0.40
+
 livox_ros_driver2:
   ros__parameters:
     # ⚠ 2026-11-26：4 -> 1。**ROS2 版** livox_ros_driver2 只实现了
@@ -938,12 +951,9 @@ controller_server:
         #   （实测卡在 最小净空=0.3214、只比门槛高 1.4 mm）。
         #   0.30 给出 0.69-0.60 = 0.09 m 带宽（±4.5 cm），是这台车能过的极限档。
         #   ⚠ 0.30 - 0.2743 = 2.6 cm 是**全部**物理余量（不含定位漂移），缝内必须低速。
-        # ★ 2026-11-22 实车实验：0.28 → 0.245。ESDF 距离本身已扣掉保守余量
-        #   sqrt(2)*0.05/2 = 0.0354 m，0.245 对应的真实净空 = 0.2804 m，正好等于
-        #   车身包络（CAD 0.2743 + 0.6 cm）。原来的 0.28 作用在保守距离上，
-        #   等价于要求真实 0.3154 m —— 北走廊 y>=2.5 最大只有 0.292~0.304，
-        #   因此永远卡在 validation_failed。物理安全半径不变，只是去掉重复打折。
-        robot_radius: 0.245                             # 车身包络半径（米）；对应真实净空 0.2804
+        # 历史旧车调参值。dongshao 普通实车由文件头 real_robot_geometry 覆盖。
+        # ESDF 对障碍格中心距离扣除半格对角线，结果不能直接换算成实际墙距。
+        robot_radius: 0.245                             # 历史旧车值；dongshao 实车采用文件头配置
         clearance_margin: 0.0                           # 硬门槛 = 0.245（ESDF 保守距离）
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
         # ★ 2026-11-27 口径决定：MINCO 的 ESDF 继续只把 254（LETHAL）当原始障碍

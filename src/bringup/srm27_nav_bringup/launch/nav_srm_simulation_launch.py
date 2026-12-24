@@ -131,8 +131,8 @@ def _scene_for_robot(scene, geometry):
     config["navigation_use_mesh_envelope"] = mesh_envelope
     body_radius = collision["mesh_swept_radius"] if mesh_envelope else collision["envelope_radius"]
     if "dongshao" in geometry:
-        config["navigation_clearance_radius"] = max(
-            config.get("navigation_clearance_radius", 0.0), body_radius)
+        # 显式配置采用用户指定半径，未配置时才回退到模型包络。
+        config.setdefault("navigation_clearance_radius", body_radius)
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
@@ -575,9 +575,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                        if scene_config.get("navigation_use_mesh_envelope", False)
                        else collision["envelope_radius"])
         clearance_radius = scene_config.get("navigation_clearance_radius", body_radius)
-        if (not isinstance(clearance_radius, (int, float)) or not math.isfinite(clearance_radius)
-                or clearance_radius < body_radius):
-            raise ValueError("navigation_clearance_radius must cover the active robot's envelope")
+        if (isinstance(clearance_radius, bool) or
+                not isinstance(clearance_radius, (int, float)) or
+                not math.isfinite(clearance_radius) or clearance_radius <= 0.0):
+            raise ValueError("navigation_clearance_radius must be a finite positive number")
         costmap_padding = scene_config.get("navigation_costmap_padding", 0.01)
         if (not isinstance(costmap_padding, (int, float)) or not math.isfinite(costmap_padding)
                 or costmap_padding < 0.0):

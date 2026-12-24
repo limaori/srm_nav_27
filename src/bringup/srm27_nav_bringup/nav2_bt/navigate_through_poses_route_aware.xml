@@ -11,8 +11,8 @@
         <RemovePassedGoalsByRoute input_goals="{goals}"
                                   output_goals="{goals}"
                                   route_request="{route_request}"
-                                  radius="0.60"
-                                  approach_radius="1.0"
+                                  radius="0.50"
+                                  approach_radius="0.50"
                                   route_margin="0.30"
                                   keep_last="true"/>
         <RateController hz="3.0">

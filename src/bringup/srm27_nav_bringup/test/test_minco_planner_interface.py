@@ -1,11 +1,14 @@
 """MINCO optimization stays in the planner for every controller configuration."""
 import ast
 import copy
+import math
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import tempfile
 import unittest
+from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,12 +22,18 @@ class RewrittenYaml:
         return self.path
 
 
+def _load_rewriter():
+    tree = ast.parse((ROOT / "launch/nav2_stack_launch.py").read_text())
+    definitions = [node for node in tree.body if
+                   isinstance(node, (ast.ClassDef, ast.FunctionDef)) and
+                   node.name in ("MincoPlannerParams", "_apply_real_geometry")]
+    namespace = {"RewrittenYaml": RewrittenYaml, "yaml": yaml, "copy": copy, "math": math}
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), "<launch>", "exec"), namespace)
+    return namespace["MincoPlannerParams"]
+
+
 def rewrite(tmp_path, source=None, plugin="srm27_nav_planner::YAstarGlobalPlanner", yastar=None,
             minco=None, opt_frequency=None):
-    tree = ast.parse((ROOT / "launch/nav2_stack_launch.py").read_text())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MincoPlannerParams")
-    namespace = {"RewrittenYaml": RewrittenYaml, "yaml": yaml, "copy": copy}
-    exec(compile(ast.Module(body=[cls], type_ignores=[]), "<launch>", "exec"), namespace)
     follow = {
         "plugin": "srm27_minco_controller::MincoMpcController",
         "minco": {"w_reference": 17.0, "min_piece_duration": 0.07},
@@ -43,8 +52,83 @@ def rewrite(tmp_path, source=None, plugin="srm27_nav_planner::YAstarGlobalPlanne
         config["planner_server"]["ros__parameters"]["MincoPlanner"]["opt_frequency"] = opt_frequency
     path = tmp_path / "params.yaml"
     path.write_text(yaml.safe_dump(config))
-    namespace["MincoPlannerParams"](path).perform(SimpleNamespace(launch_configurations={}))
+    _load_rewriter()(path).perform(SimpleNamespace(launch_configurations={}))
     return yaml.safe_load(path.read_text())
+
+
+REAL_PARAMS = ("nav2_params_srm_minco.yaml", "nav2_params_srm_minco_fakeyaw.yaml")
+
+
+def _rewrite_real(filename, model="dongshao", mode="normal", passage_profile="", measured=None):
+    source = ROOT / "config/real/current" / filename
+    original = source.read_text()
+    config = yaml.safe_load(original)
+    if measured is not None:
+        config["real_robot_geometry"]["ros__parameters"]["dongshao"]["normal"].update(measured)
+    radius = {"legacy": 0.33, "cos": 0.388, "dongshao": 0.433 if mode == "normal" else 0.533}[model]
+    geometry = {"collision": {"envelope_radius": radius, "overall_height": 1.0},
+                "lidar": {"rpy": [0.0, 0.0, 0.0]}}
+    if model == "dongshao":
+        geometry["dongshao"] = {"mode": mode}
+    description = SimpleNamespace(real_geometry=lambda *args, **kwargs: geometry,
+                                  gravity_from_mounting=lambda rpy: [0.0, 0.0, -9.81])
+    settings = {"zlio_input_type": "livox", "robot_model": model,
+                "dongshao_mode": mode, "passage_profile": passage_profile}
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "params.yaml"
+        path.write_text(yaml.safe_dump(config))
+        with patch.dict(sys.modules, {"srm_robot_description": description}):
+            _load_rewriter()(path).perform(SimpleNamespace(launch_configurations=settings))
+        result = yaml.safe_load(path.read_text())
+    assert source.read_text() == original
+    return result
+
+
+def test_real_dongshao_normal_uses_measured_radius_for_080m_target():
+    for filename in REAL_PARAMS:
+        config = _rewrite_real(filename)
+        assert "real_robot_geometry" not in config
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        planner = config["planner_server"]["ros__parameters"]
+        assert follow["safety"]["robot_radius"] == 0.35
+        assert follow["safety"]["clearance_margin"] == 0.0146
+        assert follow["safety"]["unknown_is_obstacle"] is True
+        assert planner["GridBased"]["safety"] == follow["safety"]
+        assert math.isclose(planner["yastar"]["minimum_clearance"], 0.3646)
+        assert math.isclose(follow["recovery"]["stuck_clearance"], 0.3646)
+        assert math.isclose(follow["recovery"]["escaped_clearance"], 0.3746)
+        for name in ("local_costmap", "global_costmap"):
+            costmap = config[name][name]["ros__parameters"]
+            assert costmap["robot_radius"] == 0.40
+            assert costmap["footprint_padding"] == 0.0
+            assert costmap["inflation_layer"]["inflation_radius"] >= 0.40
+
+
+def test_real_measured_radius_preserves_other_models_and_passage_geometry():
+    cases = (("legacy", "normal", "", 0.33), ("cos", "normal", "", 0.388),
+             ("dongshao", "passage", "", 0.533),
+             ("dongshao", "normal", "calibrated_passage.yaml", 0.433))
+    for filename in REAL_PARAMS:
+        original = yaml.safe_load((ROOT / "config/real/current" / filename).read_text())
+        for model, mode, passage_profile, radius in cases:
+            config = _rewrite_real(filename, model, mode, passage_profile)
+            follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+            old_safety = original["controller_server"]["ros__parameters"]["FollowPath"]["safety"]
+            assert follow["safety"]["robot_radius"] == max(radius, old_safety["robot_radius"])
+            assert follow["safety"]["clearance_margin"] == old_safety["clearance_margin"]
+            for name in ("local_costmap", "global_costmap"):
+                costmap = config[name][name]["ros__parameters"]
+                old_costmap = original[name][name]["ros__parameters"]
+                assert costmap["robot_radius"] == max(radius, old_costmap["robot_radius"])
+                assert "footprint_padding" not in costmap
+
+
+def test_real_measured_geometry_rejects_invalid_values():
+    for measured in ({"robot_radius": -0.35}, {"robot_radius": float("nan")},
+                     {"clearance_margin": -0.01}, {"clearance_margin": float("inf")},
+                     {"costmap_radius": 0.36}, {"costmap_radius": float("nan")}):
+        with unittest.TestCase().assertRaises(ValueError):
+            _rewrite_real(REAL_PARAMS[0], measured=measured)
 
 
 def test_only_planner_owns_optimizer():

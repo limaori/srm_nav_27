@@ -73,6 +73,19 @@
 # =============================================================
 
 # 取自 mapping_params.yaml（PublishFreq 10Hz 是实车建图用的值；上游实车配置是 20Hz）
+# dongshao 普通姿态采用用户确认的实车外接半径，目标缝宽 0.80 m。
+# 由 nav2_stack_launch.py 消费并覆盖下面的历史外形参数，只作用于实车。
+# 0.0146 是 0.05 m 栅格下的初始调参值，不能据此保证实际墙面净空。
+# costmap_radius 为规划半径，已经包含目标的每侧 0.05 m 几何余量。
+# 降云台姿态和显式 passage_profile 继续使用各自原有外形与通道标定。
+real_robot_geometry:
+  ros__parameters:
+    dongshao:
+      normal:
+        robot_radius: 0.35
+        clearance_margin: 0.0146
+        costmap_radius: 0.40
+
 livox_ros_driver2:
   ros__parameters:
     xfer_format: 4                                      # 4-AllMsg（Point-LIO 需要 CustomMsg）
@@ -874,7 +887,7 @@ local_costmap:
         # 2026-10-10: 与仿真同步 0.5 → 0.7（路径更居中、离墙更远）。
         # ⚠ 当初调小到 0.5 就是为了钻窄道；注意本层只影响 planner 选路，MINCO 控制器的
         #   净空判定不看膨胀层（只取 LETHAL_OBSTACLE）。窄道通过性变差就改回 0.5。
-        inflation_radius: 0.7           # 障碍膨胀半径(m)
+        inflation_radius: 0.05          # 障碍膨胀半径(m)
       always_send_full_costmap: False
 
 global_costmap:
@@ -921,7 +934,7 @@ global_costmap:
         # 2026-10-10: 与仿真同步 0.5 → 0.7（路径更居中、离墙更远）。
         # ⚠ 当初调小到 0.5 就是为了钻窄道；注意本层只影响 planner 选路，MINCO 控制器的
         #   净空判定不看膨胀层（只取 LETHAL_OBSTACLE）。窄道通过性变差就改回 0.5。
-        inflation_radius: 0.7           # 障碍膨胀半径(m)
+        inflation_radius: 0.05          # 障碍膨胀半径(m)
       always_send_full_costmap: False
 
 # yaml_filename 由 launch 传入

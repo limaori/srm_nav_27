@@ -309,7 +309,8 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
     collision = load_geometry()["collision"]
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     radius = collision["envelope_radius"]
-    for changes in ({}, {"terrain_vehicle_height": height + 0.05,
+    for changes in ({}, {"navigation_clearance_radius": radius - 0.04},
+                    {"terrain_vehicle_height": height + 0.05,
                          "navigation_clearance_radius": radius + 0.04,
                          "terrain_max_ground_slope_deg": 25.0}):
         parameters = read_parameters(changes)
@@ -319,6 +320,11 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
             assert terrain.get("maxGroundSlopeDeg") == changes.get("terrain_max_ground_slope_deg")
         follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
         assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
+
+    import unittest
+    for invalid in (0.0, -0.35, float("nan"), float("inf"), True, "0.35", None):
+        with unittest.TestCase().assertRaisesRegex(ValueError, "finite positive"):
+            read_parameters({"navigation_clearance_radius": invalid})
 
     lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
     parameters = read_parameters({"passage_model": lanes, "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)})
@@ -631,6 +637,48 @@ def test_mesh_swept_circle_covers_dongshao_visual_and_collision_geometry():
         scene = module._scene_for_robot({"navigation_use_mesh_envelope": True}, geometry)
         assert scene["navigation_clearance_radius"] == radius
         assert module._scene_for_robot({}, geometry)["navigation_clearance_radius"] == collision["envelope_radius"]
+        explicit = module._scene_for_robot({"navigation_use_mesh_envelope": True,
+                                           "navigation_clearance_radius": 0.35}, geometry)
+        assert explicit["navigation_clearance_radius"] == 0.35
+
+
+def test_ulwzxt2_dongshao_uses_explicit_035m_radius():
+    import math
+    import yaml
+    from unittest.mock import patch
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/ULWZXT2/simulation/sim.yaml"
+    with patch.dict(os.environ):
+        os.environ["SRM27_ROBOT_MODEL"] = "dongshao"
+        os.environ["SRM27_DONGSHAO_MODE"] = "normal"
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "robot_model": "dongshao", "dongshao_mode": "normal",
+            "map": str(scene.parent.parent / "ULWZXT2.yaml"),
+            "world": "ULWZXT2", "use_yastar_planner": "True",
+            "rviz_config_file": "",
+            "use_zlocalization_backend": "False", "truth_odom": "True",
+            "use_lio_odometry": "False", "use_pcd_localization": "False",
+            "odometry_frontend": "point_lio",
+            "map_to_odom_x": "0.116657", "map_to_odom_y": "-0.066949",
+            "map_to_odom_yaw": "0.0",
+        })
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        stack = _load_launch_module(PACKAGE_ROOT / "launch/nav2_stack_launch.py")
+        path = stack.MincoPlannerParams(source_file=path, param_rewrites={}).perform(context)
+        config = yaml.safe_load(Path(path).read_text())
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    planner = config["planner_server"]["ros__parameters"]
+    assert follow["safety"]["robot_radius"] == 0.35
+    assert follow["safety"]["clearance_margin"] == 0.0146
+    assert planner["GridBased"]["safety"] == follow["safety"]
+    assert math.isclose(planner["yastar"]["minimum_clearance"], 0.3646)
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        assert costmap["robot_radius"] == 0.40
+        assert costmap["footprint_padding"] == 0.0
+        assert costmap["inflation_layer"]["inflation_radius"] == 0.50
 
 
 def test_mesh_envelope_requires_supported_geometry():
@@ -704,10 +752,9 @@ def test_truth_rolling_costmap_preserves_static_grid_alignment():
         assert config == source
 
 
-def test_ulwzxt2_parameters_cover_mesh_and_publish_inflation_gradient():
+def test_ulwzxt2_parameters_use_configured_radius_and_publish_inflation_gradient():
     import math
     import yaml
-    from srm27_robot_description import load_geometry
 
     module = _load_launch_module()
     root = PACKAGE_ROOT.parents[2]
@@ -724,12 +771,13 @@ def test_ulwzxt2_parameters_cover_mesh_and_publish_inflation_gradient():
     path = _nav2_include_arguments(includes, context)["params_file"]
     config = yaml.safe_load(Path(path).read_text())
     safety = config["controller_server"]["ros__parameters"]["FollowPath"]["safety"]
-    assert safety["robot_radius"] == load_geometry(model="dongshao")["collision"]["mesh_swept_radius"]
-    assert safety["clearance_margin"] == 0.06
+    assert safety["robot_radius"] == scene["navigation_clearance_radius"] == 0.35
+    assert safety["clearance_margin"] == scene["navigation_clearance_margin"] == 0.0146
     for name in ("local_costmap", "global_costmap"):
         costmap = config[name][name]["ros__parameters"]
-        assert math.isclose(costmap["robot_radius"], safety["robot_radius"] + 0.07)
-        assert costmap["inflation_layer"]["inflation_radius"] > costmap["robot_radius"] + 0.2
+        assert math.isclose(costmap["robot_radius"], 0.40)
+        assert costmap["footprint_padding"] == 0.0
+        assert costmap["inflation_layer"]["inflation_radius"] == 0.50
     assert "origin_x" in config["local_costmap"]["local_costmap"]["ros__parameters"]
 
 
