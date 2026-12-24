@@ -24,6 +24,8 @@ PID Pursuit（项目实际 `--controller omni`）。实车默认不启动底盘�
 和仿真器的世界文件里发现。地图/世界选项在每次打开启动弹窗时重新读取，新增地图无需改服务端代码。
 成功启动后页面会自动切到“实时”视图，避免仍停留在回放画面。
 
+导航的“启用决策”可选一个可执行的 BehaviorTree ID。树列表从决策包 XML 中读取，并排除内部子树。选择 `test_` 开头的 ID 时，启动服务传入 `--test-behavior <ID>`，让测试树使用空场/台架模式；其他树使用 `--behavior <ID>`。
+
 仿真建图的“点云前端”支持 `point_lio`（默认）和 `zlio`。服务端校验 `mapping_frontend`，并以 `start_sim_slam.sh --lio-frontend <point_lio|zlio>` 启动；脚本再透传为 `sim_slam_launch.py` 的 `mapping_frontend:=...` 参数。
 
 定位相关的先验文件也由服务端扫描：
@@ -43,10 +45,11 @@ PID Pursuit（项目实际 `--controller omni`）。实车默认不启动底盘�
 - **录制路径点**：选择所属地图，点击“开始录制”，等提示进入录制后再点选。RViz 的 Fixed Frame 设为 `map`，用 Publish Point（`/clicked_point`，继承上一个 yaw，首点为 0）或 2D Goal Pose（`/goal_pose`，拖动指定朝向）。不要使用 Nav2 Goal，它会直接发起导航。若其他节点也发布 `/goal_pose`，请核对列表并撤销多余点。
 - “记录当前位姿”使用实时 `odometry`，必要时经 `map → odom` 变换到地图系；不使用回放光标、雷达原点或世界真值。缺少变换、位姿超时或定位报告不可信时拒绝添加。关闭弹窗或切页停止接收，草稿留在当前页面，刷新会丢失。
 - 停止录制后点“保存路径点”。服务端仅创建 `missions/<地图>_waypoints.yaml`，遇重名依次使用 `<地图>_waypoint1.yaml`、`<地图>_waypoint2.yaml` 等，不覆盖已有 `.yaml` / `.yml`。文件采用 `frame_id: map` 和 `waypoints: [{x, y, yaw}, …]`，坐标单位米、航向弧度。保存后只预选新文件，**不自动执行**。
-- **跑路径点**：列出 `missions/*.yaml`，选择后可以按逐点或途径点模式
+- **跑路径点**：列出 `missions/*.yaml`，默认使用途径点模式，也可以手动切换为逐点模式
 （`--pass-through`）调用 `scripts/bringup/start_waypoints.sh --file <绝对路径>`，支持启动/停止和状态显示。文件名按
 `<地图>_waypoints.yaml` / `<地图>_waypoint1.yaml` 等规则匹配当前启动地图时自动预选，否则为空并要求手动选择；任务输出追加到 `.nav_debug/waypoints.log`，在终端日志
 中显示为“航点任务”。停止导航栈、重新启动导航栈或点击“清理栈”时会一并停止调试台启动的航点任务。
+- **管理路径点**：列出当前 `missions/` 中的路径点文件，删除前需要确认。正在运行任务使用的文件会被锁定，服务端也会拒绝路径穿越和符号链接删除。
 
 服务端用 `OPEN_MODE=direct`，不弹终端窗口。启动器输出追加到 `.nav_debug/launch.log`，
 各步骤日志在 `.sim_run/logs/`（仿真）、`.real_run/logs/`（实车导航）、`.real_mapping_run/logs/`（实车建图）。
@@ -98,7 +101,7 @@ MINCO 轨迹、位姿/速度、定位与导航状态、诊断、关键事件，�
   调试服务正常退出时也会尝试先结束正在进行的录制。服务端重启后，已保存录制仍可通过“服务端录制”列表打开，
   没有点保存的临时录制仍保留在 `pending/`，可以继续保存或手动丢弃。
 
-相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，兼容保留；实时视图已不轮询）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
+相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，兼容保留；实时视图已不轮询）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`POST /api/waypoints/delete`（`{"file":"文件名"}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
 
 
 ### 仿真建图键盘控制接口

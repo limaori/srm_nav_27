@@ -38,6 +38,7 @@
 #include <ignition/gazebo/components/Name.hh>
 #include <ignition/gazebo/components/Pose.hh>
 #include <ignition/msgs/Utility.hh>
+#include <ignition/msgs/double.pb.h>
 #include <ignition/msgs/odometry.pb.h>
 #include <ignition/msgs/twist.pb.h>
 #include <ignition/plugin/Register.hh>
@@ -58,6 +59,7 @@ class SrmVelocitySystemPrivate
 {
   /// \brief 输入缓存与超时判定使用的最近一次命令时间。
   public: void OnCmdVel(const ignition::msgs::Twist &_msg);
+  public: void OnGimbalCmd(const ignition::msgs::Double &_msg);
   public: void ClearCommands();
   public: ignition::msgs::Twist CommandAt(const ignition::gazebo::UpdateInfo &_info);
 
@@ -249,9 +251,11 @@ class SrmVelocitySystemPrivate
   /// \brief 是否已经做过一次"命令 vs 实测"自检。
   public: bool gimbalSpinChecked{false};
 
-  /// \brief 云台是否由外部（ROS 话题 + gz JointController）驱动。
-  /// true 时本插件**完全不碰**云台关节，避免两个所有者互相覆盖。
+  /// \brief 外部模式由 Gazebo Transport 接收转速，本插件统一执行关节命令。
   public: bool gimbalExternalDriver{false};
+  public: std::mutex gimbalCommandMutex;
+  public: double externalGimbalRate{0.0};
+  public: std::chrono::steady_clock::time_point lastGimbalCommand{};
 
   /// \brief 输入速度（vx/vy）是否按**云台系**解释。
   ///
@@ -387,8 +391,7 @@ void SrmVelocitySystem::Configure(
   }
 
   // 云台：仿真器直接驱动，不走 ROS 命令（小陀螺时由 SDF 给出恒定角速度）。
-  // external 模式（LIO 用）：云台转速改由 ROS 话题 + gz JointController 决定，
-  // 本插件完全不碰该关节，否则两个所有者会互相覆盖。
+  // external 模式（LIO 用）由 ROS 门控经 Transport 提供转速。
   if (_sdf && _sdf->HasElement("gimbal_external_driver"))
   {
     this->dataPtr->gimbalExternalDriver = _sdf->Get<bool>("gimbal_external_driver");
@@ -490,6 +493,15 @@ void SrmVelocitySystem::Configure(
   this->dataPtr->node.Subscribe(
       resolvedCommandTopic, &SrmVelocitySystemPrivate::OnCmdVel,
       this->dataPtr.get());
+  if (this->dataPtr->gimbalExternalDriver)
+  {
+    const auto resolvedGimbalTopic = modelName + "/gimbal_cmd_vel";
+    this->dataPtr->node.Subscribe(
+        resolvedGimbalTopic, &SrmVelocitySystemPrivate::OnGimbalCmd,
+        this->dataPtr.get());
+    ignmsg << "SrmVelocitySystem 云台外部命令订阅 [" << resolvedGimbalTopic
+           << "]" << std::endl;
+  }
   this->dataPtr->odomPub =
       this->dataPtr->node.Advertise<ignition::msgs::Odometry>(
           resolvedOdomTopic);
@@ -513,6 +525,15 @@ void SrmVelocitySystemPrivate::OnCmdVel(const ignition::msgs::Twist &_msg)
 {
   std::lock_guard<std::mutex> lock(this->targetVelMutex);
   this->incoming = _msg;
+}
+
+void SrmVelocitySystemPrivate::OnGimbalCmd(const ignition::msgs::Double &_msg)
+{
+  const double rate = _msg.data();
+  if (!std::isfinite(rate)) {return;}
+  std::lock_guard<std::mutex> lock(this->gimbalCommandMutex);
+  this->externalGimbalRate = std::clamp(rate, -8.0, 8.0);
+  this->lastGimbalCommand = std::chrono::steady_clock::now();
 }
 
 void SrmVelocitySystemPrivate::ClearCommands()
@@ -791,16 +812,36 @@ void SrmVelocitySystem::PreUpdate(
     };
     const bool big = servo(drive.bigPitchJoint, drive.passageAngles.X());
     const bool small = servo(drive.smallPitchJoint, drive.passageAngles.Y());
-    const bool yaw = servo(drive.gimbalJoint, drive.passageAngles.Z());
-    drive.atPassagePose = drive.lowering && big && small && yaw;
-    return;
+    // 正常姿态只保持 pitch。大 yaw 由云台决策控制，过洞折叠及复位期间
+    // 才由姿态控制接管，防止正常姿态每步拉回零位并覆盖决策转速。
+    if (drive.lowering || drive.gimbalLowerProgress > 0.0)
+    {
+      const bool yaw = servo(drive.gimbalJoint, drive.passageAngles.Z());
+      drive.atPassagePose = drive.lowering && big && small && yaw;
+      return;
+    }
+    drive.atPassagePose = false;
   }
 
-  // 云台匀速自转：每个物理步都写一次 JointVelocityCmd，等价于"恒速电机"。
-  // 它与底盘速度完全独立 —— 底盘可以不动、云台照样转（小陀螺的语义）。
-  if (!this->dataPtr->gimbalExternalDriver &&
-      this->dataPtr->gimbalJoint != ignition::gazebo::kNullEntity)
+  // 云台匀速自转或外部决策请求：每个物理步都写一次 JointVelocityCmd。
+  // 外部模式使用同一个 Gazebo Transport 插件接收决策转发的速度，避免
+  // JointController 在不同 Fortress 版本中的订阅路径差异。
+  if (this->dataPtr->gimbalJoint != ignition::gazebo::kNullEntity)
   {
+    double gimbalRate = this->dataPtr->gimbalSpinRate;
+    bool applyGimbal = !this->dataPtr->gimbalExternalDriver;
+    if (this->dataPtr->gimbalExternalDriver)
+    {
+      std::lock_guard<std::mutex> lock(this->dataPtr->gimbalCommandMutex);
+      const auto age = std::chrono::steady_clock::now() - this->dataPtr->lastGimbalCommand;
+      if (this->dataPtr->lastGimbalCommand.time_since_epoch().count() != 0 &&
+          age <= std::chrono::milliseconds(350))
+      {
+        gimbalRate = this->dataPtr->externalGimbalRate;
+        applyGimbal = true;
+      }
+    }
+    if (!applyGimbal) {gimbalRate = 0.0;}
     auto *jointVelCmd =
         _ecm.Component<ignition::gazebo::components::JointVelocityCmd>(
             this->dataPtr->gimbalJoint);
@@ -808,12 +849,11 @@ void SrmVelocitySystem::PreUpdate(
     {
       _ecm.CreateComponent(
           this->dataPtr->gimbalJoint,
-          ignition::gazebo::components::JointVelocityCmd(
-              {this->dataPtr->gimbalSpinRate}));
+          ignition::gazebo::components::JointVelocityCmd({gimbalRate}));
     }
     else
     {
-      jointVelCmd->Data() = {this->dataPtr->gimbalSpinRate};
+      jointVelCmd->Data() = {gimbalRate};
     }
     if (!this->dataPtr->gimbalSpinLogged)
     {

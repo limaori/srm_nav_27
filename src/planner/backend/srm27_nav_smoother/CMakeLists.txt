@@ -67,6 +67,10 @@ if(BUILD_TESTING)
   ament_add_gtest(test_sfc_bound_frame test/test_sfc_bound_frame.cpp)
   target_include_directories(test_sfc_bound_frame PRIVATE vendor/src/MinimumSnapOsqp)
   target_link_libraries(test_sfc_bound_frame ${PROJECT_NAME})
+
+  ament_add_gtest(test_duplicate_points test/test_duplicate_points.cpp)
+  target_include_directories(test_duplicate_points PRIVATE src vendor/src/MinimumSnapOsqp)
+  target_link_libraries(test_duplicate_points ${PROJECT_NAME})
 endif()
 
 # 不启用 ament_lint_auto：vendored 上游源码会触发格式/版权 lint。

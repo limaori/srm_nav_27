@@ -384,7 +384,7 @@ void SentryBehaviorServer::initNavActionStatus()
   bb->set("nav_action_arrived", false);
 
   // 外部（RViz / CLI / 其他节点）下发的 Nav2 目标不会经过本树的 SendNav2Goal，
-  // 因此直接跟踪 action 状态，供 test_spin_speed 这类“只看导航状态”的测试树使用。
+  // 因此直接跟踪 action 状态，供 test_chassis_spin 这类“只看导航状态”的测试树使用。
   subscriptions_.push_back(node()->create_subscription<action_msgs::msg::GoalStatusArray>(
     action_name + "/_action/status", rclcpp::QoS(1).transient_local(),
     [this](const action_msgs::msg::GoalStatusArray::SharedPtr status) {

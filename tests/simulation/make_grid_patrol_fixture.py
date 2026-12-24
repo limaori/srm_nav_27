@@ -33,7 +33,7 @@ def main():
     for x, y in routes["autonomous"]:
         ET.SubElement(cycle, "SendNav2Goal", goal=f"{x};{y};0", action_name="navigate_to_pose")
         ET.SubElement(cycle, "Sleep", msec="250")
-    ET.SubElement(parallel, "SubTree", ID="test_spin_speed", _autoremap="true")
+    ET.SubElement(parallel, "SubTree", ID="test_chassis_spin", _autoremap="true")
     ET.indent(root, space="  ")
     ET.ElementTree(root).write(trees / "stress_patrol.xml", encoding="unicode")
 

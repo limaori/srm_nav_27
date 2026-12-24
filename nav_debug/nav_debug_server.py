@@ -368,8 +368,9 @@ def _mission_meta(path):
     return count, frame
 
 def mission_default_pass_through(filename):
-    # Timed slalom courses should default to continuous waypoint traversal.
-    return filename in {"rmul_slalom_waypoints.yaml", "ul_wzxt_waypoints.yaml"}
+    # Path-point execution defaults to continuous traversal. The run dialog still
+    # lets the operator explicitly switch back to stop-at-each-point mode.
+    return True
 
 def waypoint_missions():
     entries = []
@@ -495,6 +496,28 @@ def save_waypoints(c):
     return {'file': file, 'count': len(points)}
 
 
+def delete_waypoint(c):
+    """Delete one managed mission file without allowing path traversal or symlinks."""
+    filename = clean(c.get('file')).strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}\.(?:yaml|yml)', filename):
+        raise ValueError('路径点文件名无效')
+    path = MISSION_DIR / filename
+    try:
+        if path.resolve().parent != MISSION_DIR.resolve() or path.is_symlink() or not path.is_file():
+            raise ValueError('路径点文件不存在或不是 missions 中的普通文件')
+    except OSError:
+        raise ValueError('路径点文件不存在或无法访问')
+    with waypoint_lock:
+        _refresh_waypoint_locked()
+        if waypoint_proc is not None and waypoint_file == filename:
+            raise ValueError('当前航点任务正在使用该文件，请先停止任务')
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise ValueError(f'删除路径点文件失败：{exc}') from exc
+    return {'file': filename, 'deleted': True}
+
+
 def waypoint_capture(action='poll'):
     # 开始时排除旧点；停止前等到下一次快照，避免最后一次点选还没刷盘。
     requested = int(time.time() * 1000)
@@ -618,13 +641,26 @@ atexit.register(_stop_waypoint_on_exit)
 
 def behavior_trees():
     names = set()
+    referenced = set()
+    import xml.etree.ElementTree as ET
+
     for d in (
         ROOT / "install/srm27_behavior/share/srm27_behavior/decision_trees",
         ROOT / "src/decision/backend/srm27_behavior/decision_trees",
     ):
         if d.is_dir():
-            names.update(p.stem for p in d.glob("*.xml") if p.stem != "models")
-    return sorted(names)
+            for path in d.glob("*.xml"):
+                try:
+                    root = ET.parse(path).getroot()
+                except (ET.ParseError, OSError):
+                    continue
+                names.update(
+                    tree.get("ID") for tree in root.findall("BehaviorTree")
+                    if tree.get("ID"))
+                referenced.update(
+                    subtree.get("ID") for subtree in root.iter("SubTree")
+                    if subtree.get("ID"))
+    return sorted(name for name in names - referenced if not name.startswith("Sub_"))
 
 def _model_geometry(c):
     # 启动服务不依赖 ROS 环境；直接复用描述包中的 YAML 和描述子校验。
@@ -744,7 +780,7 @@ def validate(c):
     if c.get("behavior", False):
         tree = clean(c.get("behavior_tree"), map_name)
         if tree not in behavior_trees():
-            raise ValueError(f"地图 {map_name} 没有可用的决策行为树，请取消“决策 / 行为树”")
+            raise ValueError("请选择一个可用的决策行为树")
     return c
 
 def build_command(c):
@@ -838,7 +874,9 @@ def build_command(c):
     if not c.get("behavior", False):
         argv += ["--no-behavior"]
     else:
-        argv += ["--behavior", clean(c.get("behavior_tree"), c["map"])]
+        tree = clean(c.get("behavior_tree"), c["map"])
+        argv += (["--test-behavior", tree] if tree.startswith("test_")
+                 else ["--behavior", tree])
     if not c.get("rviz", True): argv += ["--no-rviz"]
     if not sim:
         argv.append("--chassis" if c.get("start_chassis", True) is True else "--no-chassis")
@@ -1210,13 +1248,15 @@ def basic_test(c):
     global basic_proc, basic_mode
     action = c.get("action")
     with lock:
-        if action in ("lidar", "feedback", "drive"):
+        if action in ("lidar", "feedback", "drive", "passage"):
             if _running_locked() or (teleop_proc and teleop_proc.poll() is None):
                 raise ValueError("请先停止导航、建图和遥控")
             if basic_proc and basic_proc.poll() is None:
                 raise ValueError("请先结束当前测试")
-            if action == "drive" and c.get("confirmed") is not True:
-                raise ValueError("请先确认车轮架空、物理急停可用")
+            if action in ("drive", "passage") and c.get("confirmed") is not True:
+                if action == "passage":
+                    raise ValueError("请先确认过洞测试区域空旷、云台周边清空、物理急停可用")
+                raise ValueError("请先确认车轮架空、云台周边清空、物理急停可用")
             setup = ROOT / "scripts/setup/env_srm27.sh"
             if not setup.is_file():
                 raise ValueError("找不到 scripts/setup/env_srm27.sh")
@@ -1229,7 +1269,8 @@ def basic_test(c):
                     start_new_session=True)
             basic_mode = action
             return {"mode": action}
-        if action not in ("status", "stop", "close", "forward", "back", "left", "right"):
+        if action not in ("status", "stop", "close", "forward", "back", "left", "right",
+                          "passage_enable", "passage_disable"):
             raise ValueError("无效测试指令")
         if not basic_proc or basic_proc.poll() is not None:
             if basic_proc and basic_proc.returncode:
@@ -1243,7 +1284,10 @@ def basic_test(c):
         if now - state.get("at", 0) > .4:
             state = {}
         if action not in ("status", "close", "stop"):
-            if basic_mode != "drive" or not state.get("ready") or c.get("confirmed") is not True:
+            if action in ("passage_enable", "passage_disable"):
+                if basic_mode != "passage" or not state.get("ready") or c.get("confirmed") is not True:
+                    raise ValueError("过洞测试未就绪，请检查串口连接和安全确认")
+            elif basic_mode not in ("drive", "passage") or not state.get("ready") or c.get("confirmed") is not True:
                 raise ValueError("点动未就绪，请检查串口连接和安全确认")
         basic_proc.stdin.write((json.dumps([action, now]) + "\n").encode())
         basic_proc.stdin.flush()
@@ -2131,6 +2175,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/launch/cleanup": return self.send_json(cleanup())
             if path == "/api/waypoints/start": return self.send_json(start_waypoint_mission(c), 200)
             if path == '/api/waypoints/save': return self.send_json(save_waypoints(c))
+            if path == '/api/waypoints/delete': return self.send_json(delete_waypoint(c))
             if path == "/api/waypoints/stop": return self.send_json(stop_waypoint_mission())
             if path == "/api/record/start": return self.send_json(record_start())
             if path == "/api/record/stop": return self.send_json(record_stop())

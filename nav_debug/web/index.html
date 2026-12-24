@@ -183,7 +183,7 @@
       <section>
         <div class="flex"><strong>03　底盘指令 · 点动</strong><button class="outline" data-basic="drive" disabled>启用发送</button></div>
         <p>云台坐标系 · 每次点动 0.10 m/s × 0.30 秒 · 不自转</p>
-        <label><input id="basicConfirm" type="checkbox"> 已架空车轮，云台静止，物理急停可用</label>
+        <label><input id="basicConfirm" type="checkbox"> 已架空车轮、云台周边清空，物理急停可用</label>
         <p>启用后持续发送零速，点动无需回传。请观察实际轮向。</p>
         <div class="basicPad">
           <button data-basic="forward" disabled>↑ 前</button>
@@ -192,6 +192,16 @@
           <button data-basic="right" disabled>右 →</button>
           <button data-basic="back" disabled>↓ 后</button>
         </div>
+      </section>
+      <section>
+        <div class="flex"><strong>04　过洞模式 · 协议 / 折叠 / 方向</strong><button class="outline" data-basic="passage">启动测试</button></div>
+        <p id="basicPassage">启动后先验证 0x0010 速度回传，再进入过洞姿态。</p>
+        <p>请先把车头对准过洞方向。测试会以该方向作为 0°，发送过洞航向与云台折叠请求。</p>
+        <div class="flex">
+          <button class="outline" data-basic="passage_enable" disabled>进入过洞姿态</button>
+          <button class="outline" data-basic="passage_disable" disabled>退出过洞姿态</button>
+        </div>
+        <p>过洞姿态就绪后，可用下方点动键验证云台坐标系速度方向。每次 0.10 m/s × 0.30 秒，不发送自转。</p>
       </section>
       <section class="flex"><span role="status" id="basicResult">请先停止导航和其他驱动</span>
         <button class="outline" data-basic="close">结束测试</button></section>
@@ -216,7 +226,7 @@
           <h3>规划与控制</h3><div class="launchGrid"><label>规划前端<select name="plannerFrontend"><option value="yastar">YAstar</option><option value="theta_star">Theta*</option></select></label><label>路径平滑器<select name="plannerBackend"><option value="minimum_snap">Minimum Snap</option><option value="none">不使用（关闭）</option></select></label><label>控制器<select name="controller"><option value="minco_mpc">MINCO + MPC</option><option value="pid_pursuit">PID Pursuit（OmniPidPursuitController）</option></select></label></div>
         </section>
         <section id="mappingLaunchFields" hidden><h3>建图选项</h3><div class="launchGrid"><label id="mappingFrontendRow">点云前端<select name="mappingFrontend"><option value="point_lio" selected>Point-LIO</option><option value="zlio">ZLIO</option></select></label><label id="mappingNameRow">输出地图会话名<input name="mappingName" value="rmul_2027"></label></div><div class="checkGrid" id="mappingRealChecks"><label><input type="checkbox" name="savePcd"> 保存 PCD</label><label id="mappingRecordRow"><input type="checkbox" name="recordBag"> 录制 bag</label><label id="mappingChassisRow"><input type="checkbox" name="startChassis"> 启动底盘/串口</label></div><small class="fieldHint" id="mappingSimHint" hidden>两种前端均支持保存地图与 PCD。建图过程中即可保存二维地图，完成后再保存 PCD。</small></section>
-        <section><h3>图形与安全</h3><div class="checkGrid"><label><input type="checkbox" name="rviz" checked> RViz</label><label id="gazeboGuiRow"><input type="checkbox" name="gazeboGui" checked> Gazebo GUI</label><label id="behaviorRow"><input type="checkbox" name="behavior"> 决策 / 行为树</label><label id="navChassisRow" hidden><input type="checkbox" name="navChassis" checked> 启动底盘/串口</label><label id="joyRow"><input type="checkbox" name="joy"> 手柄</label></div><p class="fieldHint">实车导航默认启动底盘串口，建图默认关闭。实车启动前会二次确认。启动前会执行项目清理逻辑。</p></section>
+        <section><h3>图形与安全</h3><div class="checkGrid"><label><input type="checkbox" name="rviz" checked> RViz</label><label id="gazeboGuiRow"><input type="checkbox" name="gazeboGui" checked> Gazebo GUI</label><label id="behaviorRow"><input type="checkbox" name="behavior"> 启用决策</label><label id="behaviorTreeRow" hidden>决策行为树<select name="behaviorTree" id="behaviorTree"></select></label><label id="navChassisRow" hidden><input type="checkbox" name="navChassis" checked> 启动底盘/串口</label><label id="joyRow"><input type="checkbox" name="joy"> 手柄</label></div><p class="fieldHint">选择 test_ 开头的测试树会跳过比赛许可门控，只用于仿真或空场标定。实车导航默认启动底盘串口，建图默认关闭。实车启动前会二次确认。启动前会执行项目清理逻辑。</p></section>
         <section><h3>启动摘要</h3><pre id="launchPreview" class="launchPreview"></pre></section>
         <div class="flex launchActions"><span id="launchStatus" class="muted">正在检测本机启动服务…</span><div><button type="button" class="outline close">取消</button><button type="button" id="launchValidate" class="outline">校验</button><button type="button" id="launchStop" class="outline">停止并发零速</button><button type="submit" class="primary">真正启动</button></div></div>
       </form>
@@ -299,6 +309,7 @@
         <div class="modes">
           <button type="button" id="teachTab">录制路径点</button>
           <button type="button" id="runTab" class="on">跑路径点</button>
+          <button type="button" id="manageTab">管理路径点</button>
         </div>
         <section id="teachPane" hidden>
           <h3>录制路径点 · map</h3>
@@ -323,7 +334,7 @@
           <h3>航点文件</h3>
           <div class="launchGrid">
             <label>路径点文件<select id="waypointFile" name="waypointFile"><option value="">检测中…</option></select></label>
-            <label>执行方式<select id="waypointMode" name="waypointMode"><option value="sequential">逐点导航（每个点停车）</option><option value="pass_through">途径点模式（中间点不停车）</option></select></label>
+            <label>执行方式<select id="waypointMode" name="waypointMode"><option value="pass_through" selected>途径点模式（中间点不停车）</option><option value="sequential">逐点导航（每个点停车）</option></select></label>
           </div>
           <small class="fieldHint" id="waypointFileInfo">读取 missions/*.yaml…</small>
           <small class="fieldHint">需要导航栈已启动；命名空间自动探测。任务输出会写入主界面的“航点任务”终端日志。</small>
@@ -341,6 +352,12 @@
           </div>
         </div>
         </div>
+        <section id="managePane" hidden>
+          <h3>管理路径点文件</h3>
+          <p class="fieldHint">删除不再使用的 missions 路径点文件。正在运行的任务文件不能删除。</p>
+          <div id="missionManageList" class="missionManageList"></div>
+          <p id="missionManageInfo" role="status"></p>
+        </section>
       </form>
     </dialog>
     <dialog id="detail">

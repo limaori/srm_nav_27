@@ -31,13 +31,11 @@
   direction: "GZ_TO_ROS"
 
 # 云台角速度命令（仅 gimbal_driver=external 时有用，即 LIO 模式）：
-# 由 gimbal_spin_gate 在 Point-LIO 稳定之后开始发，gz 侧由 JointController 接收。
+# 由 gimbal_spin_gate 在 LIO 稳定之后开始发，gz 侧由 SrmVelocitySystem 接收。
 - ros_topic_name: "/<robot_name>/cmd_gimbal_vel"
-  # 话题名以 gz 侧为准（见 Gazebo 服务端日志）:
-  #   [JointController] subscribing to Double messages on
-  #   [/model/<robot>/joint/gimbal_yaw_joint/cmd_vel]
-  # 注意**没有** /world/default 前缀、**没有** /0/ 这一段 —— 写错就会发到没人听的话题上。
-  gz_topic_name: "/model/<robot_name>/joint/gimbal_yaw_joint/cmd_vel"
+  # 由 SrmVelocitySystem 的 Gazebo Transport 回调接收，避免不同 Fortress
+  # 版本的 JointController 订阅路径差异。
+  gz_topic_name: "/<robot_name>/gimbal_cmd_vel"
   ros_type_name: "std_msgs/msg/Float64"
   gz_type_name: "ignition.msgs.Double"
   direction: "ROS_TO_GZ"

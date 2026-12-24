@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import nav_debug_server as server
-from basic_worker import Pulse
+from basic_worker import Pulse, direction_matches
 
 
 class BasicTests(unittest.TestCase):
@@ -25,6 +25,15 @@ class BasicTests(unittest.TestCase):
         for ready, stamp in [(False, 10), (True, 9)]:
             self.assertEqual(Pulse().update(10, ready, 'left', stamp), (0, 0))
 
+    def test_passage_direction_validation_uses_gimbal_frame_sign(self):
+        self.assertTrue(direction_matches('forward', [0.08, 0.0, 0.0]))
+        self.assertTrue(direction_matches('back', [-0.08, 0.0, 0.0]))
+        self.assertTrue(direction_matches('left', [0.0, 0.08, 0.0]))
+        self.assertTrue(direction_matches('right', [0.0, -0.08, 0.0]))
+        self.assertFalse(direction_matches('forward', [0.0, 0.08, 0.0]))
+        self.assertFalse(direction_matches('left', [0.0, -0.08, 0.0]))
+        self.assertIsNone(direction_matches('stop', [0.0, 0.0, 0.0]))
+
     @patch.object(server.subprocess, 'Popen')
     def test_start_interlocks(self, popen):
         with self.assertRaisesRegex(ValueError, '架空'):
@@ -38,6 +47,23 @@ class BasicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '基础测试'):
                 server.cleanup()
         popen.assert_not_called()
+
+    @patch.object(server.subprocess, 'Popen')
+    def test_passage_start_requires_safety_confirmation(self, popen):
+        with self.assertRaisesRegex(ValueError, '过洞测试区域'):
+            server.basic_test({'action': 'passage'})
+        popen.assert_not_called()
+
+    @patch.object(server.subprocess, 'Popen')
+    def test_passage_start_selects_passage_worker_mode(self, popen):
+        process = Mock()
+        process.poll.return_value = None
+        popen.return_value = process
+        result = server.basic_test({'action': 'passage', 'confirmed': True})
+        self.addCleanup(lambda: setattr(server, 'basic_proc', None))
+        self.assertEqual(result, {'mode': 'passage'})
+        command = popen.call_args.args[0]
+        self.assertEqual(command[-2], 'passage')
 
     def test_feedback_port_is_read_only(self):
         import os

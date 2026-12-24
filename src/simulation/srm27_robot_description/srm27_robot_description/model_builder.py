@@ -499,8 +499,8 @@ def build_sdf(
     ``gimbal_driver``：云台转速由谁决定。
       * ``system``（默认）：SrmVelocitySystem 每步直接写关节角速度，等于``gimbal_spin_rate``
         的恒定值；0 = 锁定。适合真值里程计模式。
-      * ``external``：SrmVelocitySystem **不碰**云台关节，改由 gz 的 JointController
-        接收 ROS 话题 ``/<ns>/cmd_gimbal_vel``（经 bridge）来驱动，初始 0。适合 LIO 模式：
+      * ``external``：SrmVelocitySystem 接收经 bridge 转发的
+        ROS 话题 ``/<ns>/cmd_gimbal_vel`` 来驱动关节，初始 0。适合 LIO 模式：
         由 gimbal_spin_gate 节点在 LIO 初始化完成后才开始发转速。
 
     ``gimbal_spin_rate``：云台匀速自转角速度（rad/s，负值反向；0 = 不转）。
@@ -566,11 +566,9 @@ def build_sdf(
     lidar_visibility = (
         f"<visibility_mask>{LIDAR_VISIBILITY_MASK}</visibility_mask>" if cad_visuals else ""
     )
-    # 云台驱动：movable 时挂 Fortress 的 JointController（**速度**控制版，
-    # 订阅 <model>/joint/<joint>/0/cmd_vel，类型 ignition.msgs.Double）。
-    # initial_velocity=0 => 不收到命令就静止，改动对既有用法零影响。
-    # 云台自转由**自有速度插件**直接施加（不再挂 gz 的 JointController）：
-    # 单一所有者、不依赖 ROS 命令与桥接，小陀螺时仿真器自己就能让它匀速转。
+    # 云台驱动由 SrmVelocitySystem 独占。外部模式通过 Gazebo Transport
+    # <model>/gimbal_cmd_vel 接收 ROS 桥接后的决策请求，避免 JointController
+    # 在不同 Fortress 版本中的订阅路径差异。
     gimbal_external = gimbal_driver == "external"
     if gimbal_external and not yaw_is_movable(config):
         raise ValueError("gimbal_driver=external 需要 yaw_envelope.movable 为 true")
@@ -583,17 +581,7 @@ def build_sdf(
             f"\n      <gimbal_external_driver>"
             f"{'true' if gimbal_external else 'false'}</gimbal_external_driver>"
         )
-        yaw_external_plugin = (
-            f"""
-    <!-- external 驱动：云台转速由 ROS 话题 /<ns>/cmd_gimbal_vel 经 bridge 指定，
-         初始 0（不转）。LIO 模式下由 gimbal_spin_gate 在初始化完成后才开始发。 -->
-    <plugin filename="ignition-gazebo-joint-controller-system"
-            name="ignition::gazebo::systems::JointController">
-      <joint_name>{yaw_joint}</joint_name>
-      <initial_velocity>0.0</initial_velocity>
-    </plugin>"""
-            if gimbal_external else ""
-        )
+        yaw_external_plugin = ""
     else:
         yaw_driver_plugin = ""
         yaw_external_plugin = ""

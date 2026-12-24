@@ -569,8 +569,14 @@ function deskCharts() {
   const plots = $('livePlots');
   refreshPlots(plots, () => {
     const sources = [d.cmd, ...(mode === 'sim' ? ['truthVel', 'feedback'] : ['feedback']), 'odomVel'].filter(k => d[k]);
-    for (const [i, name] of [[1, 'vx · m/s'], [2, 'vy · m/s'], [3, 'wz · rad/s']])
-      plot(plots, name, sources.map(k => series(k, signalName(k), r => r[i])));
+    for (const [i, name] of [[1, 'vx · m/s'], [2, 'vy · m/s'], [3, 'wz · rad/s']]) {
+      const keys = i === 3 && d.rotation ? ['rotation', ...sources] : sources;
+      plot(plots, name, keys.map(k => series(k, signalName(k), r => r[i])));
+    }
+    plot(plots, '云台相对底盘角速度 · rad/s', [
+      series('gimbalCommand', '云台执行指令'), series('gimbalRate', '关节实测'),
+    ]);
+    plot(plots, '云台相对底盘角度 · °', [series('joint', '大 yaw', r => deg(r[1]))]);
     for (const spec of resourceWaves()) plotWave(plots, spec);
     const { frontKey } = liveHealth();
     for (const [key, title] of [[frontKey, '前端位姿'], ['correction', '后端修正']]) {

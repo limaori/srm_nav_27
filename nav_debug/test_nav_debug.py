@@ -126,6 +126,51 @@ class ReleaseLayoutTests(unittest.TestCase):
 
 
 class LaunchModelTests(unittest.TestCase):
+    def test_chassis_spin_is_constant_with_passage_override(self):
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(server.ROOT / 'src/decision/backend/srm27_behavior/decision_trees/dev_rm.xml').getroot()
+        tree = root.find("BehaviorTree[@ID='test_chassis_spin']")
+        self.assertIsNotNone(tree)
+        self.assertIsNotNone(tree.find('KeepRunningUntilFailure/ReactiveSequence'))
+        profile = tree.find(".//Fallback[@name='TestSpinProfile']")
+        self.assertIsNotNone(profile)
+        self.assertEqual([node.tag for node in profile], ['SubTree', 'PublishRotationCmd'])
+        self.assertEqual(profile[0].get('ID'), 'Sub_DevPassageCoordinate')
+        self.assertEqual(profile[1].get('spin_speed'), '2.0')
+        self.assertEqual(profile[1].get('spin_mode'), 'TEST_CONSTANT_SPIN')
+        self.assertEqual(profile[1].get('topic_name'), 'rotation_cmd')
+        self.assertNotIn('nav_action_', ET.tostring(tree, encoding='unicode'))
+        passage = root.find("BehaviorTree[@ID='Sub_DevPassageCoordinate']")
+        self.assertEqual(passage.find('.//PublishRotationCmd').get('spin_speed'), '0.0')
+        self.assertEqual(passage.find('.//ControlPassage').get('inhibit_spin'), 'true')
+
+    def test_gimbal_test_durations_are_five_seconds_in_milliseconds(self):
+        import xml.etree.ElementTree as ET
+
+        root = ET.parse(server.ROOT / 'src/decision/backend/srm27_behavior/decision_trees/dev_rm.xml').getroot()
+        for name in ('test_gimbal_velocity', 'test_gimbal_absolute'):
+            tree = root.find(f"BehaviorTree[@ID='{name}']")
+            self.assertEqual(tree[0].get('duration'), '5000')
+
+    def test_behavior_tree_ids_include_dev_tree_and_are_forwarded(self):
+        trees = server.behavior_trees()
+        self.assertIn('test_chassis_spin', trees)
+        self.assertNotIn('Sub_DevPassageCoordinate', trees)
+        self.assertNotIn('Sub_RmucDynamicAttackEngagement', trees)
+        with patch.object(server, 'available_maps', return_value={'ULWZXT2'}), \
+                patch.object(server, 'behavior_trees', return_value=trees):
+            config = dict(mode='real', task='navigation', map='ULWZXT2',
+                          behavior=True, behavior_tree='test_chassis_spin')
+            command = server.build_command(config)
+            self.assertEqual(command[command.index('--test-behavior') + 1], 'test_chassis_spin')
+            self.assertNotIn('--behavior', command)
+            formal = server.build_command(dict(config, behavior_tree='rmul_2027'))
+            self.assertEqual(formal[formal.index('--behavior') + 1], 'rmul_2027')
+            self.assertNotIn('--test-behavior', formal)
+            with self.assertRaisesRegex(ValueError, '可用的决策行为树'):
+                server.build_command(dict(config, behavior_tree='missing_tree'))
+
     def test_model_and_gui_for_all_entry_points(self):
         with patch.object(server, 'available_maps', return_value={'arena'}), \
                 patch.object(server, 'available_worlds', return_value={'arena'}):
@@ -521,6 +566,18 @@ class WaypointTests(unittest.TestCase):
         self.assertEqual(document['waypoints'][1], {'x': 3, 'y': 4, 'yaw': -0.75})
         self.assertEqual(sorted(m['count'] for m in server.waypoint_missions()), [1, 2])
 
+    def test_waypoint_manager_deletes_only_named_mission_file(self):
+        saved = server.save_waypoints({'map': 'trial_01', 'points': [[1, 2, 0.25]]})
+        self.assertTrue((self.root / saved['file']).is_file())
+        self.assertTrue(server.mission_default_pass_through(saved['file']))
+        self.assertEqual(server.delete_waypoint({'file': saved['file']}),
+                         {'file': saved['file'], 'deleted': True})
+        self.assertFalse((self.root / saved['file']).exists())
+        with self.assertRaises(ValueError):
+            server.delete_waypoint({'file': '../outside.yaml'})
+        with self.assertRaises(ValueError):
+            server.delete_waypoint({'file': saved['file']})
+
     def test_invalid_inputs(self):
         for name, points in [('../trial_01', [[1, 2, 3]]), ('trial_01', []),
                              ('trial_01', [[0, float('nan'), 1]]), ('trial_01', [[1, 2]])]:
@@ -547,6 +604,25 @@ class WaypointTests(unittest.TestCase):
 
 @unittest.skipUnless(live, '先 source ROS 环境以检查采集器')
 class CollectorTests(unittest.TestCase):
+    def test_gimbal_joint_feedback_and_rotation_are_collected(self):
+        from unittest.mock import Mock
+        collector = object.__new__(live.LiveCollector)
+        collector.throttle = Mock(return_value=True)
+        collector.add_sample = Mock()
+        collector.handle_joint_state(SimpleNamespace(
+            name=['other', 'gimbal_yaw_joint'], position=[0., .7], velocity=[0., 1.5]))
+        self.assertEqual(collector.add_sample.call_args_list[0].args, ('joint', [.7]))
+        self.assertEqual(collector.add_sample.call_args_list[1].args, ('gimbalRate', [1.5]))
+        collector.add_sample.reset_mock()
+        for names, positions, velocities in [(['other'], [1.], [1.]),
+                                              (['gimbal_yaw_joint'], [], []),
+                                              (['gimbal_yaw_joint'], [math.nan], [math.inf])]:
+            collector.handle_joint_state(SimpleNamespace(
+                name=names, position=positions, velocity=velocities))
+        collector.add_sample.assert_not_called()
+        self.assertEqual(live.ROUTES['rotation_cmd'][0], 'rotation')
+        self.assertEqual(live.ROUTES['cmd_gimbal_vel'][0], 'gimbalCommand')
+
     def test_gap_timeout_clears_previous_width_without_blocking(self):
         from concurrent.futures import Future
         from unittest.mock import Mock

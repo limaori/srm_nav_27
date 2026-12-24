@@ -19,12 +19,13 @@
 
 #include "behaviortree_ros2/bt_topic_pub_action_node.hpp"
 #include "rm_decision_interfaces/msg/gimbal_cmd.hpp"
+#include "srm27_behavior_plugins/action/gimbal_publisher.hpp"
 
 namespace srm27_behavior
 {
 
 class PublishGimbalAbsolute
-: public BT::RosTopicPubStatefulActionNode<rm_decision_interfaces::msg::GimbalCmd>
+: public GimbalPublisher
 {
 public:
   PublishGimbalAbsolute(

@@ -47,6 +47,9 @@ ROUTES = {
     "cmd_vel_controller": ("controller", TWIST_TYPES, "twist", "sensor"),
     "cmd_vel_chassis": ("chassis", TWIST_TYPES, "twist", "sensor"),
     "cmd_vel_sim": ("sim", TWIST_TYPES, "twist", "sensor"),
+    "rotation_cmd": ("rotation", TWIST_TYPES, "twist", "sensor"),
+    "cmd_gimbal_vel": ("gimbalCommand", {"std_msgs/msg/Float64"}, "float", "sensor"),
+    "joint_states": ("gimbalJoints", {"sensor_msgs/msg/JointState"}, "joint_state", "sensor"),
     "chassis_speed": ("feedback", TWIST_TYPES, "twist", "sensor"),
     "FollowPath/diagnostics": ("mpc", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
     "planning/diagnostics": ("planner", {"diagnostic_msgs/msg/DiagnosticArray"}, "diagnostics", "reliable"),
@@ -73,6 +76,7 @@ LIMITS = {"odom": 1200, "odomVel": 300, "truth": 300, "truthVel": 300,
           "transform": 100, "bridge": 100, "loc": 100, "nav": 100, "matches": 100,
           "terrain": 50, "registered": 50, "imu": 100, "joint": 100, "offset": 100,
           "fake": 200, "body": 200, "controller": 200, "chassis": 200, "sim": 200, "feedback": 200,
+          "rotation": 200, "gimbalCommand": 200, "gimbalRate": 200,
           "correction": 100}
 ACTIONS = ["未知", "已接收", "执行中", "取消中", "成功", "已取消", "中止"]
 KV_KEY = re.compile(r"^[A-Za-z][\w.]{0,80}$")
@@ -626,6 +630,8 @@ class LiveCollector(Node):
             elif category == "float":
                 if self.throttle("float:" + key, 5):
                     self.add_sample(key, [float(msg.data)])
+            elif category == "joint_state":
+                self.handle_joint_state(msg)
         except Exception as exc:
             print(f"[live] 处理 {topic} 失败: {exc}", file=sys.stderr, flush=True)
 
@@ -671,6 +677,18 @@ class LiveCollector(Node):
         if self.throttle("twist:" + key, 15):
             self.add_sample(key, [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
                                   None, getattr(getattr(msg, 'header', None), 'frame_id', '')])
+
+    def handle_joint_state(self, msg):
+        try:
+            index = msg.name.index("gimbal_yaw_joint")
+        except ValueError:
+            return
+        if not self.throttle("gimbal_joints", 10):
+            return
+        if index < len(msg.position) and math.isfinite(msg.position[index]):
+            self.add_sample("joint", [float(msg.position[index])])
+        if index < len(msg.velocity) and math.isfinite(msg.velocity[index]):
+            self.add_sample("gimbalRate", [float(msg.velocity[index])])
 
     def handle_odometry(self, key, msg):
         pose = msg.pose.pose

@@ -48,13 +48,13 @@
 
   <BehaviorTree ID="test_gimbal_absolute">
     <PublishGimbalAbsolute topic_name="cmd_gimbal"
-                           duration="5.0"
+                           duration="5000"
                            gimbal_yaw="-1.57"
                            gimbal_pitch="1.0"/>
   </BehaviorTree>
 
   <BehaviorTree ID="test_gimbal_velocity">
-    <PublishGimbalVelocity duration="5.0"
+    <PublishGimbalVelocity duration="5000"
                            yaw_min="-1.57"
                            pitch_min="-0.3"
                            yaw_max="1.57"
@@ -86,18 +86,16 @@
   </BehaviorTree>
 
   <!-- ==================================================================
-       自转转速测试（dev）：只看 Nav2 导航状态调整 wz，不自己下发目标。
+       自转转速测试（dev）：启动后持续请求固定 wz，不自己下发目标。
        只用于空场或仿真标定，禁止在正式比赛选择。
 
-         test_spin_speed :
-           没有活动目标（!nav_action_active）、到点（nav_action_arrived）
-           或目标被取消/中止 -> 原地快转 {@spin_arrived_speed}（默认 7.0 rad/s）；
-           Nav2 目标 ACCEPTED/EXECUTING -> 导航中慢转 {@spin_moving_speed}（默认 2.5 rad/s）。
+         test_chassis_spin :
+           启动后持续以 2.0 rad/s 自转，导航中、到点、无目标、取消/失败均保持。
+           过洞协调仍优先抑制自转，停止导航或急停仍可停止运动。
 
        目标请用 RViz “Nav2 Goal” 或其他节点直接发给 navigate_to_pose；
-       服务端订阅 <nav_action_name>/_action/status（默认 navigate_to_pose），
-       外部目标同样能识别。转速读取 spin.* 黑板参数，与正式比赛树方向和快慢档位一致；
-       |wz| 仍受 srm_cmd_mux 的 wz_max（12.0）/ wz_ramp 限幅。
+       自转请求不依赖 Nav2 目标状态。转速在此测试树内固定设置，不影响正式比赛树的 spin.* 参数；
+       |wz| 仍受 srm_cmd_mux 的 wz_max / wz_ramp 限幅。
        入口：start_real_nav.sh / start_sim_nav.sh 的 test-behavior 参数
        （mux 不要求决策许可）；启动方式与观测见包 README。
        ================================================================== -->
@@ -116,22 +114,15 @@
     </Sequence>
   </BehaviorTree>
 
-  <BehaviorTree ID="test_spin_speed">
+  <BehaviorTree ID="test_chassis_spin">
     <KeepRunningUntilFailure>
       <ReactiveSequence>
-        <Script code="@motion_allowed := true; @decision_mode := 'test'; @decision_reason := 'nav_action_spin'"/>
+        <Script code="@motion_allowed := true; @decision_mode := 'test'; @decision_reason := 'constant_spin'"/>
         <Fallback name="TestSpinProfile">
           <SubTree ID="Sub_DevPassageCoordinate" _autoremap="true"/>
-          <Sequence name="AtGoalOrNoGoalFastSpin">
-            <ScriptCondition code="!@nav_action_active || @nav_action_arrived"/>
-            <PublishRotationCmd _successIf="@dry_run"
-                                spin_speed="{@spin_arrived_speed}"
-                                spin_mode="TEST_HOLD_FAST"
-                                topic_name="rotation_cmd"/>
-          </Sequence>
           <PublishRotationCmd _successIf="@dry_run"
-                              spin_speed="{@spin_moving_speed}"
-                              spin_mode="TEST_MOVING_SLOW"
+                              spin_speed="2.0"
+                              spin_mode="TEST_CONSTANT_SPIN"
                               topic_name="rotation_cmd"/>
         </Fallback>
       </ReactiveSequence>

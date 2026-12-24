@@ -132,33 +132,39 @@ ros2 service call /srm_cmd_mux/stop_all std_srvs/srv/Trigger
 
 ## 自转转速测试（dev）
 
-`decision_trees/dev_rm.xml` 里的 `test_spin_speed` 只用于空场/仿真标定，不参与比赛策略：
+云台测试树 `test_gimbal_velocity` 和 `test_gimbal_absolute` 的持续时间均为 5000 毫秒。
+插件在运行期间持续发布 `cmd_gimbal`，结束或取消时发布零速度。
+LIO 仿真由 `gimbal_spin_gate` 接收决策指令，转换为 `cmd_gimbal_vel`，与默认恒速请求统一仲裁。
+定位未就绪、关节反馈过期或决策指令超过 0.3 秒未更新时输出零速。
+当前仿真执行链只支持 yaw，pitch 请求会告警且不执行。
+角度指令按 `gimbal_yaw_joint` 的关节角跟踪，速度指令遵守 yaw 范围限制。
+`test_chassis_spin` 仅控制底盘，不会同时运行云台测试树。
+
+`decision_trees/dev_rm.xml` 里的 `test_chassis_spin` 只用于空场/仿真标定，不参与比赛策略：
 
 | 树 | 行为 |
 | --- | --- |
-| `test_spin_speed` | 没有活动 Nav2 目标、已到点或目标被取消/中止 → 原地 `-2 rad/s`；Nav2 目标 `ACCEPTED/EXECUTING` → 导航中 `-6 rad/s`（负值 = 反向自转） |
+| `test_chassis_spin` | 启动后持续请求 `2.0 rad/s`，导航中、到点、无目标、取消/失败均保持。过洞协调优先抑制自转 |
 
 它**不自己下发目标**：目标用 RViz 的 “Nav2 Goal”（或任何节点）直接发给 `navigate_to_pose`。
-服务端订阅 `<nav_action_name>/_action/status`（默认 `navigate_to_pose`），把最新目标状态
-映射成黑板 `nav_action_state`（0=无目标/取消/中止，1=导航中，2=到点）、
-`nav_action_active`、`nav_action_arrived`，测试树只读这三个键。因此可以直接在 RViz
-里点目标观察 6/2 切换；目标失败/取消后自动回到 2，不需要改 XML 里的坐标。
+自转请求不依赖 Nav2 目标状态，启动测试树后无需下发目标也会旋转。
+取消目标或到达目标不会停止自转，需要停止导航、停止行为树或使用急停来停止。
+过洞协调期间仍请求 `0.0 rad/s`，协调结束后恢复 `2.0 rad/s`。
 
-转速 `-2.0 / -6.0` 写死在 XML 里（负值 = 反向自转；`PublishRotationCmd` 会把幅值喂给
-平滑参考、只把符号放在出口 `angular.z` 上），不受 `spin.*` 热调参数影响；实际出口仍受 `srm_cmd_mux`
-的 `wz_max` / `wz_ramp` 限幅（生产配置 `12.0 rad/s`、`25 rad/s²`）。树里会置
+恒定转速 `2.0` 写死在 XML 里，不受正式策略使用的 `spin.*` 参数影响；实际出口仍受 `srm_cmd_mux`
+的 `wz_max` / `wz_ramp` 限幅。树里会置
 `@motion_allowed=true`，但不含比赛门控，禁止在正式比赛选择；外部目标不会经过
 `SendNav2Goal`，所以必须用 `--test-behavior`（mux 不要求决策许可），`--behavior` 下
 `navigation_ready` 不会被外部目标置位，mux 会把运动清零。
 
 ```bash
 # --test-behavior：脚本自动把 mux 设为 decision_required=false，并打印安全警告
-./scripts/bringup/start_real_nav.sh --test-behavior
+./scripts/bringup/start_real_nav.sh --map ULWZXT2 --test-behavior test_chassis_spin
 ./scripts/bringup/start_sim_nav.sh --test-behavior
 
 # 然后在 RViz 里用 “Nav2 Goal” 点一个空闲目标：
-#   无目标/到点 → -2 rad/s；导航中 → -6 rad/s；取消/失败 → 回到 -2 rad/s
-ros2 topic echo /behavior/spin_state                 # TEST_MOVING_SLOW / TEST_HOLD_FAST
+#   无目标、导航中、到点、取消/失败均持续请求 2 rad/s，过洞协调时停止自转
+ros2 topic echo /behavior/spin_state                 # TEST_CONSTANT_SPIN / PASSAGE_ALIGN
 ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_standard_robot1/cmd_vel_sim
 ```
 
@@ -166,7 +172,7 @@ ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_s
 前者让 mux 不要求 `decision/motion_permit`，方便空场或架起车辆时验证。它同时给服务端传
 `enforce_mux_guard:=false`，否则服务端启动树后会把 mux 的 `decision_required` 改回 `true`
 （无裁判输入时所有输出都会被清零）。`--test-behavior` 也可以带树名覆盖默认的
-`test_spin_speed`。XML 在服务端启动时从 install 目录加载：symlink-install 改完即生效，
+`test_chassis_spin`。XML 在服务端启动时从 install 目录加载：symlink-install 改完即生效，
 复制式安装需重新构建；`enforce_mux_guard` / `nav_action_name` 是服务端启动参数，改动后需重启服务端。
 
 ## 裁判协议兼容
@@ -188,7 +194,7 @@ ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_s
 | `arena_valid` / `score_valid` | 2027 8 字节场地事件 / 24 字节血量控制度，独立超时；R/B 场地标识按原始身份映射 |
 | `match_epoch` / `needs_supply` | 新局清除历史滞回/姿态预算；复活回补锁存 |
 | `nav_arrived` / `nav_goal_finished` | 距离滞回 / Action 成功，二者分别记录 |
-| `nav_action_state` / `nav_action_active` / `nav_action_arrived` | 外部 Nav2 `<nav_action_name>/_action/status`（默认 `navigate_to_pose`）：0=无目标/取消/中止，1=导航中，2=到点；`test_spin_speed` 用 |
+| `nav_action_state` / `nav_action_active` / `nav_action_arrived` | 外部 Nav2 `<nav_action_name>/_action/status`（默认 `navigate_to_pose`），0=无目标/取消/中止，1=导航中，2=到点。`test_chassis_spin` 的恒速请求不依赖这些状态 |
 
 ## 验证
 

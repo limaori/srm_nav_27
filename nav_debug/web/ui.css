@@ -1503,6 +1503,31 @@ summary {
   line-height: 1.35;
   white-space: nowrap;
 }
+.missionManageList {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.missionManageRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafcfe;
+}
+.missionManageRow span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.missionManageRow .danger {
+  color: #a23b36;
+  border-color: #e2a5a1;
+  white-space: nowrap;
+}
 #recordToggle {
   white-space: nowrap;
 }

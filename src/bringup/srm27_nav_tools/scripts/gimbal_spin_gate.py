@@ -35,8 +35,8 @@ Point-LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而�
 命令怎么到 Gazebo
 =================
 `/<ns>/cmd_gimbal_vel` (std_msgs/Float64, rad/s) --ros_gz_bridge--> gz
-`<model>/joint/gimbal_yaw_joint/0/cmd_vel` --> gz `JointController` --> 云台关节。
-对应 SDF 里 `gimbal_driver=external`（此时自有速度插件不碰云台关节）。
+`<model>/gimbal_cmd_vel` --> `SrmVelocitySystem` --> 云台关节。
+对应 SDF 里 `gimbal_driver=external`，速度插件统一执行门控后的关节命令。
 
 与真值里程计模式的关系
 ======================
@@ -56,7 +56,10 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
 
 from nav_msgs.msg import Odometry
+from rm_decision_interfaces.msg import GimbalCmd
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64
+from srm_gimbal_command import GimbalYawCommand
 
 
 class GimbalSpinGate(Node):
@@ -73,6 +76,10 @@ class GimbalSpinGate(Node):
         self.declare_parameter("odom_timeout", 1.0)
         self.declare_parameter("publish_hz", 10.0)
         self.declare_parameter("require_map_to_odom", False)
+        self.declare_parameter("decision_topic", "cmd_gimbal")
+        self.declare_parameter("joint_states_topic", "joint_states")
+        self.declare_parameter("decision_timeout", 0.3)
+        self.declare_parameter("decision_max_rate", 2.0)
         self.tf_buffer = None
         if self.get_parameter("require_map_to_odom").value:
             self.tf_buffer = Buffer()
@@ -92,11 +99,23 @@ class GimbalSpinGate(Node):
         self.first_stamp = None
         self.last_recv = None
         self.spinning = False
+        self.decision = GimbalYawCommand(
+            timeout=float(self.get_parameter("decision_timeout").value),
+            max_rate=float(self.get_parameter("decision_max_rate").value))
+        self.joint_yaw = None
+        self.joint_feedback_at = None
+        self.warned_pitch = False
 
         self.publisher = self.create_publisher(Float64, command_topic, 10)
         self.subscription = self.create_subscription(
             Odometry, odom_topic, self._on_odometry, qos_profile_sensor_data
         )
+        self.decision_subscription = self.create_subscription(
+            GimbalCmd, str(self.get_parameter("decision_topic").value),
+            self._on_decision, 10)
+        self.joint_subscription = self.create_subscription(
+            JointState, str(self.get_parameter("joint_states_topic").value),
+            self._on_joints, qos_profile_sensor_data)
         self.timer = self.create_timer(1.0 / publish_hz, self._on_timer)
 
         self.get_logger().info(
@@ -108,6 +127,23 @@ class GimbalSpinGate(Node):
     def _now(self):
         return self.get_clock().now().nanoseconds * 1e-9
 
+    def _on_decision(self, msg):
+        if not self.decision.update(
+                self._now(), msg.yaw_type, msg.position.yaw, msg.velocity.yaw,
+                msg.velocity.yaw_min_range, msg.velocity.yaw_max_range):
+            self.get_logger().warn("云台决策 yaw 指令无效，输出零速")
+        if not self.warned_pitch and (msg.position.pitch != 0 or msg.velocity.pitch != 0):
+            self.warned_pitch = True
+            self.get_logger().warn("当前仿真云台执行链仅支持 yaw，pitch 请求未执行")
+
+    def _on_joints(self, msg):
+        try:
+            index = msg.name.index("gimbal_yaw_joint")
+            self.joint_yaw = msg.position[index]
+            self.joint_feedback_at = self._now()
+        except (ValueError, IndexError):
+            pass
+
     def _on_odometry(self, msg: Odometry):
         del msg
         now = self._now()
@@ -117,7 +153,7 @@ class GimbalSpinGate(Node):
         self.messages += 1
         self.last_recv = now
 
-    def _should_spin(self):
+    def _should_spin(self, decision_rate=None):
         if self.messages < self.min_messages:
             return False
         if self.first_stamp is None:
@@ -127,7 +163,16 @@ class GimbalSpinGate(Node):
         # 里程计还在来：否则说明 LIO 挂了/停了，不能转。
         if self.last_recv is None or self._now() - self.last_recv > self.odom_timeout:
             return False
-        return self.tf_buffer is None or self.tf_buffer.can_transform("map", "odom", Time())
+        # An explicit, fresh decision command is sufficient for the dev/test
+        # gimbal trees.  Some simulation worlds publish map->odom on a
+        # namespaced TF stream a little later than LIO starts, which otherwise
+        # leaves the decision visibly accepted while the gate keeps outputting
+        # zero forever.  The default autonomous spin still requires TF.
+        return (
+            self.tf_buffer is None
+            or self.tf_buffer.can_transform("map", "odom", Time())
+            or (decision_rate is not None and abs(float(decision_rate)) > 1e-9)
+        )
 
     def _publish(self, rate):
         msg = Float64()
@@ -135,7 +180,8 @@ class GimbalSpinGate(Node):
         self.publisher.publish(msg)
 
     def _on_timer(self):
-        want = self._should_spin()
+        decision_rate = self.decision.rate(self._now(), self.joint_yaw, self.joint_feedback_at)
+        want = self._should_spin(decision_rate)
         if want != self.spinning:
             self.spinning = want
             if want:
@@ -150,7 +196,8 @@ class GimbalSpinGate(Node):
                     else "LIO 尚未稳定"
                 )
                 self.get_logger().warn(f"{reason}，云台回 0（锁定）")
-        self._publish(self.spin_rate if self.spinning else 0.0)
+        rate = self.spin_rate if decision_rate is None else decision_rate
+        self._publish(rate if self.spinning else 0.0)
 
 
 def main(args=None):
@@ -164,7 +211,7 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        # 退出前显式归零：JointController 不会因为发布者消失就停。
+        # 退出前显式归零，插件仍有命令超时清零兜底。
         try:
             node._publish(0.0)
         except Exception:  # noqa: BLE001 - 退出路径上尽力而为

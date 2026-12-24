@@ -63,7 +63,7 @@
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin --gimbal-spin     # 两个一起: 底盘 2.0 + 云台 -1.0
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin 3.0 --gimbal-spin 1.5   # 自己给转速
 #   ./scripts/bringup/start_sim_nav.sh --behavior rmul_2027               # 同时起决策行为树
-#   ./scripts/bringup/start_sim_nav.sh --test-behavior                    # 测试树: 导航中 -6 rad/s, 到点/无目标 -2 rad/s
+#   ./scripts/bringup/start_sim_nav.sh --test-behavior                    # 测试树启动后持续请求 2 rad/s，到点/无目标也保持
 #   ./scripts/bringup/start_sim_nav.sh --yaw-mode xy_only                # 导航只出平移（默认）
 #   ./scripts/bringup/start_sim_nav.sh --verify-spin                     # 一步验证小陀螺导航 (无头 + 自动断言 + 清理)
 #   ./scripts/bringup/start_sim_nav.sh --no-run                          # Gazebo 保持暂停, 手动点播放
@@ -163,7 +163,7 @@
 #       两个都开 = 原来的 TDT 仿真链路 (YAstar + MinimumSnap); YAstar 这一半已是默认。
 #   -h, --help                显示本帮助
 #       --behavior <树名>          同时起决策行为树（srm27_behavior）；mux 要求决策许可
-#       --test-behavior [树名]     测试行为树模式：默认 test_spin_speed；mux 不要求
+#       --test-behavior [树名]     测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                  决策许可，无裁判输入也能动
 #       --no-behavior              不起决策行为树
 #
@@ -272,7 +272,7 @@ BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
 SIM_CONFIG_OVERRIDE="${SIM_CONFIG_FILE:-}"
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
-TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
+TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_chassis_spin}"
 BEHAVIOR_PATTERN='[s]rm27_behavior_launch\.py|[s]rm27_behavior_server'
 MAP_NAME="${MAP_NAME:-}"
 MAP_FILE="${MAP:-}"

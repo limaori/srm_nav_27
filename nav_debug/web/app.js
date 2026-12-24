@@ -61,6 +61,7 @@ const signals = {
   controller: '控制器',
   body: '变换输出',
   sim: '仿真指令',
+  rotation: '底盘自转请求',
   chassis: '底盘指令',
   feedback: '底盘反馈',
   odomVel: '里程计',
@@ -339,6 +340,9 @@ const liveDataKeys = [
   'truth',
   'truthVel',
   'sim',
+  'rotation',
+  'gimbalCommand',
+  'gimbalRate',
   'chassis',
   'body',
   'fake',
@@ -1559,6 +1563,7 @@ $('serverList').onclick = async (e) => {
 // Local launch control plane. The browser sends structured options to nav_debug_server.py.
 const launchApi = { status: null, connected: null, options: null, poll: null };
 let launchPcdMapKey = null;
+let launchBehaviorMapKey = null;
 const launchOptionLabels = {
   legacy: '老哨兵',
   cos: 'COS 哨兵',
@@ -1703,6 +1708,9 @@ async function loadLaunchOptions() {
       fillSelect(form.elements.namedItem('controller'), o.controllers, launchOptionLabels);
       fillSelect(form.elements.namedItem('mappingFrontend'), o.frontends, launchOptionLabels);
       fillSelect(form.elements.namedItem('backendOptimization'), o.optimizations, optimizationLabels);
+      if (Array.isArray(o.behavior_trees))
+        fillSelect(form.elements.behaviorTree, o.behavior_trees, null,
+          o.behavior_trees.includes('test_chassis_spin') ? 'test_chassis_spin' : o.behavior_trees[0]);
       if (Array.isArray(o.worlds))
         fillSelect(form.elements.namedItem('world'), ['', ...o.worlds], { '': '无', ...mapLabels });
       if (Array.isArray(o.pcds))
@@ -1765,6 +1773,7 @@ function launchConfig() {
       controller: val('controller'),
       mapping_frontend: val('mappingFrontend'),
       mapping_name: val('mappingName'),
+      behavior_tree: val('behaviorTree') || '',
       save_pcd: checked('savePcd'),
       record_bag: checked('recordBag'),
       start_chassis: val('launchMode') === 'real' &&
@@ -1884,16 +1893,24 @@ function launchConfig() {
       }
     }
     const behavior = form.elements.behavior;
+    const behaviorTree = form.elements.behaviorTree;
     const trees = launchApi.options?.behavior_trees;
-    if (nav && Array.isArray(trees)) {
-      const ok = trees.includes(val('map'));
-      behavior.disabled = !ok;
-      if (!ok) behavior.checked = false;
-      $('behaviorRow').title = ok ? '' : '该地图没有可用的决策行为树';
-    } else {
+    if (Array.isArray(trees) && trees.length) {
+      const currentMap = val('map');
+      const mapChanged = launchBehaviorMapKey !== currentMap;
+      launchBehaviorMapKey = currentMap;
+      if (mapChanged && trees.includes(currentMap)) behaviorTree.value = currentMap;
+      else if (!trees.includes(behaviorTree.value))
+        behaviorTree.value = trees.includes('test_chassis_spin') ? 'test_chassis_spin' : trees[0];
       behavior.disabled = false;
       $('behaviorRow').title = '';
+    } else {
+      behavior.disabled = true;
+      behavior.checked = false;
+      $('behaviorRow').title = '没有找到可用的决策行为树';
     }
+    $('behaviorTreeRow').hidden = !(nav && behavior.checked && Array.isArray(trees) && trees.length);
+    behaviorTree.disabled = !nav || !behavior.checked || !Array.isArray(trees) || !trees.length;
   };
   const render = () => {
     updateVisibility();
@@ -2185,13 +2202,19 @@ function stopTeach() {
   clearInterval(teach.timer);
   renderTeach('录制已停止，未保存的点仅保留在当前页面。');
 }
+function showWaypointPane(kind) {
+  if (kind !== 'teach' && (teach.active || teach.busy)) stopTeach();
+  $('teachPane').hidden = kind !== 'teach';
+  $('runPane').hidden = kind !== 'run';
+  $('managePane').hidden = kind !== 'manage';
+  $('teachTab').classList.toggle('on', kind === 'teach');
+  $('runTab').classList.toggle('on', kind === 'run');
+  $('manageTab').classList.toggle('on', kind === 'manage');
+  if (kind === 'manage') renderMissionManager();
+  else renderTeach();
+}
 function teachTab(record) {
-  if (!record && (teach.active || teach.busy)) stopTeach();
-  $('teachPane').hidden = !record;
-  $('runPane').hidden = record;
-  $('teachTab').classList.toggle('on', record);
-  $('runTab').classList.toggle('on', !record);
-  renderTeach();
+  showWaypointPane(record ? 'teach' : 'run');
 }
 async function readTeach(action) {
   if (teach.busy) {
@@ -2248,6 +2271,7 @@ async function readTeach(action) {
 }
 $('teachTab').onclick = () => teachTab(true);
 $('runTab').onclick = () => teachTab(false);
+$('manageTab').onclick = () => showWaypointPane('manage');
 $('teachMap').onchange = () => renderTeach('');
 $('teachClose').onclick = () => $('waypointDialog').close();
 $('teachToggle').onclick = () => readTeach(teach.active ? 'stop' : 'start');
@@ -2299,7 +2323,7 @@ function applyMissionExecutionDefault() {
   const mission = waypointApi.options?.missions?.find((m) => m.file === file);
   const mode = $('waypointMode');
   if (mode && !waypointIsRunning(waypointApi.status)) {
-    mode.value = mission?.default_pass_through ? 'pass_through' : 'sequential';
+    mode.value = mission?.default_pass_through !== false ? 'pass_through' : 'sequential';
   }
 }
 
@@ -2388,6 +2412,57 @@ function fillWaypointSelect(options) {
   applyMissionExecutionDefault();
   updateWaypointFileInfo();
   updateWaypointButtons();
+}
+
+function renderMissionManager(message) {
+  const list = $('missionManageList');
+  if (!list) return;
+  list.replaceChildren();
+  const missions = waypointApi.options?.missions || [];
+  if (!missions.length) {
+    list.textContent = '当前没有已保存的路径点文件。';
+  } else {
+    const running = waypointApi.status?.file;
+    for (const mission of missions) {
+      const row = document.createElement('div');
+      row.className = 'missionManageRow';
+      const label = document.createElement('span');
+      label.textContent = `${mission.file} · ${mission.count} 个路径点 · ${mission.frame_id}`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'outline danger';
+      remove.textContent = running === mission.file ? '任务使用中' : '删除';
+      remove.disabled = waypointApi.busy || running === mission.file;
+      remove.onclick = () => deleteMission(mission.file);
+      row.append(label, remove);
+      list.append(row);
+    }
+  }
+  $('missionManageInfo').textContent = message ||
+    (missions.length ? '删除后无法恢复，请确认文件已不再使用。' : '');
+}
+
+async function deleteMission(file) {
+  if (waypointApi.busy || !file || !confirm(`确认删除路径点文件 ${file}？`)) return;
+  waypointApi.busy = true;
+  renderMissionManager('正在删除…');
+  try {
+    await apiJson('/api/waypoints/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file }),
+    });
+    const options = await apiJson('/api/waypoints/options');
+    waypointApi.options = options;
+    fillWaypointSelect(options);
+    renderMissionManager(`已删除 ${file}`);
+    updateWaypointFileInfo();
+  } catch (err) {
+    renderMissionManager('删除失败：' + err.message);
+  } finally {
+    waypointApi.busy = false;
+    renderMissionManager($('missionManageInfo').textContent);
+    updateWaypointButtons();
+  }
 }
 
 async function refreshWaypointStatus() {

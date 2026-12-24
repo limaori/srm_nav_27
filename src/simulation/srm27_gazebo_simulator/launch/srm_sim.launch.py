@@ -295,7 +295,7 @@ def generate_launch_description():
                 default_value="system",
                 description=(
                     "云台转速由谁决定：system=仿真插件按 gimbal_spin_rate 直接驱动（默认）；"
-                    "external=不驱动，改由 ROS 话题 /cmd_gimbal_vel + gz JointController 控制"
+                    "external=执行 ROS 话题 /cmd_gimbal_vel 经 bridge 转发的云台速度"
                     "（LIO 模式用，由 gimbal_spin_gate 在 定位初始化后才发）"
                 ),
             ),

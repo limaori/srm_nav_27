@@ -77,7 +77,7 @@
 #   ./scripts/bringup/start_real_nav.sh --no-yastar-planner     # 全局规划器退回 ThetaStar
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin 0.3     # 决策层小陀螺：rotation_cmd -> mux -> 底盘
 #   ./scripts/bringup/start_real_nav.sh --behavior rmul_2027  # 同时起决策行为树
-#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树: 导航中 -6 rad/s, 到点/无目标原地 -2 rad/s
+#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树启动后持续请求 2 rad/s，到点/无目标也保持
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin --gimbal-spin   # 与仿真同一条命令（云台参数只告警）
 #   ./scripts/bringup/start_real_nav.sh --yaw-mode xy_only    # 默认值（导航只出平移）
 #   ./scripts/bringup/start_real_nav.sh --no-mux              # 不经 mux (出口 = cmd_vel_nav_body, 需自行重映射)
@@ -126,7 +126,7 @@
 #       --prior-pcd-manifest <路径>   仿真专用, 实车只提示忽略
 #       --yaw-mode <auto|xy_only>    MINCO 航向策略（实车默认 xy_only；se2/spin 会被告警/拒绝）
 #       --behavior <树名>        同时起决策行为树（如 rmul_2027）；mux 要求决策许可
-#       --test-behavior [树名]   测试行为树模式：默认 test_spin_speed；mux 不要求
+#       --test-behavior [树名]   测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                决策许可，无裁判输入也能动（空场/架起车辆使用）
 #       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
 #       --no-behavior            不起决策行为树
@@ -392,7 +392,7 @@ BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
 BEHAVIOR_PARAMS_FILE=""
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
-TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
+TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_chassis_spin}"
 
 # 云台关节角回传话题：0x0010 第 4 个字段已改为 chassis_to_gimbal_yaw，
 # srm27_nav_protocol 会据此发出 gimbal_joint_angle（云台相对底盘、弧度）。

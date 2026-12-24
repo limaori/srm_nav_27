@@ -108,7 +108,7 @@ export ROS_DOMAIN_ID=73 ROS_LOCALHOST_ONLY=1 IGN_PARTITION=srm27_field_check
 ```
 
 ```bash
-OPEN_MODE=direct PREKILL=0 scripts/bringup/start_sim_nav.sh --gui --rviz --lio --test-behavior test_spin_speed
+OPEN_MODE=direct PREKILL=0 scripts/bringup/start_sim_nav.sh --gui --rviz --lio --test-behavior test_chassis_spin
 ```
 
 ```bash
