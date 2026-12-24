@@ -32,10 +32,12 @@ if(BUILD_TESTING)
   endif()
 
   find_package(ament_cmake_gtest REQUIRED)
-  foreach(_test_name test_local_path test_planning_worker test_localization_gate)
+  foreach(_test_name test_local_path test_planning_worker test_localization_gate test_path_progress)
     ament_add_gtest(${_test_name} test/${_test_name}.cpp)
     target_link_libraries(${_test_name} ${PROJECT_NAME})
   endforeach()
+  target_compile_definitions(test_path_progress PRIVATE
+    SRM27_PROGRESS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/waypoint_crossing_20261224_180617.txt")
 endif()
 
 ament_auto_package()

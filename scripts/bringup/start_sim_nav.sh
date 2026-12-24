@@ -63,7 +63,7 @@
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin --gimbal-spin     # 两个一起: 底盘 2.0 + 云台 -1.0
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin 3.0 --gimbal-spin 1.5   # 自己给转速
 #   ./scripts/bringup/start_sim_nav.sh --behavior rmul_2027               # 同时起决策行为树
-#   ./scripts/bringup/start_sim_nav.sh --test-behavior                    # 测试树启动后持续请求 2 rad/s，到点/无目标也保持
+#   ./scripts/bringup/start_sim_nav.sh --test-behavior                    # 测试树启动后持续请求 -1 rad/s，到点/无目标也保持
 #   ./scripts/bringup/start_sim_nav.sh --yaw-mode xy_only                # 导航只出平移（默认）
 #   ./scripts/bringup/start_sim_nav.sh --verify-spin                     # 一步验证小陀螺导航 (无头 + 自动断言 + 清理)
 #   ./scripts/bringup/start_sim_nav.sh --no-run                          # Gazebo 保持暂停, 手动点播放

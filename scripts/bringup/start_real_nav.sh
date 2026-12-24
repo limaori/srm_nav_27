@@ -77,7 +77,7 @@
 #   ./scripts/bringup/start_real_nav.sh --no-yastar-planner     # 全局规划器退回 ThetaStar
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin 0.3     # 决策层小陀螺：rotation_cmd -> mux -> 底盘
 #   ./scripts/bringup/start_real_nav.sh --behavior rmul_2027  # 同时起决策行为树
-#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树启动后持续请求 2 rad/s，到点/无目标也保持
+#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树启动后持续请求 -1 rad/s，到点/无目标也保持
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin --gimbal-spin   # 与仿真同一条命令（云台参数只告警）
 #   ./scripts/bringup/start_real_nav.sh --yaw-mode xy_only    # 默认值（导航只出平移）
 #   ./scripts/bringup/start_real_nav.sh --no-mux              # 不经 mux (出口 = cmd_vel_nav_body, 需自行重映射)

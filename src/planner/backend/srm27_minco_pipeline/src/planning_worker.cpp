@@ -228,6 +228,7 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
   // 1) 局部路径裁剪。
   const double frontend_begin = steadyNow();
   LocalPathConfig path_config;
+  path_config.path_starts_at_progress = _request.path_starts_at_progress;
   path_config.horizon = _request.local_path_horizon;
   path_config.required_clearance =
     _request.validator_config.robot_radius + _request.validator_config.clearance_margin;

@@ -334,6 +334,7 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
 
 void MincoPlanner::activate()
 {
+  path_progress_.reset();
   auto node = node_.lock();
   if (!node) {
     return;
@@ -748,6 +749,14 @@ void MincoPlanner::tick()
     return;
   }
 
+  // Keep the route branch across local replans. A nearest-point search over
+  // the whole slalom can otherwise skip an entire loop at a crossing.
+  path = path_progress_.update(
+    path, state.position(), srm27_minco_pipeline::pathGeometryId(path), versions.goal_epoch);
+  if (path.empty()) {
+    return;
+  }
+
   // 距离场快照（放到请求里给工作线程只读使用）。
   const double snapshot_begin = steadyNow();
   srm27_map_core::GridSnapshot snapshot;
@@ -760,7 +769,7 @@ void MincoPlanner::tick()
   const double esdf_begin = steadyNow();
   if (esdf_crop_margin_ > 0.0) {
     srm27_map_core::GridSnapshot cropped;
-    if (!srm27_minco_pipeline::cropPlanningSnapshot(
+    if (!srm27_minco_pipeline::cropUpcomingPlanningSnapshot(
         snapshot, path, state.position(), planning_horizon_,
         std::max(esdf_crop_margin_, minco_config_.robot_radius +
         minco_config_.clearance_margin + path_centering_max_displacement_), cropped))
@@ -801,6 +810,7 @@ void MincoPlanner::tick()
   srm27_minco_pipeline::PlanningRequest request;
   request.versions = versions;
   request.path = path;
+  request.path_starts_at_progress = true;
   request.state = state;
   request.limits = limits_;
   request.minco_config = minco_config_;

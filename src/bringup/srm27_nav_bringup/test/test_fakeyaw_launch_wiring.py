@@ -459,20 +459,30 @@ def test_yastar_override_keeps_a_params_file_that_is_already_yastar():
 def test_route_progress_is_not_throttled_with_global_planning():
     from xml.etree import ElementTree
 
-    for variant, hz in (("w_smoothing", 0.2), ("route_aware", 3.0), ("slalom", 0.02)):
+    for variant, hz in (("w_smoothing", 0.2), ("route_aware", 3.0), ("slalom", 0.02),
+                        ("w_replanning_and_recovery", 3.0)):
         name = f"navigate_through_poses_{variant}.xml"
         root = ElementTree.parse(PACKAGE_ROOT / "nav2_bt" / name)
         pipeline = root.find(".//PipelineSequence")
         progress, rate = pipeline[:2]
         assert progress.tag == "RemovePassedGoalsByRoute", name
+        assert progress.get("keep_last") == "true"
+        assert float(progress.get("radius")) == 0.40
+        assert progress.get("approach_radius") is None
+        assert progress.get("route_margin") is None
+        assert pipeline[-1].tag == "AllIntermediateGoalsReached"
+        assert pipeline[-1].get("goals") == "{goals}"
         if variant == "slalom":
-            assert progress.get("keep_last") == "true"
-            assert float(progress.get("radius")) == 0.30
             assert rate.find(".//SmoothPath") is not None
         assert progress.get("input_goals") == progress.get("output_goals") == "{goals}"
-        assert rate.tag == "RateController" and float(rate.get("hz")) == hz
+        assert rate.tag == "ReplanOnGoalUpdate" and float(rate.get("hz")) == hz
+        assert rate.get("goals") == "{goals}"
+        assert rate.get("planning_goals") == "{planning_goals}"
         assert len(root.findall(".//RemovePassedGoalsByRoute")) == 1
-        assert rate.find(".//ComputePathThroughPoses").get("goals") == "{goals}"
+        assert rate.find(".//ComputePathThroughPoses").get("goals") == "{planning_goals}"
+        commit = rate.find(".//CommitRoutePath")
+        assert commit is not None and commit.get("goals") == "{goals}"
+        assert commit.get("planning_goals") == "{planning_goals}"
         assert rate.find(".//PassageCommitted").get("goals") == progress.get(
             "route_request") == "{route_request}"
 
@@ -491,12 +501,19 @@ def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():
     ):
         root = ElementTree.parse(trees / name)
         rate = root.find(".//RateController")
+        if rate is None:
+            rate = root.find(".//ReplanOnGoalUpdate")
         guard = rate.find("./ReactiveFallback")
         assert guard[0].tag == "PassageCommitted", name
         copy = guard.find(".//SetBlackboard")
+        commit = guard.find(".//CommitRoutePath")
         active_path = root.find(".//FollowPath").attrib["path"]
-        assert copy.attrib["output_key"] == active_path[1:-1], name
-        assert copy.attrib["value"] != active_path, name
+        if commit is not None:
+            assert commit.get("path") == active_path, name
+            assert commit.get("candidate") != active_path, name
+        else:
+            assert copy.attrib["output_key"] == active_path[1:-1], name
+            assert copy.attrib["value"] != active_path, name
 
 
 def test_slalom_scene_parameters_preserve_geometry_and_planner_ownership():

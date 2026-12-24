@@ -45,8 +45,7 @@ const char * kTreeXml = R"(
 <root BTCPP_format="3">
   <BehaviorTree ID="MainTree">
     <RemovePassedGoalsByRoute input_goals="{goals}" output_goals="{goals_out}"
-                              radius="0.60" approach_radius="1.0"
-                              route_margin="0.30" keep_last="true"/>
+                              radius="0.40" keep_last="true"/>
   </BehaviorTree>
 </root>
 )";
@@ -171,15 +170,15 @@ TEST_F(RemovePassedGoalsByRouteTest, SlalomProgressBetweenGlobalPlans)
       EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
     };
   advance(2.23, 1.64);
-  for (const auto & point : XY{{8.11, 1.30}, {8.68, 2.08}, {7.87, 2.83}, {3.93, 2.34}}) {
+  for (const auto & point : XY{{8.11, 1.30}, {8.68, 2.08}, {8.00, 2.75}, {3.93, 2.34}}) {
     advance(point.first, point.second);
   }
   EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 3));
-  for (const auto & point : XY{{2.13, 2.16}, {1.27, 3.12}, {2.19, 3.85}, {7.00, 3.22}}) {
+  for (const auto & point : XY{{2.13, 2.26}, {1.27, 3.12}, {2.10, 3.72}, {7.00, 3.22}}) {
     advance(point.first, point.second);
   }
   EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 6));
-  for (const auto & point : XY{{8.10, 3.25}, {8.74, 4.00}, {8.04, 4.81}, {3.48, 4.21}}) {
+  for (const auto & point : XY{{8.10, 3.25}, {8.74, 4.00}, {8.04, 4.79}, {3.48, 4.21}}) {
     advance(point.first, point.second);
   }
   EXPECT_EQ(blackboard_->get<Goals>("goals"), makeGoals(route, 9));
@@ -191,22 +190,19 @@ TEST_F(RemovePassedGoalsByRouteTest, SlalomProgressBetweenGlobalPlans)
 }
 
 // ============================================================================
-// 判据 1 / 2 本身(直线路线 (2,0)-(3.2,0)-(4.4,0))
+// 严格半径判据(直线路线 (2,0)-(3.2,0)-(4.4,0))
 // ============================================================================
 
-// 车站在 (2.8, 0.512): 离队首 A(2,0) 0.95 m(半径 0.6 够不着, 但进了 approach_radius 1.0),
-// 离下一个点 B(3.2,0) 0.65 m 更近 → "到过 A 又走开" → 删 A; B/C 保留
-TEST_F(RemovePassedGoalsByRouteTest, DropsHeadAfterApproachingAndMovingOn)
+// 车站在 (2.8, 0.512)，离队首 A(2,0) 0.95 m，未进入 0.40 m 到达半径。
+// 离下一个点 B(3.2,0) 0.65 m 更近，仍然不能删除未进入到达半径的 A
+TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadAfterApproachingAndMovingOn)
 {
   setRobot(2.8, 0.512);
   const auto out = tick(makeGoals(kLineRoute));        // [A, B, C]
-  ASSERT_EQ(out.size(), 2u);
-  EXPECT_NEAR(out[0].first, kLineRoute[1].first, 1e-6);   // B
-  EXPECT_NEAR(out[1].first, kLineRoute[2].first, 1e-6);   // C
+  expectSame(out, kLineRoute, 0, 3);
 }
 
-// 车站在 (2.3, 0.6): 离 A 0.67 m(到过, 也 > radius), 但离 B(3.2,0) 1.08 m 更远
-// → 不是"走开了" → 一个点都不删
+// 车站在 (2.3, 0.6)，离 A 0.67 m，未进入到达半径，一个点都不删。
 TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadWhenNotMovingOn)
 {
   setRobot(2.3, 0.6);
@@ -214,8 +210,7 @@ TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadWhenNotMovingOn)
   expectSame(out, kLineRoute, 0, 3);
 }
 
-// 车站在 (2.8, 1.2): 虽然离 B(1.26 m) 比离 A(1.44 m) 近, 但从没进到 A 的 1.0 m 以内
-// → 判据 2 的两个条件缺一不可 → 不删
+// 离下一点更近也不能作为当前点已经到达的证据。
 TEST_F(RemovePassedGoalsByRouteTest, KeepsHeadWhenNeverApproached)
 {
   setRobot(2.8, 1.2);
@@ -247,15 +242,211 @@ TEST_F(RemovePassedGoalsByRouteTest, KeepsEverythingWithoutTf)
   EXPECT_EQ(out.size(), 3u);
 }
 
-// 队首换人后"到过"的记忆必须清零: 先在 A 附近(到过 A), 再把车挪到 C 附近, 此时列表只剩
-// [B, C] —— 车并没到过 B, 所以不能因为它离 C 近就把 B/C 删掉
-TEST_F(RemovePassedGoalsByRouteTest, ApproachMemoryIsPerHead)
+// A 到达后换到 [B, C]，车在 C 附近仍不能删除未到达的 B。
+TEST_F(RemovePassedGoalsByRouteTest, EachHeadRequiresItsOwnArrival)
 {
   setRobot(2.0, 0.2);                                   // 到过 A(半径内)
   (void)tick(makeGoals(kLineRoute));
   setRobot(4.2, 0.1);                                   // 车挪到 C 附近
   const auto out = tick(makeGoals(kLineRoute, 1, 3));   // 新列表 [B, C]
   expectSame(out, kLineRoute, 1, 3);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, CannotRememberNearMissAsArrival)
+{
+  setRobot(2.0, 0.41);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 0, 3);
+  setRobot(3.2, 0.0);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 0, 3);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ArrivalBoundaryIsInclusive)
+{
+  setRobot(2.0, 0.40);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
+  setRobot(2.0, 0.4001);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);  // 已到达点永不复活
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ConsecutiveReachedPointsKeepFinalGoal)
+{
+  const XY route = {{2.0, 0.0}, {2.1, 0.0}, {2.15, 0.0}};
+  setRobot(2.0, 0.0);
+  expectSame(tick(makeGoals(route)), route, 2, 3);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, FinalSuccessRequiresAllIntermediateGoals)
+{
+  BT::BehaviorTreeFactory factory;
+  factory.registerFromPlugin("libsrm27_remove_passed_goals_bt_node.so");
+  auto check = factory.createTreeFromText(R"(
+    <root><BehaviorTree ID="MainTree">
+      <AllIntermediateGoalsReached goals="{goals}"/>
+    </BehaviorTree></root>)", blackboard_);
+  blackboard_->set("goals", makeGoals(kLineRoute));
+  EXPECT_EQ(check.tickRoot(), BT::NodeStatus::FAILURE);
+  blackboard_->set("goals", makeGoals(kLineRoute, 2));
+  EXPECT_EQ(check.tickRoot(), BT::NodeStatus::SUCCESS);
+  blackboard_->set("goals", Goals{});
+  EXPECT_EQ(check.tickRoot(), BT::NodeStatus::FAILURE);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ReachedGoalCannotReturnAfterStaleWriteOrHalt)
+{
+  setRobot(2.0, 0.0);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
+  setRobot(4.4, 0.0);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
+  tree_.haltTree();
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
+  // 后缀输入也不能替代当前点的到达证据。
+  expectSame(tick(makeGoals(kLineRoute, 2)), kLineRoute, 1, 3);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, NewRequestTimestampStartsANewRoute)
+{
+  setRobot(2.0, 0.0);
+  expectSame(tick(makeGoals(kLineRoute)), kLineRoute, 1, 3);
+  auto next_request = makeGoals(kLineRoute);
+  for (auto & pose : next_request) {pose.header.stamp.sec = 123;}
+  setRobot(0.0, 0.0);
+  expectSame(tick(next_request), kLineRoute, 0, 3);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, PublishesAuthoritativeProgressWithRequestIdentity)
+{
+  std::vector<nav_msgs::msg::Path> messages;
+  auto sub = node_->create_subscription<nav_msgs::msg::Path>(
+    "waypoint_progress", rclcpp::QoS(1).reliable().transient_local(),
+    [&messages](nav_msgs::msg::Path::ConstSharedPtr msg) {messages.push_back(*msg);});
+  auto request = makeGoals(kLineRoute);
+  for (auto & goal : request) {goal.header.stamp.sec = 42;}
+  setRobot(2.0, 0.0);
+  (void)tick(request);
+  for (int i = 0; i < 100 && messages.empty(); ++i) {
+    rclcpp::spin_some(node_);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_FALSE(messages.empty());
+  EXPECT_EQ(messages.back().header.stamp.sec, 42);
+  EXPECT_EQ(messages.back().poses, Goals(request.begin() + 1, request.end()));
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ExpiredPlanningResultCannotOverwriteActivePath)
+{
+  BT::BehaviorTreeFactory factory;
+  factory.registerFromPlugin("libsrm27_remove_passed_goals_bt_node.so");
+  auto commit = factory.createTreeFromText(R"(
+    <root><BehaviorTree ID="Main">
+      <CommitRoutePath goals="{goals}" planning_goals="{planning_goals}"
+                       candidate="{candidate}" path="{active}"/>
+    </BehaviorTree></root>)", blackboard_);
+  nav_msgs::msg::Path active, candidate;
+  active.poses = makeGoals(kLineRoute, 1);
+  candidate.poses = makeGoals(kLineRoute);
+  blackboard_->set("goals", makeGoals(kLineRoute, 1));
+  blackboard_->set("planning_goals", makeGoals(kLineRoute));
+  blackboard_->set("active", active);
+  blackboard_->set("candidate", candidate);
+  EXPECT_EQ(commit.tickRoot(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(blackboard_->get<nav_msgs::msg::Path>("active"), active);
+  blackboard_->set("planning_goals", makeGoals(kLineRoute, 1));
+  EXPECT_EQ(commit.tickRoot(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(blackboard_->get<nav_msgs::msg::Path>("active"), candidate);
+}
+
+// 用真实 PipelineSequence 验证过点重规划期间 FollowPath 不被 halt。
+class ControlledRunningAction : public BT::StatefulActionNode
+{
+public:
+  ControlledRunningAction(const std::string & name, const BT::NodeConfiguration & config,
+    bool & done, int & ticks, int & halts)
+  : BT::StatefulActionNode(name, config), done_(done), ticks_(ticks), halts_(halts) {}
+  BT::NodeStatus onStart() override {return onRunning();}
+  BT::NodeStatus onRunning() override
+  {
+    ++ticks_;
+    return done_ ? BT::NodeStatus::SUCCESS : BT::NodeStatus::RUNNING;
+  }
+  void onHalted() override {++halts_;}
+private:
+  bool & done_;
+  int & ticks_;
+  int & halts_;
+};
+
+TEST_F(RemovePassedGoalsByRouteTest, GoalProgressReplansImmediatelyWithoutStoppingFollower)
+{
+  BT::BehaviorTreeFactory factory;
+  factory.registerFromPlugin("libsrm27_remove_passed_goals_bt_node.so");
+  factory.registerFromPlugin("libnav2_pipeline_sequence_bt_node.so");
+  bool plan_done = true, follow_done = false;
+  int plans = 0, plan_halts = 0, follows = 0, follow_halts = 0;
+  factory.registerBuilder<ControlledRunningAction>("Plan", [&](const auto & name, const auto & cfg) {
+      return std::make_unique<ControlledRunningAction>(name, cfg, plan_done, plans, plan_halts);
+    });
+  factory.registerBuilder<ControlledRunningAction>("Follow", [&](const auto & name, const auto & cfg) {
+      return std::make_unique<ControlledRunningAction>(name, cfg, follow_done, follows, follow_halts);
+    });
+  auto pipeline = factory.createTreeFromText(R"(
+    <root><BehaviorTree ID="Main"><PipelineSequence>
+      <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="0.02">
+        <Plan/>
+      </ReplanOnGoalUpdate>
+      <Follow/>
+    </PipelineSequence></BehaviorTree></root>)", blackboard_);
+  blackboard_->set("goals", makeGoals(kLineRoute));
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(plans, 1);
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(plans, 1);  // 未过点时遵守 50 秒的限频
+  plan_done = false;
+  blackboard_->set("goals", makeGoals(kLineRoute, 1));
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(plans, 2);  // 刚到达就重规划，不等待 50 秒
+  EXPECT_EQ(follows, 3);
+  blackboard_->set("goals", makeGoals(kLineRoute, 2));
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(blackboard_->get<Goals>("planning_goals"), makeGoals(kLineRoute, 1));
+  EXPECT_EQ(plan_halts, 0);  // 在途规划保持自己的请求快照
+  plan_done = true;
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(blackboard_->get<Goals>("planning_goals"), makeGoals(kLineRoute, 2));
+  EXPECT_EQ(follow_halts, 0);
+}
+
+TEST_F(RemovePassedGoalsByRouteTest, ExpiredFirstPlanCannotStartFollowerWithoutAPath)
+{
+  BT::BehaviorTreeFactory factory;
+  factory.registerFromPlugin("libsrm27_remove_passed_goals_bt_node.so");
+  factory.registerFromPlugin("libnav2_pipeline_sequence_bt_node.so");
+  bool plan_done = false, follow_done = false;
+  int plans = 0, plan_halts = 0, follows = 0, follow_halts = 0;
+  factory.registerBuilder<ControlledRunningAction>("Plan", [&](const auto & name, const auto & cfg) {
+      return std::make_unique<ControlledRunningAction>(name, cfg, plan_done, plans, plan_halts);
+    });
+  factory.registerBuilder<ControlledRunningAction>("Follow", [&](const auto & name, const auto & cfg) {
+      return std::make_unique<ControlledRunningAction>(name, cfg, follow_done, follows, follow_halts);
+    });
+  auto pipeline = factory.createTreeFromText(R"(
+    <root><BehaviorTree ID="Main"><PipelineSequence>
+      <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="0.02">
+        <Plan/>
+      </ReplanOnGoalUpdate>
+      <Follow/>
+    </PipelineSequence></BehaviorTree></root>)", blackboard_);
+  blackboard_->set("goals", makeGoals(kLineRoute));
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(follows, 0);
+  blackboard_->set("goals", makeGoals(kLineRoute, 1));
+  plan_done = true;
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(follows, 0);
+  EXPECT_EQ(pipeline.tickRoot(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(blackboard_->get<Goals>("planning_goals"), makeGoals(kLineRoute, 1));
+  EXPECT_EQ(follows, 1);
+  EXPECT_EQ(follow_halts, 0);
 }
 
 // ============================================================================
@@ -294,7 +485,7 @@ TEST_F(RemovePassedGoalsByRouteTest, FigureEightCrossingKeepsLaterBranch)
 // 场景 3(第二次跑挂在这里): 车抄近道从八字中间穿过去, 此时队首是 #3, 车离 #3 有 1.24 m
 // (没到过), 而离路线 #3→#4 那一段的垂距只有 0.98 m。旧的"按弧长投影"版本因此把 #3 判成
 // 已走过 ⇒ #3/#4 被删掉、车直线冲向终点, 第一瓣又没了。
-// 现在: 队首离车 1.24 m > approach_radius(1.0) ⇒ 从没"到过" ⇒ 一个点都不许删。
+// 队首离车 1.24 m，未进入到达半径，一个点都不能删。
 TEST_F(RemovePassedGoalsByRouteTest, DoesNotDropHeadJustBecausePathIsNearTheRoute)
 {
   setRobot(1.90, -1.50);
@@ -325,7 +516,7 @@ TEST_F(RemovePassedGoalsByRouteTest, NeverDropsLastGoal)
 //  没有持久记忆, "同一串点再来一轮"(loop)才不会被上一轮结果污染)
 TEST_F(RemovePassedGoalsByRouteTest, TickingTwiceIsStable)
 {
-  setRobot(kWaypoints[1].first + 0.2, kWaypoints[1].second);
+  setRobot(kWaypoints[1].first + 0.39, kWaypoints[1].second);
   const auto first = tick(makeGoals(kWaypoints, 1, 4));    // [#2,#3,#4]
   const auto second = tick(makeGoals(kWaypoints, 1, 4));
   ASSERT_EQ(first.size(), 2u);
@@ -373,12 +564,13 @@ TEST(RemovePassedGoalsByRouteTreeTest, NodeUsedByRouteAwareTreeIsRegistered)
     << "fixture 必须包含 Nav2 route-aware 树使用的自研节点";
 
   // 端口名必须是节点真正提供的 —— 拼错端口不会报错, 只会静默用默认值
-  for (const char * port : {"approach_radius", "route_margin", "keep_last"}) {
+  for (const char * port : {"radius", "keep_last"}) {
     EXPECT_NE(xml.find(port), std::string::npos)
       << "route_aware 行为树里应当显式写出端口 " << port;
   }
   // 弧长投影那套端口已经废弃, 别再把它们加回来
-  for (const char * gone : {"advance_window", "projection_max_dist", "corridor"}) {
+  for (const char * gone : {"advance_window", "projection_max_dist", "corridor",
+      "approach_radius", "route_margin"}) {
     EXPECT_EQ(xml.find(gone), std::string::npos)
       << "route_aware 行为树里不该再出现已废弃的端口 " << gone;
   }

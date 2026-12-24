@@ -3,6 +3,8 @@
 这里放**跨包、可重复执行**的冒烟测试；ROS 包内的单元/回归测试仍在各包 `test/` 下：
 
 - `src/planner/backend/srm27_minco_core/test/`
+- `src/planner/backend/srm27_minco_pipeline/test/`（含 2026-12-24 18:06:17 实录交叉路径进度回归）
+- `src/planner/backend/srm27_minco_planner/test/`（插件及交叉分支轨迹回归，ROS 测试应使用隔离 domain）
 - `src/controller/srm27_minco_controller/test/`
 - `src/planner/frontend/srm27_costmap_plugins/test/`
 - `src/planner/frontend/srm27_nav_behavior_plugins/test/`
@@ -15,6 +17,7 @@
 
 | 文件 | 说明 |
 |---|---|
+| `smoke/test_waypoint_mission.py` | 验证行为树进度同步、到达不回退、距离诊断不停车和剩余点重试；需加载 ROS 环境，不启动节点 |
 | `smoke/test_lib_path_guard.sh` | 验证 `scripts/lib/srm_lib_path_guard.sh` 剔除海康 MVS 库路径、幂等、未设置变量等行为；不启动 ROS |
 
 运行：

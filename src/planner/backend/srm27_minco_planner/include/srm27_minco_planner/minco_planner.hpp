@@ -44,6 +44,7 @@
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
+#include "srm27_minco_pipeline/local_path.hpp"
 #include "srm27_nav_planner/yastar_global_planner.hpp"
 #include "tf2_ros/buffer.h"
 
@@ -165,6 +166,7 @@ private:
   std::uint64_t path_version_{0};
   std::uint64_t map_version_{0};
   std::shared_ptr<const srm27_map_core::Esdf2D> esdf_;
+  srm27_minco_pipeline::PathProgressTracker path_progress_;
 
   // 同一帧 odometry 提供位姿和差分速度，后者在 odom 系下缓存。
   nav_msgs::msg::Odometry last_odom_{};

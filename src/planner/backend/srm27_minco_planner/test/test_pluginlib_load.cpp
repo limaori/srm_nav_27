@@ -145,6 +145,23 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   request.path_version = 4;
   request_pub->publish(request);
   EXPECT_TRUE(spin_until(Clock::now() + 500ms, [&] {return received == 4;}));
+
+  // 18:06:17 实车回归。当前分支在下方，后面一圈的回程正好穿过车体位置。
+  // 只能沿当前分支向 map +X 走，不能投影到最后一段向 map -Y 抄近路。
+  request.path.poses.clear();
+  for (const auto & xy : std::vector<std::pair<double, double>>{
+      {0.4, -0.2}, {3.0, -0.2}, {3.0, 0.2}, {0.4, 0.2}, {0.4, -2.0}})
+  {
+    waypoint.pose.position.x = xy.first;
+    waypoint.pose.position.y = xy.second;
+    request.path.poses.push_back(waypoint);
+  }
+  request.path_version = 5;
+  request_pub->publish(request);
+  ASSERT_TRUE(spin_until(Clock::now() + 1500ms, [&] {return received == 5;}));
+  ASSERT_FALSE(trajectory.y.empty());
+  EXPECT_LT(trajectory.y.back(), -1.5);  // map +X is odom -Y under the fixture transform.
+  EXPECT_EQ(trajectory.terminal_reason, "planning_horizon");
   planner->deactivate();
   planner->cleanup();
 }

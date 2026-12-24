@@ -34,7 +34,7 @@
 namespace srm27_minco_controller
 {
 
-using srm27_minco_pipeline::forwardPathDirection;
+using srm27_minco_pipeline::upcomingPathDirection;
 
 using nav2_util::declare_parameter_if_not_declared;
 using srm27_minco_core::Limits2D;
@@ -614,6 +614,7 @@ PlanarCommandLimits MincoMpcController::planarLimits() const
 
 void MincoMpcController::activate()
 {
+  path_progress_.reset();
   active_ = true;
   passage_executor_.activate();
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
@@ -849,6 +850,12 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
     }
 
     raw_path_ = _path;
+    std::vector<Eigen::Vector2d> source_points;
+    source_points.reserve(_path.poses.size());
+    for (const auto & pose : _path.poses) {
+      source_points.emplace_back(pose.pose.position.x, pose.pose.position.y);
+    }
+    route_geometry_id_ = srm27_minco_pipeline::pathGeometryId(source_points);
     path_source_frame_ = _path.header.frame_id;
     has_raw_path_ = true;
     ++path_version_;
@@ -913,6 +920,7 @@ bool MincoMpcController::updatePathInPlanningFrame(double _now_stamp, std::strin
 {
   nav_msgs::msg::Path path;
   std::string source_frame;
+  std::uint64_t route_geometry_id;
   {
     std::lock_guard<std::mutex> lock(path_mutex_);
     if (!has_raw_path_) {
@@ -923,6 +931,7 @@ bool MincoMpcController::updatePathInPlanningFrame(double _now_stamp, std::strin
     }
     path = raw_path_;
     source_frame = path_source_frame_;
+    route_geometry_id = route_geometry_id_;
   }
   if (path.poses.empty()) {
     if (_reason != nullptr) {
@@ -988,7 +997,15 @@ bool MincoMpcController::updatePathInPlanningFrame(double _now_stamp, std::strin
   if (cleaned.size() < 2) {
     return fail("path degenerates to a single point");
   }
-  planning_path_ = std::move(cleaned);
+  State2D current;
+  if (!state_adapter_.stateAt(_now_stamp, steadyNow(), current, _reason)) {
+    return false;
+  }
+  planning_path_ = path_progress_.update(
+    cleaned, current.position(), route_geometry_id, goal_epoch_);
+  if (planning_path_.empty()) {
+    return fail("ordered route progress is unavailable");
+  }
   has_planning_path_ = true;
   (void)_now_stamp;
   return true;
@@ -1014,7 +1031,7 @@ void MincoMpcController::refreshMap(double _stamp)
     srm27_map_core::GridSnapshot cropped;
     if (
       !state_adapter_.stateAt(_stamp, steadyNow(), current, &reason) ||
-      !srm27_minco_pipeline::cropPlanningSnapshot(
+      !srm27_minco_pipeline::cropUpcomingPlanningSnapshot(
         snapshot, planning_path_, current.position(), esdf_crop_horizon_,
         std::max(
           esdf_crop_margin_,
@@ -1142,7 +1159,7 @@ bool MincoMpcController::handlePlanningFailure(const State2D & _state, double _n
   }
 
   Eigen::Vector2d escape_velocity = Eigen::Vector2d::Zero();
-  recovery_decider_.setPreferredDirection(forwardPathDirection(planning_path_, _state.position()));
+  recovery_decider_.setPreferredDirection(upcomingPathDirection(planning_path_, _state.position()));
   const srm27_minco_core::RecoveryDecision decision =
     recovery_decider_.decide(_now_stamp, _state.position(), *esdf_, &escape_velocity);
 
@@ -1306,7 +1323,7 @@ bool MincoMpcController::updateRecovery(
   // calculateEscapeVelocity），所以必须把当前位置与距离场传进去。 无可信方向时
   // decider 结束会话并清零，不能继续执行旧速度。
   const srm27_map_core::Esdf2D empty_esdf;
-  recovery_decider_.setPreferredDirection(forwardPathDirection(planning_path_, _state.position()));
+  recovery_decider_.setPreferredDirection(upcomingPathDirection(planning_path_, _state.position()));
   const srm27_minco_core::RecoveryExit exit = recovery_decider_.updateRecovery(
     _now_stamp, _state.position(), esdf_ ? *esdf_ : empty_esdf, clearance, &escape_velocity,
     /*_log_transitions=*/recovery_command_count_ == 0);

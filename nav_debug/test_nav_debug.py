@@ -137,7 +137,7 @@ class LaunchModelTests(unittest.TestCase):
         self.assertIsNotNone(profile)
         self.assertEqual([node.tag for node in profile], ['SubTree', 'PublishRotationCmd'])
         self.assertEqual(profile[0].get('ID'), 'Sub_DevPassageCoordinate')
-        self.assertEqual(profile[1].get('spin_speed'), '2.0')
+        self.assertEqual(profile[1].get('spin_speed'), '-1.0')
         self.assertEqual(profile[1].get('spin_mode'), 'TEST_CONSTANT_SPIN')
         self.assertEqual(profile[1].get('topic_name'), 'rotation_cmd')
         self.assertNotIn('nav_action_', ET.tostring(tree, encoding='unicode'))
@@ -565,6 +565,29 @@ class WaypointTests(unittest.TestCase):
         self.assertEqual(document['frame_id'], 'map')
         self.assertEqual(document['waypoints'][1], {'x': 3, 'y': 4, 'yaw': -0.75})
         self.assertEqual(sorted(m['count'] for m in server.waypoint_missions()), [1, 2])
+
+    def test_pass_through_launcher_defaults_to_diagnostics_off(self):
+        from unittest.mock import Mock
+        saved = server.save_waypoints({'map': 'trial_01', 'points': [[1, 2, 0.25]]})
+        for option, expected in [(None, '--no-backtrack-guard'),
+                                 (True, '--backtrack-guard'),
+                                 (False, '--no-backtrack-guard')]:
+            request = {'file': saved['file'], 'pass_through': True}
+            if option is not None:
+                request['backtrack_guard'] = option
+            with patch.object(server, 'waypoint_proc', None), \
+                    patch.object(server, '_refresh_waypoint_locked'), \
+                    patch.object(server, 'waypoint_status', return_value={}), \
+                    patch.object(server, 'WAYPOINT_LOG', self.root / 'waypoints.log'), \
+                    patch.object(server.subprocess, 'Popen', return_value=Mock()) as launch, \
+                    patch.object(server, 'waypoint_started_at'), \
+                    patch.object(server, 'waypoint_exit_code'), \
+                    patch.object(server, 'waypoint_result'), \
+                    patch.object(server, 'waypoint_file'), \
+                    patch.object(server, 'waypoint_pass_through'), \
+                    patch.object(server, 'waypoint_command'):
+                server.start_waypoint_mission(request)
+                self.assertIn(expected, launch.call_args.args[0])
 
     def test_waypoint_manager_deletes_only_named_mission_file(self):
         saved = server.save_waypoints({'map': 'trial_01', 'points': [[1, 2, 0.25]]})

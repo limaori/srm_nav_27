@@ -42,6 +42,8 @@ struct PlanningRequest
   srm27_minco_core::VersionSet versions{};
   /// \brief 局部参考折线（规划坐标系，m）。调用方已完成裁剪与坐标系转换。
   std::vector<Eigen::Vector2d> path{};
+  /// Ordered callers have already selected the current route branch.
+  bool path_starts_at_progress{false};
   /// \brief 请求时刻的状态（规划坐标系）。
   srm27_minco_core::State2D state{};
   /// \brief 有效约束快照。

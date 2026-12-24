@@ -569,7 +569,7 @@ def start_waypoint_mission(c):
     pass_through = c.get("pass_through", mission_default_pass_through(match["file"]))
     if not isinstance(pass_through, bool):
         raise ValueError("pass_through 必须是布尔值")
-    backtrack_guard = c.get("backtrack_guard", True)
+    backtrack_guard = c.get("backtrack_guard", False)
     if not isinstance(backtrack_guard, bool):
         raise ValueError("backtrack_guard 必须是布尔值")
     script = SCRIPT / "start_waypoints.sh"
@@ -579,8 +579,7 @@ def start_waypoint_mission(c):
     argv = [str(script), "--file", str(target)]
     if pass_through:
         argv.append("--pass-through")
-        if not backtrack_guard:
-            argv.append("--no-backtrack-guard")
+        argv.append("--backtrack-guard" if backtrack_guard else "--no-backtrack-guard")
     with waypoint_lock:
         _refresh_waypoint_locked()
         if waypoint_proc is not None:

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Slalom continuous route. Keep the original waypoint order, acknowledge points
-     within 0.30 m, and stop only at the final goal. Global replanning runs at
-     0.02 Hz while the planning-layer MINCO worker replans locally. -->
+     within 0.40 m, and stop only at the final goal. Global replanning runs at
+     0.02 Hz between waypoint changes. Reaching a waypoint schedules a new global
+     plan immediately while the planning-layer MINCO worker replans locally. -->
 <root BTCPP_format="3"
       main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -13,17 +14,15 @@
         <RemovePassedGoalsByRoute input_goals="{goals}"
                                   output_goals="{goals}"
                                   route_request="{route_request}"
-                                  radius="0.30"
-                                  approach_radius="0.35"
-                                  route_margin="0.30"
+                                  radius="0.40"
                                   keep_last="true"/>
-        <RateController hz="0.02">
+        <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="0.02">
           <ReactiveFallback name="PlanUnlessPassageCommitted">
             <PassageCommitted goals="{route_request}" path="{smoothed_path}"/>
             <Sequence name="PlanAndSmooth">
               <RecoveryNode name="ComputePathThroughPoses"
                             number_of_retries="3">
-                <ComputePathThroughPoses goals="{goals}"
+                <ComputePathThroughPoses goals="{planning_goals}"
                                          path="{path}"
                                          planner_id="GridBased"/>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context"
@@ -39,11 +38,12 @@
               <Fallback name="PreserveTurnDirection">
                 <KeepRouteOnDetour request="{route_request}" goals="{goals}"
                                    active="{smoothed_path}" candidate="{candidate_path}"/>
-                <SetBlackboard value="{candidate_path}" output_key="smoothed_path"/>
+                <CommitRoutePath goals="{goals}" planning_goals="{planning_goals}"
+                                 candidate="{candidate_path}" path="{smoothed_path}"/>
               </Fallback>
             </Sequence>
           </ReactiveFallback>
-        </RateController>
+        </ReplanOnGoalUpdate>
         <RecoveryNode name="FollowPath"
                       number_of_retries="10">
           <FollowPath path="{smoothed_path}"
@@ -51,6 +51,7 @@
           <ClearEntireCostmap name="ClearLocalCostmap-Context"
                               service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
+        <AllIntermediateGoalsReached goals="{goals}"/>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>

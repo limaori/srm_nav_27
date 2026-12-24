@@ -25,13 +25,10 @@
 #       也可以 --namespace 显式给; 显式给时不探测。
 #     - 坐标系不用改: 仿真的 params 里 global_frame=map、robot_base_frame=base_link, 没有前缀。
 #     - 仿真里**不要**加 --use-sim-time: Gazebo 暂停时脚本会跟着 /clock 冻住; 只有回放 rosbag 才需要。
-#     - --pass-through 依赖一组耦合参数 (共享 BT 的 RemovePassedGoals radius=0.35 要小于
-#       general_goal_checker.xy_goal_tolerance、又要大于切内弯的偏移量): 实车/仿真两份 Omni
-#       参数 2026-10-09 起已都是 容差 0.4 + 前瞻 0.6/0.3/0.6, 两边表现一致。详见
-#       waypoint_mission.py 头部注释。
-#     - --pass-through 默认开"回头检测"(--backtrack-guard): 实测 nav2 的 RemovePassedGoals
-#       没在删已过的途径点, 靠它自己发现"车在往回走"就取消当前航段、只重发还没开过的点。
-#       详见 waypoint_mission.py 头部注释。--no-backtrack-guard 可关。
+#     - --pass-through 按顺序进入当前点 0.40 m 范围才通过，中间点不触发停车。
+#       终点停稳，避障与曲率限速照旧生效，失败重试仍保留未到达点。
+#       进度以行为树为准，已到达点锁存，距离跳变只记日志，不取消导航。
+#       不允许 --on-failure skip，完整说明见 waypoint_mission.py 头部注释。
 #
 # 注意:
 #   - 需要导航栈在跑(nav2 + bt_navigator), 即先执行 ./scripts/bringup/start_real_nav.sh (仿真则
@@ -41,7 +38,7 @@
 #   - --pass-through 用的是 bt_navigator 的 navigate_through_poses 与
 #     nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml, 默认导航栈
 #     就带; 它只在最后一个点(终点)停车, 途径点不停车。失败时按 --retry 重发还没开过的
-#     剩余点, 再用完则按 --on-failure abort/skip。细节见 waypoint_mission.py 头部注释。
+#     剩余点，取消任务或没有有效进度时停止自动重试。细节见 waypoint_mission.py 头部注释。
 #   - RViz 点选请用工具栏的 "2D Goal Pose" (发 /goal_pose) 或 "Publish Point"
 #     (发 /clicked_point); 别用 Nav2 面板里直接下发 action 的 "Nav2 Goal" 工具,
 #     否则它和本脚本会互相抢目标。

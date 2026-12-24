@@ -6,27 +6,26 @@
     <RecoveryNode name="NavigateRecovery"
                   number_of_retries="10">
       <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="3.0">
+        <RemovePassedGoalsByRoute input_goals="{goals}" output_goals="{goals}"
+                                  route_request="{route_request}"
+                                  radius="0.40" keep_last="true"/>
+        <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="3.0">
           <ReactiveFallback name="PlanUnlessPassageCommitted">
-            <PassageCommitted goals="{goals}" path="{path}"/>
+            <PassageCommitted goals="{route_request}" path="{path}"/>
             <Sequence>
               <RecoveryNode name="ComputePathThroughPoses"
                             number_of_retries="3">
-                <ReactiveSequence>
-                  <RemovePassedGoals input_goals="{goals}"
-                                     output_goals="{goals}"
-                                     radius="0.35"/>
-                  <ComputePathThroughPoses goals="{goals}"
-                                           path="{candidate_path}"
-                                           planner_id="GridBased"/>
-                </ReactiveSequence>
+                <ComputePathThroughPoses goals="{planning_goals}"
+                                         path="{candidate_path}"
+                                         planner_id="GridBased"/>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context"
                                     service_name="global_costmap/clear_entirely_global_costmap"/>
               </RecoveryNode>
-              <SetBlackboard value="{candidate_path}" output_key="path"/>
+              <CommitRoutePath goals="{goals}" planning_goals="{planning_goals}"
+                                 candidate="{candidate_path}" path="{path}"/>
             </Sequence>
           </ReactiveFallback>
-        </RateController>
+        </ReplanOnGoalUpdate>
         <RecoveryNode name="FollowPath"
                       number_of_retries="10">
           <FollowPath path="{path}"
@@ -34,6 +33,7 @@
           <ClearEntireCostmap name="ClearLocalCostmap-Context"
                               service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
+        <AllIntermediateGoalsReached goals="{goals}"/>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>

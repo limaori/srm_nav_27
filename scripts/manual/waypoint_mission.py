@@ -45,35 +45,17 @@
 #   4) 途径点模式 (除最后一个点外都当途径点, 途径点不刹车):
 #        ./scripts/manual/waypoint_mission.py --file mission.yaml --pass-through
 #
-# 途径点模式 (--pass-through) 怎么实现的、要注意什么:
-#   - 整个列表一次交给 nav2 的 navigate_through_poses: 前 N-1 个点是途径点, 第 N 个
-#     是终点。全局路径一次规划穿过所有点, 控制器只在**路径末端(终点)**做到达判定和
-#     减速(OmniPidPursuitController 的 approach_velocity_scaling_dist 也是按路径末点
-#     算的), 所以途径点不会停车, 到终点才停。终点精度与逐点模式相同(都用
-#     general_goal_checker: xy_goal_tolerance 0.4 m)。
-#   - 用的是 bt_navigator 的 default_nav_through_poses_bt_xml:
-#       nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml
-#     里面 RemovePassedGoals(radius="0.35") 负责"开过哪个途径点就把它从目标列表里删掉",
-#     不删的话 3 Hz 重规划会把路径绕回已开过的点 → 车折返 / "Failed to make progress"。
-#     这个 radius 和 general_goal_checker.xy_goal_tolerance(0.4)、控制器前瞻
-#     (min/max_lookahead_dist 0.3/0.6)是一组参数, 要调一起调 —— 详见 xml 里的注释。
-#     本脚本不发速度, 所以"不刹车"完全是这条链路(控制器→velocity_smoother)决定的。
-#   ⚠ 实测 (2026-10-09, 空场仿真 + MINCO): **RemovePassedGoals 在这套部署上不生效** ——
-#     车贴着途径点 0.05~0.34 m 开过去, 那个点照样留在目标列表里(车离 #3 只有 0.01 m 时,
-#     全局路径里 #3 还在; 最小实验: 车离第一个点 0.09 m, 路径里仍带着"回头去它"的腿)。
-#     后果就是车在两个点之间来回绕(剩余距离 5.8↔9.3 m 反复跳), 一个 7 点任务跑 93 s、
-#     9 次 recovery 才完成。排除过的嫌疑: map↔odom 重合(launch 默认 0, 实测恒等)、
-#     跟踪偏差极小(平均 0.05 m / 最大 0.18 m)、控制器轨迹校验没报错。
-#     → 所以默认打开 --backtrack-guard: 不指望 nav2 删点, 由脚本自己发现"车在往回走"
-#       就取消当前航段、按 --passed-radius(0.8 m)的进度只重发还没开过的点。机制见
-#       check_backtrack()。实车 Omni 用的是同一个 radius=0.35, 同样会中招, 所以这个
-#       兜底两边都有效。
-#   - 失败处理: 整段失败后按 --retry 重发"还没开过的剩下的点"(已经开过的点不会再被
-#     当成目标), retry 用完再按 --on-failure abort(停下保留现场)/skip(丢掉当前途径点
-#     继续)。只剩终点一个点时自动退回 NavigateToPose, 保证终点精确到达。
-#     回头检测触发的重发**不消耗** --retry(否则几次折返就把重试额度用光)。
-#   - "已经开过哪些点"由本脚本自己用 TF 跟踪(默认 map <- base_link), 只用于失败后
-#     重发剩余点和 RViz 高亮, **不参与到达判定**; 判定半径是 --passed-radius(默认 0.8 m)。
+# 途径点模式 (--pass-through) 的到达与速度语义
+#   - 整个列表交给 navigate_through_poses，按列表顺序进入当前点 0.40 m 范围才通过。
+#     行为树 RemovePassedGoalsByRoute 每个 BT 周期检查当前点，终点始终保留。
+#     靠近后远离、离下一点更近都不能算到达，没到当前点就不能跳过它。
+#   - 控制器持续跟踪整条路径，中间点没有终点减速、停稳检查或任务间等待。
+#     终点沿用导航配置的减速和停稳判定。避障、曲率与加速度限幅仍生效。
+#   - 到达进度唯一来源为导航行为树的 waypoint_progress，脚本不再用 TF 单独判点。
+#     新任务带独立时间戳，自动重试保留同一身份和到达锁存，重试只发未到达点。
+#   - 中间点到达后立即触发规划，进行中的跟踪不取消，过期规划结果不能覆盖新路线。
+#     --backtrack-guard 仅记录距离跳变，不取消导航，也不插入停车等待。
+#     终点成功以导航行为树的完整到达检查为准，不因话题延迟重跑已到达点。
 #
 # 仿真 (Gazebo) 里怎么用:
 #   ./scripts/bringup/start_waypoints.sh --file missions/xxx.yaml --namespace red_standard_robot1
@@ -95,14 +77,6 @@
 #     导航目标、不需要仿真时间。换成仿真时钟后 Gazebo 一暂停 (/clock 不走) 脚本就跟着
 #     冻住, 且拿不到 /clock 时会静默不干活。不加时暂停期间脚本照常发目标/复位, 车不会跑。
 #     只有回放 rosbag(--use-sim-time 的初衷)才需要它。
-#   ⚠ --pass-through 依赖一组互相耦合的参数(改任一项都要重新核对三者的关系):
-#     共享 BT 里 RemovePassedGoals radius=0.35 必须 **小于** general_goal_checker.
-#     xy_goal_tolerance(否则终点会在判定到达前被删掉, 整段在终点前 0.35 m 处判失败),
-#     又要 **大于** 车切内弯擦过途径点的实际偏移量(否则擦过的点删不掉、3 Hz 重规划把路径
-#     绕回去 → 折返), 而后者由控制器前瞻(lookahead)决定。
-#     实车与仿真两份 Omni 参数现在都是 容差 0.4 + 前瞻 0.6/0.3/0.6, 这组关系两边都成立
-#     (2026-10-09 之前仿真是 0.15 + 1.0/0.5/1.0, 仿真里末端会失败)。详见 BT xml 里的注释。
-#
 # 服务 (std_srvs/srv/Trigger):
 #   ~/start  开始执行已收集的航点
 #   ~/stop   取消当前目标并暂停任务 (航点列表保留, 可再 start 继续)
@@ -118,18 +92,17 @@
 #
 # 失败策略 (每个航点 / 每段途径点航段独立判定):
 #   --retry N        失败后的重试次数 (默认 1; 0 = 失败即按策略处理)。
-#                    --pass-through 时重发的是"还没开过的剩余点", 不是从头再来。
-#   --on-failure     重试用尽后: abort(默认, 停下并保留现场) / skip(跳过该点继续;
-#                    --pass-through 时丢掉车当前正要去的那一个途径点)
+#                    --pass-through 时仅在收到行为树进度后重发剩余点，取消后停止自动重试。
+#   --on-failure     重试用尽后: abort(默认, 停下并保留现场) / skip(仅逐点停车模式允许)
 #   --timeout SEC    单个航点/整段途径点超时秒数 (默认 0 = 不限时)
 #   --pause SEC      航点之间停顿
 #   --loop           全部完成后从头再来
 #
 # 其它参数:
 #   --namespace/-n <ns>  导航栈的命名空间 (仿真默认 red_standard_robot1, 实车留空)。
-#                    只把**导航 action 与 TF 话题**挂到 /<ns>/ 下, 本节点自己的服务/话题不动。
+#                    把导航 action、进度和 TF 话题挂到 /<ns>/ 下, 本节点自己的服务/话题不动。
 #   --pass-through   途径点模式: 除最后一个点(终点)外都当途径点, 途径点不刹车 (见上)
-#   --passed-radius  途径点模式下"这个点已经开过"的判定半径 (默认 0.8 m)
+#   --passed-radius  途径点模式下"这个点已经开过"的判定半径 (默认 0.40 m)
 #   --base-frame     判定"已开过"时用的机器人本体坐标系 (默认 base_link)
 #   --frame <frame>  航点统一转到该坐标系 (默认 map); 点击时的固定坐标系不同也能用
 #   --accept-timeout SEC  发出目标后等"已接受"应答的秒数 (默认 8)。超时按失败处理并重试。
@@ -150,6 +123,7 @@
 # =============================================================
 
 import argparse
+import copy
 import math
 import os
 import sys
@@ -159,6 +133,7 @@ import yaml
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PointStamped, PoseStamped
 from nav2_msgs.action import NavigateThroughPoses, NavigateToPose
+from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
@@ -175,6 +150,7 @@ except ImportError:  # tf2_ros 一定随 ROS 装, 这里只是别让缺包直接
     tf2_ros = None
 
 NODE_NAME = "waypoint_mission"
+PASS_THROUGH_RADIUS = 0.40  # 与四份 navigate_through_poses 行为树保持一致
 
 STATUS_NAMES = {
     GoalStatus.STATUS_UNKNOWN: "UNKNOWN",
@@ -250,20 +226,26 @@ class WaypointMission(Node):
         self.tf_ok = False
         # 当前在跑的这一段是逐点(NavigateToPose)还是途径点(NavigateThroughPoses)
         self.active_mode = "single"
-        # ---- 回头检测 (--backtrack-guard, 仅途径点模式生效; 机制见 check_backtrack) ----
-        self.leg_min_distance = float("inf")   # 本航段"离终点最近"时的剩余距离
-        self.guard_last_index = -1             # 上次触发时"还没开过的第一个点"
-        self.guard_same_point = 0              # 同一个点连续几次折返/无进展
-        self.guard_triggers = 0                # 本次任务累计触发次数
-        self.guard_quiet_dispatch = False      # 下一次发送是"回头检测后重发", 不算一次重试
-        # 二次确认用: 车到"当前该去的那个点"的历史最近距离(真的折返时车在远离它)
-        self.guard_target_index = None
-        self.guard_target_best = float("inf")
+        # 到达进度以导航行为树为唯一来源。请求时间戳隔离迟到消息和旧任务。
+        self.through_request_poses = []
+        self.through_request_stamp = None
+        self.through_start_index = 0
+        self.progress_generation_ns = 0
+        self.progress_received = False
+        self.retry_through_request = False
+        self.leg_min_distance = float("inf")
+        self.last_backtrack_log = float("-inf")
 
         # ---- 导航 action 客户端 ----
         self.nav_client = ActionClient(self, NavigateToPose, self.nav_action)
         # 途径点模式用: 一次穿过一串点, 只有最后一个点(终点)会停车
         self.through_client = ActionClient(self, NavigateThroughPoses, self.through_action)
+
+        progress_qos = QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            Path, self.qualify("waypoint_progress"), self.on_waypoint_progress, progress_qos)
 
         # ---- TF: 把点选结果统一到 --frame (RViz 的固定坐标系未必是 map) ----
         self.tf_buffer = None
@@ -323,7 +305,7 @@ class WaypointMission(Node):
         if args.pass_through:
             self.get_logger().info(
                 "途径点模式 (--pass-through): 除最后一个点(终点)外都是途径点, 途径点不刹车; "
-                "终点精度与逐点模式相同 (xy_goal_tolerance)。"
+                f"按顺序进入当前点 {args.passed_radius:.2f} m 内才通过，终点停稳。"
             )
 
         if args.file:
@@ -567,16 +549,13 @@ class WaypointMission(Node):
             return
         self.index = 0
         self.attempts = 0
+        self.retry_through_request = False
         self.mission_running = True
-        # 回头检测的计数清零 (它跨航段累计, 用来判断"同一个点反复折返")
         self.leg_min_distance = float("inf")
-        self.guard_last_index = -1
-        self.guard_same_point = 0
-        self.guard_triggers = 0
-        self.guard_quiet_dispatch = False
+        self.last_backtrack_log = float("-inf")
         mode_note = "途径点(只有终点停车)" if use_through else "逐点停车"
         guard_note = (
-            f"是(gain={self.args.backtrack_gain:.1f} m, limit={self.args.backtrack_limit})"
+            f"仅记录(gain={self.args.backtrack_gain:.1f} m)"
             if use_through and self.args.backtrack_guard else "否"
         )
         self.get_logger().info(
@@ -598,7 +577,7 @@ class WaypointMission(Node):
         """下发"当前该走的目标"。
         --pass-through: 只要还剩 >=2 个点, 就把剩下的整条当途径点一次下发(途径点不刹车);
         只剩终点(或没开 --pass-through)时就退回逐点 NavigateToPose。
-        count_attempt=False 用于回头检测后的重发 —— 那不算一次"失败重试"。"""
+        count_attempt=False 用于不计入失败次数的显式重发。"""
         if self.index >= len(self.waypoints):
             self.finish_mission()
             return
@@ -611,7 +590,18 @@ class WaypointMission(Node):
     def send_through_poses(self, poses, count_attempt=True, note=""):
         """一次穿过 poses[0..n-2](途径点)到 poses[-1](终点): 只有终点会停车。"""
         goal = NavigateThroughPoses.Goal()
-        goal.poses = poses
+        goal.poses = copy.deepcopy(poses)
+        retry_same_request = self.retry_through_request and self.through_request_stamp is not None
+        self.retry_through_request = False
+        if not retry_same_request:
+            self.progress_generation_ns = max(
+                self.get_clock().now().nanoseconds, self.progress_generation_ns + 1)
+            self.through_request_stamp = Time(nanoseconds=self.progress_generation_ns).to_msg()
+        for pose in goal.poses:
+            pose.header.stamp = self.through_request_stamp
+        self.through_request_poses = copy.deepcopy(goal.poses)
+        self.through_start_index = self.index
+        self.progress_received = retry_same_request
         last = poses[-1]
         last_yaw = quaternion_to_yaw(last.pose.orientation)
         if count_attempt:
@@ -636,7 +626,7 @@ class WaypointMission(Node):
         self.result_future = None
         self.state = SEND
         self.publish_markers()
-        self.target_pub.publish(last)
+        self.target_pub.publish(poses[0])
 
     def send_to_pose(self, pose, count_attempt=True, note=""):
         goal = NavigateToPose.Goal()
@@ -669,7 +659,7 @@ class WaypointMission(Node):
         self.last_distance = getattr(feedback, "distance_remaining", float("nan"))
         self.recoveries = getattr(feedback, "number_of_recoveries", 0)
         now = self.now_sec()
-        # 回头检测要在每条反馈上跑(3 Hz 重规划 + 车在动, 等 2 秒才看一次太迟)
+        # 可选诊断只记录距离变化，不干预导航。
         if self.args.pass_through and self.args.backtrack_guard \
                 and self.active_mode == "through" and self.state == RUNNING:
             self.check_backtrack(self.last_distance)
@@ -678,7 +668,7 @@ class WaypointMission(Node):
         if now - self.goal_started_at >= 1.0 and now - self.last_feedback_log >= 2.0:
             self.last_feedback_log = now
             # 途径点模式的 distance_remaining 是"到终点还剩多少"; 反馈里的
-            # number_of_poses_remaining 各家版本算法不一致, 这里只信自己 TF 跟踪的进度。
+            # number_of_poses_remaining 各家版本算法不一致, 这里只使用行为树确认的进度。
             progress = (
                 f"已过 {self.index}/{len(self.waypoints)} 个点, "
                 if self.active_mode == "through" else ""
@@ -689,80 +679,21 @@ class WaypointMission(Node):
             )
 
     def check_backtrack(self, distance):
-        """回头检测 (--backtrack-guard): 发现车在沿原路往回走, 就取消当前航段、只重发还没过的点。
-
-        为什么需要它: nav2 的 RemovePassedGoals(radius=0.35) 负责"车开过哪个途径点就把它从
-        目标列表里删掉"。实测在这套部署上它**不生效** —— 车贴着途径点 0.05~0.34 m 经过, 点照样
-        留在列表里(2026-10-09 空场仿真: 车离 #3 只有 0.01 m, 全局路径里 #3 仍在; 最小实验里车
-        离第一个点 0.09 m, 路径里仍带着"回头去它"的腿), 于是 3 Hz 重规划每次都生成一条回头腿,
-        车在前后来回绕(剩余距离 5.8↔9.3 m 反复跳, 实车 Omni 是同一个 radius 同样会中招)。
-
-        判据用反馈里的 distance_remaining(到终点的剩余路径长度): 它比"本段最好成绩"回退了
-        --backtrack-gain 米, **并且车确实在远离它当前该去的那个点**(二次确认, 见下), 才判定折返。
-
-        **为什么必须有二次确认(2026-10-09 仿真实测)**: distance_remaining 自己会跳。车开到
-        #1/#2 一带时它先从 ~10 m 掉到 2.93 m, 再跳回 7.85 m(退了 4.9 m) —— 这是 nav2 对
-        navigate_through_poses 的反馈按"当前那条规划路径"算出来的, 计划一变它就跳; 用不用
-        自研 BT 节点都一样(同一起点位置、同样的 2.98→7.94 数值), 也就是说**每个任务都会在
-        同一个地方误报一次折返**。误报的代价很大: 它取消当前航段、只重发"脚本自己以为还没
-        开过的点", 计划被越切越短 —— 现场看到的就是"跑到第 2/3 个点就直冲最后那个终点"。
-        真正的折返有一个 distance_remaining 抖动没有的特征: **车在远离当前目标点**(抖动时车
-        仍在接近它)。所以再加一条: 车到"当前该去的点"的距离要比历史最近值远 >= gain 米。
-
-        触发后: 取消当前航段 → 按 TF 跟踪的进度(默认 0.8 m 判据, 比 nav2 的 0.35 m 宽松)只重发
-        "还没开过的点", 被卡住的点自然出局。同一个点连续 --backtrack-limit 次都折返/没进展, 就
-        交给常规失败策略(--retry / --on-failure), 避免无限循环。"""
+        """可选的折返诊断。剩余距离跳变不会取消导航或插入停车等待。"""
         if not math.isfinite(distance) or distance <= 0.0:
             return
-        if distance < self.leg_min_distance:
-            self.leg_min_distance = distance
-            return
-        if distance - self.leg_min_distance < self.args.backtrack_gain:
-            return
-
-        # ---- 二次确认: 车是不是真的在往回走(远离当前目标点) ----
-        xy = self.robot_xy()
-        if xy is None:
-            return                     # 拿不到位姿就不动: 宁可漏报, 也不能把计划切短
-        if self.guard_target_index != self.index:
-            self.guard_target_index = self.index
-            self.guard_target_best = float("inf")
-        target = self.waypoints[min(self.index, len(self.waypoints) - 1)].pose.position
-        target_dist = math.hypot(xy[0] - target.x, xy[1] - target.y)
-        if target_dist < self.guard_target_best:
-            self.guard_target_best = target_dist
-        if target_dist - self.guard_target_best < self.args.backtrack_gain:
-            return                     # 车还在接近当前目标 → 是反馈抖动, 不是折返
-
-        if self.index > self.guard_last_index:
-            self.guard_same_point = 0        # 上次触发之后又往前过了点, 说明整体在推进
-        else:
-            self.guard_same_point += 1
-        self.guard_last_index = self.index
-        self.guard_triggers += 1
-        back = distance - self.leg_min_distance
-        self.get_logger().warn(
-            f"检测到折返: 剩余距离从 {self.leg_min_distance:.2f} m 涨回 {distance:.2f} m "
-            f"(退了 {back:.2f} m), 已过 {self.index}/{len(self.waypoints)} 个点; "
-            f"取消当前航段, 只重发还没开过的点 (第 {self.guard_triggers} 次)"
-            + ("" if self.guard_same_point == 0
-               else f"; 同一个点已连续 {self.guard_same_point} 次无进展")
-        )
-        self.cancel_current("回头检测")
-        if self.guard_same_point >= self.args.backtrack_limit:
-            self.get_logger().error(
-                f"同一个点连续 {self.guard_same_point} 次折返/无进展, 交给常规失败策略 "
-                f"(retry={self.args.retry}, on-failure={self.args.on_failure}) —— 通常是那个点"
-                f"本身就过不去(被障碍/容差卡住), 不是折返。"
+        self.leg_min_distance = min(self.leg_min_distance, distance)
+        now = self.now_sec()
+        if distance - self.leg_min_distance >= self.args.backtrack_gain and \
+                now - self.last_backtrack_log >= 2.0:
+            self.last_backtrack_log = now
+            self.get_logger().warn(
+                f"剩余路径距离从 {self.leg_min_distance:.2f} m 变为 {distance:.2f} m，"
+                "继续跟踪；已到达点由导航行为树锁存，不取消任务。"
             )
-            self.on_waypoint_failed("BACKTRACK")
-            return
-        self.guard_quiet_dispatch = True
-        self.state = PAUSE
-        self.pause_until = self.now_sec() + 0.5
 
     def robot_xy(self):
-        """TF 里机器人当前位置; 拿不到返回 None。只给途径点模式的进度跟踪用。"""
+        """读取 TF 位置用于诊断，不参与途径点到达判定。"""
         if self.tf_buffer is None:
             return None
         try:
@@ -772,31 +703,34 @@ class WaypointMission(Node):
         self.tf_ok = True
         return tf.transform.translation.x, tf.transform.translation.y
 
-    def update_passed_index(self):
-        """--pass-through 专用: 车离当前途径点 < --passed-radius 就认为这个点已开过, index 前移。
-
-        只影响两件事: 失败后重发哪些剩余点、RViz 高亮哪个点。**到达判定/是否停车完全由
-        nav2 决定**(控制器只在路径末点做判定), 这里不参与, 所以判早了也不会让车少走。"""
-        if not self.args.pass_through or self.index >= len(self.waypoints) - 1:
+    def on_waypoint_progress(self, message):
+        """只接受当前请求的导航到达进度，同一任务内下标只增不减。"""
+        if not self.args.pass_through or not self.mission_running or \
+                self.active_mode != "through" or self.through_request_stamp is None:
             return
-        xy = self.robot_xy()
-        if xy is None:
+        if message.header.stamp != self.through_request_stamp:
             return
-        moved = False
-        while self.index < len(self.waypoints) - 1:
-            wp = self.waypoints[self.index].pose.position
-            if math.hypot(xy[0] - wp.x, xy[1] - wp.y) > self.args.passed_radius:
-                break
-            self.get_logger().info(
-                f"  途径点 #{self.index + 1} 已开过(距 {self.args.passed_radius:.2f} m 以内), "
-                f"下一个是 #{self.index + 2}"
-            )
-            self.index += 1
-            moved = True
-        if moved:
-            self.publish_markers()
+        remaining = len(message.poses)
+        sent = len(self.through_request_poses)
+        if not 1 <= remaining <= sent or \
+                message.poses != self.through_request_poses[sent - remaining:]:
+            return
+        self.progress_received = True
+        reached = self.through_start_index + sent - remaining
+        if reached <= self.index:
+            return
+        self.get_logger().info(
+            f"导航确认途径点 #{self.index + 1}..#{reached} 已到达，"
+            f"当前目标为 #{reached + 1}；已到达点不再下发。"
+        )
+        self.index = reached
+        self.publish_markers()
+        self.target_pub.publish(self.waypoints[self.index])
 
     def cancel_current(self, reason):
+        self.through_request_stamp = None
+        self.progress_received = False
+        self.retry_through_request = False
         handle = self.goal_handle
         future = self.goal_future
         if handle is not None:
@@ -833,43 +767,32 @@ class WaypointMission(Node):
         self.get_logger().info(f"全部 {len(self.waypoints)} 个航点执行完毕。")
 
     def on_waypoint_failed(self, status_name):
+        # 没有权威进度时不能盲目重发旧列表，否则会把已到达点重新设为目标。
+        if self.active_mode == "through" and not self.progress_received:
+            self.get_logger().error(
+                f"导航失败 ({status_name}) 且没有有效的 waypoint_progress，停止自动重试。"
+                "请确认导航已加载更新后的途径点插件。"
+            )
+            self.state = IDLE
+            self.mission_running = False
+            return
         remaining_retries = self.args.retry - (self.attempts - 1)
         target = (
             f"途径点航段 (从 #{self.index + 1} 到终点)" if self.active_mode == "through"
             else f"航点 #{self.index + 1}"
         )
         if remaining_retries > 0:
-            if self.active_mode == "through" and not self.tf_ok:
-                self.get_logger().warn(
-                    "拿不到机器人位姿 TF, 没法确认哪些途径点已经开过 —— 这次重试会从 "
-                    f"#{self.index + 1} 重发, 已经开过的点可能又被当成目标。检查 "
-                    "--frame/--base-frame 是否和实际一致"
-                    + (f"(仿真下 TF 在 /{self.ns}/tf, 命名空间要对)" if self.ns else "") + "。"
-                )
-            if self.active_mode == "through":
-                self.get_logger().warn(
-                    "  途径点航段失败的常见原因(按可能性):\n"
-                    "  1) 车切内弯擦过某途径点(rviz 里能看到它一直亮着), 3 Hz 重规划把路径绕回去 "
-                    "→ 车折返 / 'Failed to make progress'。调共享 BT 的 RemovePassedGoals radius "
-                    "与控制器前瞻 —— 这两个和 xy_goal_tolerance 是一组耦合参数, 见 BT 注释。\n"
-                    "  2) goal 容差小于 BT 的 radius(0.35): 车离终点 0.35 m 时终点就被从目标列表"
-                    "删掉, 判失败。实车/仿真两份 Omni 参数现在都是 0.4 > 0.35; 若换过参数文件或"
-                    "改过 xy_goal_tolerance, 先核对这一条。"
-                )
+            # 同一任务重试保留请求身份，使导航端锁存的进度继续有效。
+            # 即使最后一条进度话题迟到，也不能把已到达点重新加入路线。
+            self.retry_through_request = self.active_mode == "through"
             self.get_logger().warn(
                 f"{target} {status_name}; 还剩 {remaining_retries} 次重试, 下发剩余航点。"
             )
             self.pause_until = self.now_sec() + 1.0
             self.state = PAUSE
             return
-        if self.args.on_failure == "skip":
-            if self.active_mode == "through":
-                self.get_logger().warn(
-                    f"{target} {status_name}; 按 --on-failure skip 丢掉途经点 "
-                    f"#{self.index + 1}, 从下一个点继续。"
-                )
-            else:
-                self.get_logger().warn(f"航点 #{self.index + 1} {status_name}; 按 --on-failure skip 跳过。")
+        if self.args.on_failure == "skip" and not self.args.pass_through:
+            self.get_logger().warn(f"航点 #{self.index + 1} {status_name}; 按 --on-failure skip 跳过。")
             if self.index >= len(self.waypoints) - 1:
                 self.get_logger().warn(
                     "  注意: 丢掉的已经是最后一个点(终点), 跳过它 = 终点不会精确到达。"
@@ -897,20 +820,11 @@ class WaypointMission(Node):
         return self.get_clock().now().nanoseconds / 1e9
 
     def tick(self):
-        # 途径点模式: 边跑边用 TF 记下"哪些途径点已经开过了"(失败重发/高亮用, 见函数注释)
-        if self.state in (SEND, RUNNING):
-            self.update_passed_index()
-
         if self.state == PAUSE:
             if self.now_sec() >= self.pause_until:
                 # index 由上一处逻辑决定: 重试时 index 未变(重发同一点),
                 # 成功后 index 已 +1(发下一个点)。两种情况都走 send_current。
-                # 回头检测触发的重发不算一次"失败重试"(attempts 不涨), 否则几次折返就把
-                # --retry 用光, 直接 abort 了。
-                quiet = self.guard_quiet_dispatch
-                self.guard_quiet_dispatch = False
-                self.send_current(count_attempt=not quiet,
-                                  note="回头检测后重发剩余点" if quiet else "")
+                self.send_current()
             return
 
         if self.state == SEND and self.goal_future is not None:
@@ -925,7 +839,7 @@ class WaypointMission(Node):
                         f"目标发出 {self.args.accept_timeout:.1f} s 没收到接受应答, 放弃本次尝试。"
                         "常见原因: 导航栈刚起/脚本刚起时的 DDS 端点匹配竞态 —— "
                         "nav2 日志里会有 'Failed to send goal response (timeout)'。"
-                        "重试一般就能成功(下面按失败策略处理)。"
+                        "逐点模式按失败策略重试，途径点模式取消后停止自动重试，以免重发已到达点。"
                     )
                     self.cancel_current("目标应答超时")
                     self.on_waypoint_failed("NO_RESPONSE")
@@ -958,11 +872,11 @@ class WaypointMission(Node):
             elapsed = self.now_sec() - self.goal_started_at
             if status == GoalStatus.STATUS_SUCCEEDED:
                 if self.active_mode == "through":
-                    # through_poses 只在最后一个点(路径末点)做到达判定, 所以它成功 =
-                    # 车已经在终点停稳, 整条航点跑完, 不需要再逐点走。
+                    # BT 的 AllIntermediateGoalsReached 已检查所有中间点。
+                    # action 结果可能先于最后一条进度消息到达，不能因此重跑旧点。
                     self.get_logger().info(
                         f"[终点 {len(self.waypoints)}/{len(self.waypoints)}] 到达, "
-                        f"途径点全程未停车 (用时 {elapsed:.1f} s, 恢复 {self.recoveries} 次)"
+                        f"任务完成 (用时 {elapsed:.1f} s, 恢复 {self.recoveries} 次)"
                     )
                     self.index = len(self.waypoints)
                     self.finish_mission()
@@ -1042,33 +956,25 @@ def parse_args(argv):
     parser.add_argument("--frame", default="map", help="航点统一坐标系 (默认 map)")
     parser.add_argument("--namespace", "-n", default="", metavar="NS",
                         help="导航栈命名空间 (仿真默认 red_standard_robot1=start_sim_nav.sh 的 "
-                             "ROBOT_NS, 实车留空)。只把导航 action 与 TF 挂到 /<ns>/ 下, "
+                             "ROBOT_NS, 实车留空)。把导航 action、进度与 TF 挂到 /<ns>/ 下, "
                              "本节点自己的服务仍在 /waypoint_mission/*")
     parser.add_argument("--pass-through", action="store_true",
                         help="途径点模式: 除最后一个点(终点)外都当途径点, 一次 "
                              "navigate_through_poses 下发, 途径点不刹车 (默认关闭: 每个点都停车)")
-    parser.add_argument("--backtrack-guard", action=argparse.BooleanOptionalAction, default=True,
-                        help="途径点模式的回头检测 (默认开, --no-backtrack-guard 关)。"
-                             "nav2 的 RemovePassedGoals 在本仓库这套部署上实测不删已过的途径点, "
-                             "于是 3 Hz 重规划一直生成'回头去它'的腿、车来回绕; 这个检测发现"
-                             "'剩余距离比本段最好成绩退回了 --backtrack-gain 米'**且车确实在远离"
-                             "当前目标点**就取消当前航段, 按自己的进度只重发还没开过的点。"
-                             "后半条(二次确认)必须留着: distance_remaining 本身会跳(实测车到 #1/#2 "
-                             "一带 2.93→7.85 m), 只看它每个任务都会误报, 把计划越切越短")
+    parser.add_argument("--backtrack-guard", action=argparse.BooleanOptionalAction, default=False,
+                        help="记录剩余路径距离跳变 (默认关闭)，仅用于诊断，不取消导航或停车")
     parser.add_argument("--backtrack-gain", type=float, default=1.0,
-                        help="回头检测判据: 剩余距离比本段最好成绩回退多少米、且车到当前目标的"
-                             "距离比最近值远多少米, 才算折返 (默认 1.0)")
+                        help="诊断日志阈值，剩余路径距离比最小值增加多少米时记录 (默认 1.0)")
     parser.add_argument("--backtrack-limit", type=int, default=3,
-                        help="同一个点连续几次折返/无进展就交给常规失败策略 (默认 3)")
-    parser.add_argument("--passed-radius", type=float, default=0.8,
-                        help="途径点模式下判定'这个点已经开过'的距离 (默认 0.8 m); "
-                             "只用于失败后重发剩余点与 RViz 高亮, 不参与到达判定")
+                        help="兼容旧命令行，距离跳变不再触发重试或停车")
+    parser.add_argument("--passed-radius", type=float, default=PASS_THROUGH_RADIUS,
+                        help="途径点到达半径 (当前统一为 0.40 m)，由导航行为树判定并发布进度")
     parser.add_argument("--base-frame", default="base_link",
-                        help="判定'已开过'时用的机器人本体坐标系 (默认 base_link)")
+                        help="TF 诊断用机器人本体坐标系 (默认 base_link)，到达由导航行为树判定")
     parser.add_argument("--retry", type=int, default=1,
                         help="失败后的重试次数 (默认 1); --pass-through 时重发的是剩余点")
     parser.add_argument("--on-failure", choices=("abort", "skip"), default="abort",
-                        help="重试用尽后: abort 停止(默认) / skip 跳过(途径点模式丢掉当前途径点)")
+                        help="重试用尽后: abort 停止(默认) / skip 跳过(仅逐点停车模式允许)")
     parser.add_argument("--timeout", type=float, default=0.0,
                         help="单个航点/整段途径点超时秒数 (默认 0 = 不限)")
     parser.add_argument("--pause", type=float, default=0.0, help="航点之间停顿秒数")
@@ -1090,9 +996,13 @@ def main(argv=None):
     if args.retry < 0:
         print("[错误] --retry 不能是负数", file=sys.stderr)
         return 2
-    if args.pass_through and args.passed_radius <= 0:
-        # radius <= 0 会让"已开过"的进度永远不前进, 失败重试就变成从头再来(会把车引回去)
-        print("[错误] --pass-through 需要 --passed-radius > 0", file=sys.stderr)
+    if args.pass_through and (not math.isfinite(args.passed_radius)
+                              or args.passed_radius != PASS_THROUGH_RADIUS):
+        # 脚本不得比行为树更早放过当前点，也不能接受 NaN/无穷值。
+        print("[错误] --pass-through 的 --passed-radius 需要与导航行为树一致，为 0.40", file=sys.stderr)
+        return 2
+    if args.pass_through and args.on_failure == "skip":
+        print("[错误] 途径点模式必须到达当前点，不允许 --on-failure skip", file=sys.stderr)
         return 2
     if args.pass_through and args.backtrack_guard:
         if args.backtrack_gain <= 0 or args.backtrack_limit < 1:

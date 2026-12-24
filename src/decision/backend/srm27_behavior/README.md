@@ -144,12 +144,12 @@ LIO 仿真由 `gimbal_spin_gate` 接收决策指令，转换为 `cmd_gimbal_vel`
 
 | 树 | 行为 |
 | --- | --- |
-| `test_chassis_spin` | 启动后持续请求 `2.0 rad/s`，导航中、到点、无目标、取消/失败均保持。过洞协调优先抑制自转 |
+| `test_chassis_spin` | 启动后持续请求 `-1.0 rad/s`，导航中、到点、无目标、取消/失败均保持。过洞协调优先抑制自转 |
 
 它**不自己下发目标**：目标用 RViz 的 “Nav2 Goal”（或任何节点）直接发给 `navigate_to_pose`。
 自转请求不依赖 Nav2 目标状态，启动测试树后无需下发目标也会旋转。
 取消目标或到达目标不会停止自转，需要停止导航、停止行为树或使用急停来停止。
-过洞协调期间仍请求 `0.0 rad/s`，协调结束后恢复 `2.0 rad/s`。
+过洞协调期间仍请求 `0.0 rad/s`，协调结束后恢复 `-1.0 rad/s`。
 
 恒定转速 `2.0` 写死在 XML 里，不受正式策略使用的 `spin.*` 参数影响；实际出口仍受 `srm_cmd_mux`
 的 `wz_max` / `wz_ramp` 限幅。树里会置
@@ -163,7 +163,7 @@ LIO 仿真由 `gimbal_spin_gate` 接收决策指令，转换为 `cmd_gimbal_vel`
 ./scripts/bringup/start_sim_nav.sh --test-behavior
 
 # 然后在 RViz 里用 “Nav2 Goal” 点一个空闲目标：
-#   无目标、导航中、到点、取消/失败均持续请求 2 rad/s，过洞协调时停止自转
+#   无目标、导航中、到点、取消/失败均持续请求 -1 rad/s，过洞协调时停止自转
 ros2 topic echo /behavior/spin_state                 # TEST_CONSTANT_SPIN / PASSAGE_ALIGN
 ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_standard_robot1/cmd_vel_sim
 ```

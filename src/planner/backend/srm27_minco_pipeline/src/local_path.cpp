@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace srm27_minco_pipeline
@@ -64,18 +65,100 @@ bool clearSegment(
 }
 }  // namespace
 
-bool cropPlanningSnapshot(
+std::uint64_t pathGeometryId(const std::vector<Eigen::Vector2d> & path)
+{
+  std::uint64_t result = path.size();
+  for (const auto & point : path) {
+    for (int axis = 0; axis < 2; ++axis) {
+      result ^= std::hash<double>{}(point[axis]) + 0x9e3779b97f4a7c15ULL +
+        (result << 6) + (result >> 2);
+    }
+  }
+  return result;
+}
+
+void PathProgressTracker::reset()
+{
+  initialized_ = false;
+  progress_ = 0.0;
+}
+
+std::vector<Eigen::Vector2d> PathProgressTracker::update(
+  const std::vector<Eigen::Vector2d> & path, const Eigen::Vector2d & position,
+  std::uint64_t path_id, std::uint64_t goal_id)
+{
+  if (path.size() < 2 || !position.allFinite() ||
+    !std::all_of(path.begin(), path.end(), [](const auto & p) {return p.allFinite();}))
+  {
+    return {};
+  }
+  const bool new_route = !initialized_ || path_id != path_id_ || goal_id != goal_id_;
+  double total = 0.0;
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    const double length = (path[i] - path[i - 1]).norm();
+    if (length > kEpsilon) {total += length;}
+  }
+  // A rigid map-to-odom update may change the final arc by round-off.
+  const double low = new_route ? 0.0 : std::min(progress_, total);
+  const double high = new_route ? (position - path.front()).norm() + 0.5 :
+    low + std::max(0.5, 1.5 * (position - previous_position_).norm() + 0.1);
+  double arc = 0.0;
+  double best = std::numeric_limits<double>::infinity();
+  double selected_arc = low;
+  std::size_t selected_segment = 0;
+  Eigen::Vector2d projection = path.front();
+  for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+    const Eigen::Vector2d delta = path[i + 1] - path[i];
+    const double length = delta.norm();
+    if (length <= kEpsilon) {
+      continue;
+    }
+    if (arc > high) {
+      break;
+    }
+    if (arc + length >= low) {
+      const double from = std::max(0.0, (low - arc) / length);
+      const double to = std::min(1.0, (high - arc) / length);
+      const double alpha = std::clamp((position - path[i]).dot(delta) /
+          delta.squaredNorm(), from, to);
+      const Eigen::Vector2d candidate = path[i] + alpha * delta;
+      const double distance = (candidate - position).squaredNorm();
+      if (distance < best) {
+        best = distance;
+        selected_arc = arc + alpha * length;
+        selected_segment = i;
+        projection = candidate;
+      }
+    }
+    arc += length;
+  }
+  if (!std::isfinite(best)) {
+    return {};
+  }
+  initialized_ = true;
+  path_id_ = path_id;
+  goal_id_ = goal_id;
+  progress_ = selected_arc;
+  previous_position_ = position;
+  std::vector<Eigen::Vector2d> remaining{projection};
+  for (std::size_t i = selected_segment + 1; i < path.size(); ++i) {
+    appendPoint(remaining, path[i]);
+  }
+  return remaining;
+}
+
+static bool cropSnapshot(
   const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2d> & path,
   const Eigen::Vector2d & position, double horizon, double margin,
-  srm27_map_core::GridSnapshot & result)
+  srm27_map_core::GridSnapshot & result, bool from_start)
 {
-  if (!map.valid() || path.size() < 2 || !position.allFinite() ||
+  if (!map.valid() || path.empty() || (!from_start && path.size() < 2) || !position.allFinite() ||
     !std::isfinite(horizon) || horizon <= 0.0 || !std::isfinite(margin) || margin <= 0.0)
   {
     return false;
   }
   std::size_t nearest = 0;
-  Eigen::Vector2d projection = position;
+  Eigen::Vector2d projection = path.front();
   double best = std::numeric_limits<double>::infinity();
   for (std::size_t i = 1; i < path.size(); ++i) {
     if (!path[i - 1].allFinite() || !path[i].allFinite()) {
@@ -88,13 +171,13 @@ bool cropPlanningSnapshot(
     const double alpha = std::clamp(
       (position - path[i - 1]).dot(delta) / delta.squaredNorm(), 0.0, 1.0);
     const Eigen::Vector2d point = path[i - 1] + alpha * delta;
-    if ((point - position).squaredNorm() < best) {
+    if (!from_start && (point - position).squaredNorm() < best) {
       best = (point - position).squaredNorm();
       projection = point;
       nearest = i;
     }
   }
-  if (!std::isfinite(best)) {
+  if ((!from_start && !std::isfinite(best)) || !projection.allFinite()) {
     return false;
   }
   Eigen::Vector2d lower = position.cwiseMin(projection);
@@ -130,6 +213,22 @@ bool cropPlanningSnapshot(
     map.originX() + x0 * map.resolution(), map.originY() + y0 * map.resolution(),
     map.resolution(), x1 - x0 + 1, y1 - y0 + 1, std::move(cells),
     map.mapVersion(), map.stamp());
+}
+
+bool cropPlanningSnapshot(
+  const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2d> & path,
+  const Eigen::Vector2d & position, double horizon, double margin,
+  srm27_map_core::GridSnapshot & result)
+{
+  return cropSnapshot(map, path, position, horizon, margin, result, false);
+}
+
+bool cropUpcomingPlanningSnapshot(
+  const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2d> & path,
+  const Eigen::Vector2d & position, double horizon, double margin,
+  srm27_map_core::GridSnapshot & result)
+{
+  return cropSnapshot(map, path, position, horizon, margin, result, true);
 }
 
 std::vector<Eigen::Vector2d> improvePathClearance(
@@ -238,6 +337,27 @@ Eigen::Vector2d forwardPathDirection(
   return direction;
 }
 
+Eigen::Vector2d upcomingPathDirection(
+  const std::vector<Eigen::Vector2d> & path, const Eigen::Vector2d & position)
+{
+  if (!position.allFinite() || path.empty() || !path.front().allFinite()) {
+    return Eigen::Vector2d::Zero();
+  }
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    if (!path[i].allFinite()) {
+      return Eigen::Vector2d::Zero();
+    }
+    if ((path[i] - path.front()).norm() <= kEpsilon) {
+      continue;
+    }
+    const Eigen::Vector2d direction = path[i] - position;
+    if (direction.norm() > kEpsilon) {
+      return direction.normalized();
+    }
+  }
+  return Eigen::Vector2d::Zero();
+}
+
 static LocalPathResult clipRoute(
   const std::vector<Eigen::Vector2d> & _path, const Eigen::Vector2d & _position,
   const srm27_map_core::Esdf2D & _esdf, const LocalPathConfig & _config, bool _path_ends_at_goal,
@@ -245,7 +365,8 @@ static LocalPathResult clipRoute(
 {
   LocalPathResult result;
   if (
-    _path.size() < 2 || !_position.allFinite() || !_esdf.valid() ||
+    _path.empty() || (!_config.path_starts_at_progress && _path.size() < 2) ||
+    !_position.allFinite() || !_esdf.valid() ||
     !std::isfinite(_config.horizon) || _config.horizon <= 0.0 ||
     !std::isfinite(_config.required_clearance) || _config.required_clearance < 0.0 ||
     !std::isfinite(_config.terminal_speed) || _config.terminal_speed < 0.0 ||
@@ -263,9 +384,10 @@ static LocalPathResult clipRoute(
   // Nearest waypoint + 1 skips a corner when the robot has not reached that waypoint yet.
   // Project onto segments instead, then retain that segment's forward endpoint.
   std::size_t segment_index = 0;
-  double best_distance = std::numeric_limits<double>::infinity();
+  double best_distance = _config.path_starts_at_progress ? 0.0 :
+    std::numeric_limits<double>::infinity();
   Eigen::Vector2d projection = _path.front();
-  for (std::size_t i = 0; i + 1 < _path.size(); ++i) {
+  for (std::size_t i = 0; !_config.path_starts_at_progress && i + 1 < _path.size(); ++i) {
     const Eigen::Vector2d delta = _path[i + 1] - _path[i];
     if (delta.squaredNorm() < kEpsilon * kEpsilon) {
       continue;

@@ -53,6 +53,7 @@
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
 #include "srm27_minco_pipeline/localization_gate.hpp"
+#include "srm27_minco_pipeline/local_path.hpp"
 #include "srm27_passage/passage_executor.hpp"
 
 namespace srm27_minco_controller
@@ -335,6 +336,8 @@ private:
   nav_msgs::msg::Path raw_path_{};
   bool has_raw_path_{false};
   std::vector<Eigen::Vector2d> planning_path_{};
+  srm27_minco_pipeline::PathProgressTracker path_progress_;
+  std::uint64_t route_geometry_id_{0};
   bool has_planning_path_{false};
   std::string path_source_frame_{};
   std::uint64_t path_version_{0};

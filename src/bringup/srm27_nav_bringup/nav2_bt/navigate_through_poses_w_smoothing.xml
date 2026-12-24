@@ -9,7 +9,7 @@
         MinimumSnap 平滑后交给控制器的是连续曲线；SmoothPath 失败时 MinimumSnapSmoother 的
         fallback_to_resampled 会返回加密折线，FollowPath 不缺前视点。
 
-     2) RateController 3.0 -> 0.2 Hz：SmoothPath 耗时 ~0.6 s，1 Hz 重规划会把
+     2) 无过点时全局重规划为 0.2 Hz，过点后立即安排规划。SmoothPath 耗时 ~0.6 s，1 Hz 重规划会把
         {smoothed_path} 每秒覆盖一次、FollowPath 随之重置，progress checker 开不满
         窗口（与 navigate_to_pose_w_smoothing.xml 2026-11-16 实测同因）。
         局部避障不受影响：MINCO 本地 10 Hz 重规划。
@@ -28,17 +28,15 @@
         <RemovePassedGoalsByRoute input_goals="{goals}"
                                   output_goals="{goals}"
                                   route_request="{route_request}"
-                                  radius="0.50"
-                                  approach_radius="0.50"
-                                  route_margin="0.30"
+                                  radius="0.40"
                                   keep_last="true"/>
-        <RateController hz="0.2">
+        <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="0.2">
           <ReactiveFallback name="PlanUnlessPassageCommitted">
             <PassageCommitted goals="{route_request}" path="{smoothed_path}"/>
             <Sequence name="PlanAndSmooth">
               <RecoveryNode name="ComputePathThroughPoses"
                             number_of_retries="3">
-                <ComputePathThroughPoses goals="{goals}"
+                <ComputePathThroughPoses goals="{planning_goals}"
                                          path="{path}"
                                          planner_id="GridBased"/>
                 <ClearEntireCostmap name="ClearGlobalCostmap-Context"
@@ -59,11 +57,12 @@
               <Fallback name="PreserveTurnDirection">
                 <KeepRouteOnDetour request="{route_request}" goals="{goals}"
                                    active="{smoothed_path}" candidate="{candidate_path}"/>
-                <SetBlackboard value="{candidate_path}" output_key="smoothed_path"/>
+                <CommitRoutePath goals="{goals}" planning_goals="{planning_goals}"
+                                 candidate="{candidate_path}" path="{smoothed_path}"/>
               </Fallback>
             </Sequence>
           </ReactiveFallback>
-        </RateController>
+        </ReplanOnGoalUpdate>
         <RecoveryNode name="FollowPath"
                       number_of_retries="10">
           <FollowPath path="{smoothed_path}"
@@ -71,6 +70,7 @@
           <ClearEntireCostmap name="ClearLocalCostmap-Context"
                               service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
+        <AllIntermediateGoalsReached goals="{goals}"/>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
