@@ -80,12 +80,37 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     if isinstance(plugin_libs, list) and "srm27_passage_bt_nodes" not in plugin_libs:
         plugin_libs.append("srm27_passage_bt_nodes")
 
+    planner = config["planner_server"]["ros__parameters"]["GridBased"]
     safety = follow["safety"]
     # 通道装配沿用配置的导航半径，不按 CAD 外接圆抬高。
     safety["use_center_space_costmap"] = True
+    # 洞哨 passage 姿态的横向包络是按压低后的 CAD 截面计算的。
+    # fakeyaw 公共参数里的 0.388 m + 0.06 m 余量适用于开阔场地，
+    # 放进半宽约 0.35 m 的门洞会让 MINCO 先验净空阈值大于洞内真实余量，
+    # 规划器因此在门洞中反复报 validation_failed。这里仅对 passage 姿态
+    # 使用压低截面的硬包络，控制器仍用 passage.half_size 做扫掠碰撞检查。
+    dongshao_passage = (
+        "dongshao" in geometry and geometry.get("dongshao", {}).get("mode") == "passage"
+    )
+    if dongshao_passage:
+        passage_half_width = min(half_size)
+        safety["robot_radius"] = min(
+            float(safety.get("robot_radius", passage_half_width)), passage_half_width - 0.1015)
+        safety["clearance_margin"] = 0.0
+        # The generic open-space optimizer margin (0.15 m in fakeyaw) makes
+        # the passage objective infeasible even when the hard swept footprint
+        # has valid clearance. Keep a small numerical cushion here. The hard
+        # validator and passage executor still enforce the actual footprint.
+        minco = follow.setdefault("minco", {})
+        minco["optimization_clearance_margin"] = min(
+            float(minco.get("optimization_clearance_margin", 0.02)), 0.02)
+        # Slow only the passage trajectory so the optimizer does not cut the
+        # entrance corner at the global 3 m/s cap. The global limits remain 3/10.
+        planner_limits = planner.setdefault("limits", {})
+        planner_limits["max_linear_speed"] = min(
+            float(planner_limits.get("max_linear_speed", 3.0)), 1.5)
     circle = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
     config["planner_server"]["ros__parameters"]["passage_model"] = list(model)
-    planner = config["planner_server"]["ros__parameters"]["GridBased"]
     if planner.get("plugin") == "srm27_minco_planner::MincoPlanner":
         planner.setdefault("safety", {})["use_center_space_costmap"] = True
     obstacle_intensity = 0.03
@@ -94,6 +119,10 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         if name == "local_costmap" and "update_rate" in geometry.get("lidar", {}):
             costmap["update_frequency"] = max(
                 costmap["update_frequency"], float(geometry["lidar"]["update_rate"]))
+        # Keep the broad costmap footprint for ordinary obstacle avoidance.  The
+        # passage-specific reduction above is consumed by MINCO validation and
+        # the passage executor's rectangular sweep, while shrinking the costmap
+        # footprint would make the static map lose its normal obstacle margin.
         costmap["robot_radius"] = max(circle, costmap["robot_radius"])
         if "intensity_voxel_layer" in costmap:
             voxel = costmap["intensity_voxel_layer"]

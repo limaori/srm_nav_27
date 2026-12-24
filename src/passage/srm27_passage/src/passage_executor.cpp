@@ -1087,10 +1087,15 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool velocity_unsafe = input.velocity.norm() >= 0.04 && !safe(input.velocity, true);
   if (velocity_unsafe || !selection) {
     const double blocked_side = normal.dot(obstacle - footprint_center);
+    // The static passage wall is intentionally represented in the lethal grid so
+    // that the global planner cannot cut through it.  During traversal the
+    // footprint sweep therefore sees the wall edge again while the robot is
+    // already centred in the lane.  Treat that edge as a grazing wall and keep
+    // the axial command flowing.  A separately observed object remains a hard
+    // stop, which preserves dynamic-obstacle braking inside a tunnel.
     const bool side_wall_grazing =
-      velocity_unsafe && selection && current_phase == PassagePhase::traverse &&
-      std::abs(blocked_side) >= 0.75 * half_size.y() &&
-      std::copysign(1.0, blocked_side) * normal.dot(*selection) <= 1e-3 &&
+      velocity_unsafe && current_phase == PassagePhase::traverse &&
+      !isolated_live_obstacle && std::abs(blocked_side) >= 0.75 * half_size.y() &&
       std::abs(lateral_error) <= 0.08;
     // 入口对齐期平滑重导向：
     // 1) 入口外斜切时，若执行反应窗口内无碰，且新安全速度已验证完整无碰并正在减速/对中，直接平滑转向；
@@ -1110,7 +1115,14 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       (safe(0.5 * (input.velocity + *selection), true) ||
        (reaction_window_clear && (along < align_entry - 0.05 || opposite_wall_overshoot)));
     if (side_wall_grazing || align_smooth_redirect) {
-      desired = *selection;
+      if (selection) {
+        desired = *selection;
+      } else if (side_wall_grazing) {
+        // Keep a bounded forward crawl when only the already-modelled side wall
+        // rejects the swept footprint.  The lane-centre and lateral-error tests
+        // above prevent this branch from bypassing a centred obstacle.
+        desired = direction * expected_longitudinal * axis;
+      }
     } else {
       std::optional<Eigen::Vector2d> align_centering;
       if (
