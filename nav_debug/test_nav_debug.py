@@ -137,7 +137,7 @@ class LaunchModelTests(unittest.TestCase):
         self.assertIsNotNone(profile)
         self.assertEqual([node.tag for node in profile], ['SubTree', 'PublishRotationCmd'])
         self.assertEqual(profile[0].get('ID'), 'Sub_DevPassageCoordinate')
-        self.assertEqual(profile[1].get('spin_speed'), '-1.0')
+        self.assertEqual(profile[1].get('spin_speed'), '-2.5')
         self.assertEqual(profile[1].get('spin_mode'), 'TEST_CONSTANT_SPIN')
         self.assertEqual(profile[1].get('topic_name'), 'rotation_cmd')
         self.assertNotIn('nav_action_', ET.tostring(tree, encoding='unicode'))

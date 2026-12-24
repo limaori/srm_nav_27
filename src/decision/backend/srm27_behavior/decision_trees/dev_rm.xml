@@ -90,7 +90,7 @@
        只用于空场或仿真标定，禁止在正式比赛选择。
 
          test_chassis_spin :
-           启动后持续以 -1.0 rad/s 自转，导航中、到点、无目标、取消/失败均保持。
+           启动后持续以 -2.5 rad/s 自转，导航中、到点、无目标、取消/失败均保持。
            过洞协调仍优先抑制自转，停止导航或急停仍可停止运动。
 
        目标请用 RViz “Nav2 Goal” 或其他节点直接发给 navigate_to_pose；
@@ -121,7 +121,7 @@
         <Fallback name="TestSpinProfile">
           <SubTree ID="Sub_DevPassageCoordinate" _autoremap="true"/>
           <PublishRotationCmd _successIf="@dry_run"
-                              spin_speed="-1.0"
+                              spin_speed="-2.5"
                               spin_mode="TEST_CONSTANT_SPIN"
                               topic_name="rotation_cmd"/>
         </Fallback>

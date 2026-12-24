@@ -1823,9 +1823,8 @@ function launchConfig() {
     if (omni && plannerSelect.value === 'yastar') plannerSelect.value = 'theta_star';
     const smootherSelect = form.elements.plannerBackend;
     const noSmootherOption = smootherSelect.querySelector('option[value="none"]');
-    if (noSmootherOption) noSmootherOption.disabled = !sim;
-    if (!sim && smootherSelect.value === 'none') smootherSelect.value = 'minimum_snap';
-    smootherSelect.title = sim ? '' : '实车参数文件固定使用 Minimum Snap';
+    if (noSmootherOption) noSmootherOption.disabled = false;
+    smootherSelect.title = '';
     const mapSelect = form.elements.map;
     const mapOptions = launchApi.options;
     const mapValues = mapOptions

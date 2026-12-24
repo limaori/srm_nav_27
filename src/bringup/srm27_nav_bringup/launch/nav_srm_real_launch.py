@@ -314,8 +314,9 @@ class RealPlannerParams(RewrittenYaml):
     def perform(self, context):
         path = super().perform(context)
         use_yastar = _as_bool(LaunchConfiguration("use_yastar_planner").perform(context))
+        use_minisnap = _as_bool(LaunchConfiguration("use_minisnap_smoother").perform(context))
         profile = LaunchConfiguration("passage_profile", default="").perform(context)
-        if not use_yastar and not profile:
+        if not use_yastar and use_minisnap and not profile:
             return path
 
         with open(path, encoding="utf-8") as stream:
@@ -353,15 +354,21 @@ class RealPlannerParams(RewrittenYaml):
                 raise RuntimeError("YAstar 需要单一 GridBased 规划器")
             existing = planner.get("GridBased") or {}
             if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
-                if not profile:
+                if not profile and use_minisnap:
                     return path
             else:
                 merged = dict(REAL_YASTAR_OVERRIDE)
                 if existing.get("plugin") == REAL_YASTAR_OVERRIDE["plugin"]:
                     merged.update(existing)
-                if merged == existing and not profile:
+                if merged == existing and not profile and use_minisnap:
                     return path
                 planner["GridBased"] = merged
+        if not use_minisnap:
+            bt = config.get("bt_navigator", {}).get("ros__parameters", {})
+            bt["default_nav_to_pose_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_replanning_and_recovery.xml")
+            bt["default_nav_through_poses_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml")
         if profile:
             configure_passage_goal_recovery(config)
         # 需要合并时写临时文件，源文件保持只读：launch 不应修改仓库里的配置。
@@ -693,6 +700,14 @@ def generate_launch_description():
             default_value="False",
             choices=["True", "False"],
             description="Use srm27_nav_planner::YAstarGlobalPlanner as the GridBased global planner",
+        )
+    )
+    ld.add_action(
+        DeclareLaunchArgument(
+            "use_minisnap_smoother",
+            default_value="True",
+            choices=["True", "False"],
+            description="是否启用 MinimumSnap 路径平滑器；False 时使用不含 SmoothPath 的行为树",
         )
     )
     ld.add_action(

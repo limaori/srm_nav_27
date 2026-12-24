@@ -768,8 +768,6 @@ def validate(c):
     planner = clean(c.get("planner_frontend"), "yastar")
     if planner not in PLANNERS: raise ValueError("规划前端不支持")
     if clean(c.get("planner_backend"), "minimum_snap") not in SMOOTHERS: raise ValueError("规划后端不支持")
-    if mode == "real" and clean(c.get("planner_backend"), "minimum_snap") == "none":
-        raise ValueError("实车参数文件固定使用 Minimum Snap，不能关闭路径平滑器")
     controller = clean(c.get("controller"), "minco_mpc")
     if controller not in CONTROLLERS: raise ValueError("控制器不支持")
     if mode == "sim" and controller == "pid_pursuit":

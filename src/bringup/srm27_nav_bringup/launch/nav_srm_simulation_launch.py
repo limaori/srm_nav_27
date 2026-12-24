@@ -704,6 +704,13 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 bt[key] = scene_bt.get(
                     key, "$(find-pkg-share srm27_nav_bringup)/nav2_bt/" + filename)
 
+        if not use_minisnap:
+            bt = config.setdefault("bt_navigator", {}).setdefault("ros__parameters", {})
+            bt["default_nav_to_pose_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_replanning_and_recovery.xml")
+            bt["default_nav_through_poses_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml")
+
         if scene_config.get("passage_model"):
             configure_passage_goal_recovery(config)
         _align_truth_costmap_grid(config, context.launch_configurations)

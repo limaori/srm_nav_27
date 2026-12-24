@@ -337,6 +337,7 @@ USE_CHASSIS="${USE_CHASSIS:-1}"
 USE_JOY="${USE_JOY:-0}"
 USE_COMPOSITION="${USE_COMPOSITION:-1}"
 USE_VELOCITY_SMOOTHER="${USE_VELOCITY_SMOOTHER:-1}"
+USE_MINISNAP_SMOOTHER="${USE_MINISNAP_SMOOTHER:-1}"
 # fake_vel_transform 的默认值取决于控制器: Omni 沿用旧链路 (启用 legacy), MINCO 迁移链
 # **必须**启用 nav_se2 (它就是链路的一部分)。这里先记住"环境变量有没有显式给过", 解析
 # 参数文件之后再定默认值 —— 与定位方式的 MODE_GIVEN 是同一个思路。
@@ -772,14 +773,12 @@ while [ $# -gt 0 ]; do
     --no-yastar-planner) USE_YASTAR_PLANNER=0; YASTAR_CLI_GIVEN=1; shift ;;
     # 兼容旧命令：等价于 --yastar-planner（2026-11-24 插件改名后的过渡入口）。
     --tdt-planner)    USE_YASTAR_PLANNER=1; YASTAR_CLI_GIVEN=1; shift ;;
-    # 参数面与仿真脚本对齐：实车默认参数已固定使用 MinimumSnap 平滑器，
-    # 这两个开关只用于提示，不改变链路（仿真/实车共用同一套 start_* 习惯）。
+    # 参数面与仿真脚本对齐，允许调试台选择关闭 MinimumSnap 路径平滑器。
     --minisnap-smoother)
-      echo "[提示] 实车默认参数已使用 srm27_nav_smoother::MinimumSnapSmoother（无需开关）。" >&2
+      USE_MINISNAP_SMOOTHER=1
       shift ;;
     --no-minisnap-smoother)
-      echo "[警告] 实车没有 SimpleSmoother 的正式参数文件：忽略 --no-minisnap-smoother，" >&2
-      echo "[警告] 平滑器仍为 srm27_nav_smoother::MinimumSnapSmoother。" >&2
+      USE_MINISNAP_SMOOTHER=0
       shift ;;
     --map-to-odom)
       MAP_TO_ODOM_X="${2:?--map-to-odom 需要 X Y YAW}"
@@ -1309,6 +1308,7 @@ LIO_ARG="$(bool_arg "$LIO_ON")"
 COMPOSITION_ARG="$(bool_arg "$USE_COMPOSITION")"
 RVIZ_ARG="$(bool_arg "$USE_RVIZ")"
 SMOOTHER_ARG="$(bool_arg "$USE_VELOCITY_SMOOTHER")"
+MINISNAP_ARG="$(bool_arg "$USE_MINISNAP_SMOOTHER")"
 
 case "$LOG_LEVEL" in
   debug|info|warn|error|fatal) ;;
@@ -2041,6 +2041,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     NAV_CMD="$NAV_CMD gimbal_joint_topic:=$(q "$GIMBAL_JOINT_TOPIC")"
   fi
   NAV_CMD="$NAV_CMD use_velocity_smoother:=$SMOOTHER_ARG"
+  NAV_CMD="$NAV_CMD use_minisnap_smoother:=$MINISNAP_ARG"
   NAV_CMD="$NAV_CMD cmd_vel_nav_topic:=$CMD_VEL_NAV_TOPIC"
   NAV_CMD="$NAV_CMD yaw_mode:=$YAW_MODE"
   NAV_CMD="$NAV_CMD map_to_odom_x:=$MAP_TO_ODOM_X"
@@ -2067,6 +2068,7 @@ else
   NAV_CMD="$NAV_CMD use_respawn:=false"
   NAV_CMD="$NAV_CMD use_fake_vel_transform:=$FAKE_ARG"
   NAV_CMD="$NAV_CMD use_velocity_smoother:=$SMOOTHER_ARG"
+  NAV_CMD="$NAV_CMD use_minisnap_smoother:=$MINISNAP_ARG"
   NAV_CMD="$NAV_CMD cmd_vel_nav_topic:=$CMD_VEL_NAV_TOPIC"
   NAV_CMD="$NAV_CMD map_to_odom_x:=$MAP_TO_ODOM_X"
   NAV_CMD="$NAV_CMD map_to_odom_y:=$MAP_TO_ODOM_Y"

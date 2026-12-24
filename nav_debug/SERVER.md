@@ -15,7 +15,7 @@
 **先验约束不是后端启动开关。** 默认不开先验。现有 2027 官方仿真先验包对应 COS；老哨兵须使用按自身高度生成的地图包。详见[车模和定位](../docs/architecture/launch_matrix.md)。
 
 支持仿真/实车建图与导航、Gazebo 真值或 LIO 定位、ZLIO/Point-LIO、small_gicp/Z-Localization backend、
-YAstar/Theta*、路径平滑器（Minimum Snap 可选；实车参数文件固定使用 Minimum Snap）、MINCO+MPC 和实车
+YAstar/Theta*、路径平滑器（Minimum Snap 或不使用，仿真和实车均可选）、MINCO+MPC 和实车
 PID Pursuit（项目实际 `--controller omni`）。实车默认不启动底盘，启动前有二次确认；停止按钮只清理本次
 启动对应的模式并执行项目停止入口。
 
