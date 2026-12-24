@@ -13,7 +13,10 @@ OBSTACLES=[
 rng=random.Random(20271225)
 
 def run(args, timeout=4):
-    return subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    try:
+        return subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return None
 
 def spawn(name,x,y):
     run(['ros2','run','ros_gz_sim','create','-string',SDF,'-name',name,'-x',str(x),'-y',str(y),'-z','0.02'])
