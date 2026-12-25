@@ -1043,16 +1043,28 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     return out;
   }
 
+  // The same full-footprint rotation sweep is queried both for the heading
+  // request and, on a blocked align command, for the recenter fallback below.
+  // It depends only on this control cycle's pose/map snapshot, so evaluate it
+  // at most once per cycle. Repeating dozens of angle samples here can push a
+  // 50 Hz controller cycle over its 20 ms deadline exactly when the robot is
+  // already waiting at a narrow entrance.
+  std::optional<bool> rotation_clear_cache;
   const auto rotation_clear = [&]() {
+    if (rotation_clear_cache) {
+      return *rotation_clear_cache;
+    }
     const int samples = std::max(1, static_cast<int>(std::ceil(std::abs(yaw_error) / 0.04)));
     const Eigen::Vector2d padded = half_size_.array() + 0.014;
     for (int i = 0; i <= samples; ++i) {
       const Eigen::Vector2d heading_vec = Eigen::Rotation2Dd(-yaw_error * i / samples) * body_axis;
       if (!sweep(Eigen::Vector2d::Zero(), heading_vec, padded, false)) {
-        return false;
+        rotation_clear_cache = false;
+        return *rotation_clear_cache;
       }
     }
-    return true;
+    rotation_clear_cache = true;
+    return *rotation_clear_cache;
   };
   const bool can_turn = (std::abs(yaw_error) <= 0.06 && forward_clear) || rotation_clear();
   // 旋转受阻时下发当前航向让下位机制动停旋保姿，绝不向墙体硬转。
