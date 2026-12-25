@@ -156,6 +156,7 @@ void IntensityVoxelLayer::matchSize()
     std::abs(hold_resolution_ - resolution_) > 1.0e-12)
   {
     last_seen_.clear();
+    held_bounds_.clear();
     cell_offset_x_ = 0;
     cell_offset_y_ = 0;
     hold_size_x_ = size_x_;
@@ -189,6 +190,7 @@ void IntensityVoxelLayer::enforceHoldCap()
     hold_cap_warned_ = true;
   }
   last_seen_.clear();
+  held_bounds_.clear();
 }
 
 std::uint64_t IntensityVoxelLayer::cellKey(long _ix, long _iy)
@@ -273,8 +275,10 @@ void IntensityVoxelLayer::updateBounds(
   const bool keep_history = hold_time_ > 0.0 && costmap_ != nullptr;
   if (!keep_history) {
     last_seen_.clear();
+    held_bounds_.clear();
   } else if (std::abs(hold_resolution_ - resolution_) > 1.0e-12) {
     last_seen_.clear();
+    held_bounds_.clear();
     hold_resolution_ = resolution_;
   }
 
@@ -409,8 +413,12 @@ void IntensityVoxelLayer::updateBounds(
           }
           if (!in_footprint) {
             // 记"世界格"，而不是图层格：滚动窗口移动后图层格会整体平移。
-            last_seen_[cellKey(cell_offset_x_ + static_cast<long>(mx),
-                               cell_offset_y_ + static_cast<long>(my))] = now;
+            const auto key = cellKey(cell_offset_x_ + static_cast<long>(mx),
+                                     cell_offset_y_ + static_cast<long>(my));
+            last_seen_[key] = now;
+            if (retain_point_bounds_) {
+              held_bounds_[key] = observed_bounds_.at(getIndex(mx, my));
+            }
           }
         }
       }
@@ -421,6 +429,7 @@ void IntensityVoxelLayer::updateBounds(
     // 1) 超过 hold_time 没再被观测到的格作废（这就是"残影"的寿命）。
     for (auto it = last_seen_.begin(); it != last_seen_.end();) {
       if (now < it->second || now - it->second > hold_time_) {
+        held_bounds_.erase(it->first);
         it = last_seen_.erase(it);
       } else {
         ++it;
@@ -447,6 +456,17 @@ void IntensityVoxelLayer::updateBounds(
       }
       costmap_[getIndex(static_cast<unsigned int>(mx), static_cast<unsigned int>(my))] =
         LETHAL_OBSTACLE;
+      const auto bounds = held_bounds_.find(entry.first);
+      if (bounds != held_bounds_.end()) {
+        const auto index = getIndex(static_cast<unsigned int>(mx), static_cast<unsigned int>(my));
+        auto [it, inserted] = observed_bounds_.try_emplace(index, bounds->second);
+        if (!inserted) {
+          for (int k = 0; k < 4; ++k) {
+            it->second[k] = k < 2 ? std::min(it->second[k], bounds->second[k]) :
+                                   std::max(it->second[k], bounds->second[k]);
+          }
+        }
+      }
       touch(wx, wy, &current_min_x, &current_min_y, &current_max_x, &current_max_y);
     }
 

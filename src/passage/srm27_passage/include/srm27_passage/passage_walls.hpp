@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <optional>
 
 #include <Eigen/Core>
@@ -29,7 +30,8 @@ template<typename Grid>
 WallSection detectSideWalls(
   const Grid & grid, const Eigen::Vector2d & center,
   const Eigen::Vector2d & axis, double half_width, double half_body,
-  double registration_range, unsigned char occupied, double section_offset)
+  double registration_range, unsigned char occupied, double section_offset,
+  const std::function<const std::array<double, 4> *(unsigned int, unsigned int)> & bounds = {})
 {
   const Eigen::Vector2d normal(-axis.y(), axis.x());
   const double step = grid.getResolution() * 0.5;
@@ -53,6 +55,16 @@ WallSection detectSideWalls(
           const double cell_extent = 0.5 * grid.getResolution() * normal.cwiseAbs().sum();
           const auto k = side > 0 ? 1 : 0;
           walls[k] = side * normal.dot(Eigen::Vector2d(x, y) - center) - cell_extent;
+          // 栅格内边缘有最多一格量化偏差。配准使用实际标障点的保守内边界，
+          // 避免一侧先验与实时栅格错开后把中线推向另一侧墙。
+          const auto * points = bounds ? bounds(i, j) : nullptr;
+          if (points) {
+            const Eigen::Vector2d outward = side * normal;
+            const Eigen::Vector2d nearest(
+              (*points)[outward.x() >= 0.0 ? 0 : 2],
+              (*points)[outward.y() >= 0.0 ? 1 : 3]);
+            walls[k] = outward.dot(nearest - center);
+          }
           ranges[k][returns[k]++] = walls[k];
           break;
         }

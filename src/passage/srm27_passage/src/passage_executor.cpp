@@ -741,12 +741,22 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
         if (std::abs(s - sl.x()) > 3.6) {
           break;
         }
-        const auto prior = detectSideWalls(
+        auto prior = detectSideWalls(
           *prior_grid, lane.point(s), lane.axis, lane.half_width, half_size_.y(),
           grid->getResolution(), nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
+        if (static_half_width_ > 0.0) {
+          // 几何标定比先验栅格的内边缘精确，仅替换实际检测到的侧壁。
+          for (auto & face : prior.face) {
+            if (face) {face = static_half_width_;}
+          }
+          if (prior.pair) {prior.pair = SideWalls{0.0, 2.0 * static_half_width_, 0.0};}
+        }
         const auto live = detectSideWalls(
           *observed_grid, wall_center + (s - sample_s) * axis, axis, lane.half_width,
-          half_size_.y(), registration_range, nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
+          half_size_.y(), registration_range, nav2_costmap_2d::LETHAL_OBSTACLE, section_offset,
+          [lidar_layer](unsigned int x, unsigned int y) {
+            return lidar_layer ? lidar_layer->observedBounds(x, y) : nullptr;
+          });
         const auto candidate =
           matchSideWalls(prior, live, 2.0 * grid->getResolution(), registration_range);
         if (candidate && (!match || !candidate->single_wall)) {
@@ -1087,6 +1097,15 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool velocity_unsafe = input.velocity.norm() >= 0.04 && !safe(input.velocity, true);
   if (velocity_unsafe || !selection) {
     const double blocked_side = normal.dot(obstacle - footprint_center);
+    RCLCPP_INFO_THROTTLE(
+      node->get_logger(), *node->get_clock(), 1000,
+      "通道扫掠诊断 phase=%u along=%.3f lateral=%.3f vel=(%.3f, %.3f) "
+      "expected=%.3f selection=%d forward_clear=%d grid=%s obstacle=(%.3f, %.3f) "
+      "blocked_side=%.3f isolated_live=%d registered=%d map_bias=%d",
+      static_cast<unsigned>(phaseToMsg(current_phase)), along, lateral_error, input.velocity.x(),
+      input.velocity.y(), expected_longitudinal, selection ? 1 : 0, forward_clear ? 1 : 0,
+      blocking_grid, obstacle.x(), obstacle.y(), blocked_side, isolated_live_obstacle ? 1 : 0,
+      registered ? 1 : 0, map_bias ? 1 : 0);
     // The static passage wall is intentionally represented in the lethal grid so
     // that the global planner cannot cut through it.  During traversal the
     // footprint sweep therefore sees the wall edge again while the robot is
@@ -1094,7 +1113,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     // the axial command flowing.  A separately observed object remains a hard
     // stop, which preserves dynamic-obstacle braking inside a tunnel.
     const bool side_wall_grazing =
-      velocity_unsafe && current_phase == PassagePhase::traverse &&
+      velocity_unsafe && selection && current_phase == PassagePhase::traverse &&
       !isolated_live_obstacle && std::abs(blocked_side) >= 0.75 * half_size.y() &&
       std::abs(lateral_error) <= 0.08;
     // 入口对齐期平滑重导向：
@@ -1115,14 +1134,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       (safe(0.5 * (input.velocity + *selection), true) ||
        (reaction_window_clear && (along < align_entry - 0.05 || opposite_wall_overshoot)));
     if (side_wall_grazing || align_smooth_redirect) {
-      if (selection) {
-        desired = *selection;
-      } else if (side_wall_grazing) {
-        // Keep a bounded forward crawl when only the already-modelled side wall
-        // rejects the swept footprint.  The lane-centre and lateral-error tests
-        // above prevent this branch from bypassing a centred obstacle.
-        desired = direction * expected_longitudinal * axis;
-      }
+      desired = *selection;
     } else {
       std::optional<Eigen::Vector2d> align_centering;
       if (

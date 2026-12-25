@@ -227,6 +227,15 @@ class MincoPlannerParams(RewrittenYaml):
         ):
             if key in follow:
                 grid[key] = copy.deepcopy(follow[key])
+        # Passage geometry is assembled by the simulation launch before this
+        # MINCO wrapper runs. Keep the general speed profile in speed_limits.yaml,
+        # then apply the passage-only approach cap here so it reaches the actual
+        # GridBased planner without creating a conflicting FollowPath limit.
+        if planner.get("passage_model"):
+            grid_limits = grid.setdefault("limits", {})
+            grid_limits["max_linear_speed"] = min(
+                float(grid_limits.get("max_linear_speed", 3.0)),
+                1.5)
         # Keep legacy YAML input compatible, but expose optimizer parameters
         # only on the planning node in the generated runtime configuration.
         minco = copy.deepcopy(follow.pop("minco", {}))

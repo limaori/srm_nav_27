@@ -33,13 +33,15 @@ def _load_rewriter():
 
 
 def rewrite(tmp_path, source=None, plugin="srm27_nav_planner::YAstarGlobalPlanner", yastar=None,
-            minco=None, opt_frequency=None):
+            minco=None, opt_frequency=None, limits=None, passage_model=None):
     follow = {
         "plugin": "srm27_minco_controller::MincoMpcController",
         "minco": {"w_reference": 17.0, "min_piece_duration": 0.07},
         "safety": {"robot_radius": 0.433, "clearance_margin": 0.02,
                    "use_center_space_costmap": True},
     }
+    if limits is not None:
+        follow["limits"] = limits
     if source is not None:
         follow["trajectory_source"] = source
     config = {
@@ -50,6 +52,8 @@ def rewrite(tmp_path, source=None, plugin="srm27_nav_planner::YAstarGlobalPlanne
     }
     if opt_frequency is not None:
         config["planner_server"]["ros__parameters"]["MincoPlanner"]["opt_frequency"] = opt_frequency
+    if passage_model is not None:
+        config["planner_server"]["ros__parameters"]["passage_model"] = passage_model
     path = tmp_path / "params.yaml"
     path.write_text(yaml.safe_dump(config))
     _load_rewriter()(path).perform(SimpleNamespace(launch_configurations={}))
@@ -201,6 +205,17 @@ def test_planner_frequency_uses_scene_override_or_legacy_default():
         with tempfile.TemporaryDirectory() as directory:
             config = rewrite(Path(directory), opt_frequency=requested)
         assert config["planner_server"]["ros__parameters"]["GridBased"]["opt_frequency"] == expected
+
+
+def test_passage_speed_cap_survives_minco_runtime_rewrite():
+    with tempfile.TemporaryDirectory() as directory:
+        config = rewrite(Path(directory), passage_model=[2.55, 7.76, 5.05, 7.76,
+                                                         0.35, 0.38856, 2.11144,
+                                                         1.075, 1.425])
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    planner = config["planner_server"]["ros__parameters"]["GridBased"]
+    assert planner["limits"]["max_linear_speed"] == 1.5
+    assert "limits" not in follow
 
 
 def test_controller_has_no_planning_worker():

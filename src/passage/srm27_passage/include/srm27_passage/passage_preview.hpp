@@ -104,8 +104,8 @@ inline Eigen::Vector2d pathPoint(const geometry_msgs::msg::PoseStamped & pose)
   return {pose.pose.position.x, pose.pose.position.y};
 }
 
-// 判断车体是否已进入过洞锁存区：侧壁之前采用随距离张开的入口漏斗，消除斜前方靠近洞口时
-// MINCO 净空截断与通道未接管之间的交接死区；进入侧壁范围后严格收紧到通道半宽，避免隔墙误锁存。
+// 判断车体是否已进入过洞锁存区。侧壁之前只保留有限的入口漏斗，避免在仍有较大横向误差时
+// 过早接管通道控制。过早锁存会让横向归中和轴向扫掠同时生效，容易在第二个洞前出现制动停顿。
 inline bool shouldLatchPassage(
   double along, double lateral_offset, double wall_entry, double lane_half_width,
   double approach_distance)
@@ -116,8 +116,8 @@ inline bool shouldLatchPassage(
   }
   double lateral_limit = lane_half_width;
   if (entry_gap >= -0.05) {
-    lateral_limit =
-      lane_half_width + std::min(0.90, 0.20 + 0.75 * std::max(0.0, entry_gap));
+    lateral_limit = lane_half_width +
+      std::min(0.55, 0.12 + 0.30 * std::max(0.0, entry_gap));
   }
   return std::abs(lateral_offset) <= lateral_limit;
 }

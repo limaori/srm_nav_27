@@ -96,7 +96,9 @@ void MincoPlanner::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
-  costmap_config.occupied_cost_threshold = esdf_footprint_offset_ > 0.0 ? 252 : 253;
+  // 与控制器保持同一障碍语义：机器人半径由 ESDF footprint offset 计入，
+  // 这里只把致命原始障碍作为距离场种子，避免 253 膨胀带封死过洞中心线。
+  costmap_config.occupied_cost_threshold = 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw std::runtime_error("MincoPlanner: costmap adapter: " + reason);
   }

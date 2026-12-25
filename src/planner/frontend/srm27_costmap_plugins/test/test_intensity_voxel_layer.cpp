@@ -94,6 +94,7 @@ protected:
        rclcpp::Parameter("terrain.ground_relative_height", ground_relative_height),
        rclcpp::Parameter("terrain.min_obstacle_points", _min_points),
        rclcpp::Parameter("terrain.self_filter_radius", _self_filter_radius),
+       rclcpp::Parameter("terrain.retain_point_bounds", true),
        rclcpp::Parameter("terrain.hold_time", _hold_time)});
     node_ = std::make_shared<nav2_util::LifecycleNode>("intensity_layer_test", "", options);
     tf_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
@@ -383,4 +384,20 @@ TEST_F(IntensityVoxelLayerTest, SelfFilterRadiusZeroKeepsOldBehaviour)
   observe(0.35, 0.0);
   map_->updateMap(0, 0, 0);
   EXPECT_EQ(cost(0.35, 0.0), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, HeldPointBoundsFollowRollingCells)
+{
+  configure(true, false, 1.0);
+  observe(1.03F, 1.07F);
+  map_->updateMap(0.0, 0.0, 0.0);
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(0.4, 0.3, 0.0);
+  unsigned int x, y;
+  ASSERT_TRUE(layer_->worldToMap(1.03, 1.07, x, y));
+  const auto * bounds = layer_->observedBounds(x, y);
+  ASSERT_NE(bounds, nullptr);
+  EXPECT_NEAR((*bounds)[0], 1.03, 1e-5);
+  EXPECT_NEAR((*bounds)[1], 1.07, 1e-5);
+  EXPECT_EQ(layer_->getCost(x, y), nav2_costmap_2d::LETHAL_OBSTACLE);
 }

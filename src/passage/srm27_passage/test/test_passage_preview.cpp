@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <gtest/gtest.h>
+#include "nav2_costmap_2d/costmap_2d.hpp"
 
 #include <initializer_list>
 #include <utility>
@@ -145,16 +146,18 @@ TEST(PassageFootprint, RearSideOverlapAllowsForwardSeparationButBlocksFrontOrLat
     increasingSeparation({0.05, 0.305}, tilted_axis, body, {0.0, -0.06}, half_cell, corner_cut));
 }
 
-TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWalls)
+TEST(PassageLatch, EntryFunnelRejectsPrematureWideOffsetAndTracksLaneEntry)
 {
   constexpr double wall_entry = 0.0;
   constexpr double half_width = 0.35;
   constexpr double approach = 1.10;
   EXPECT_TRUE(shouldLatchPassage(-0.30, -0.45, wall_entry, half_width, approach));
-  EXPECT_TRUE(shouldLatchPassage(0.0, 0.52, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(0.0, 0.52, wall_entry, half_width, approach));
   EXPECT_TRUE(shouldLatchPassage(-0.86, 0.57, wall_entry, half_width, approach));
   EXPECT_TRUE(shouldLatchPassage(-1.00, -0.45, wall_entry, half_width, approach));
   EXPECT_FALSE(shouldLatchPassage(-0.30, -0.80, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(-0.82, -1.18, wall_entry, half_width, approach));
+  EXPECT_FALSE(shouldLatchPassage(-0.30, -1.30, wall_entry, half_width, approach));
   EXPECT_FALSE(shouldLatchPassage(-1.20, 0.0, wall_entry, half_width, approach));
   EXPECT_FALSE(shouldLatchPassage(0.20, -0.45, wall_entry, half_width, approach));
   EXPECT_TRUE(shouldLatchPassage(0.20, -0.30, wall_entry, half_width, approach));
@@ -167,7 +170,7 @@ TEST(PassageLatch, EntryFunnelAvoidsHandoffDeadZoneWithoutLatchingBehindSideWall
     {10.69, 12.95});
   ASSERT_TRUE(preview);
   EXPECT_GT(preview->entry_along, 1.40);
-  EXPECT_TRUE(shouldLatchPassage(0.64, -1.01, preview->entry_along, 0.35, 1.50));
+  EXPECT_FALSE(shouldLatchPassage(0.64, -1.01, preview->entry_along, 0.35, 1.50));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
@@ -274,6 +277,32 @@ TEST(PassageWalls, SingleWallRejectsLargeUnverifiedShiftWhilePairAllowsIt)
   ASSERT_TRUE(pair_match);
   EXPECT_FALSE(pair_match->single_wall);
   EXPECT_NEAR(pair_match->observed_shift, -0.125, 1e-6);
+}
+
+
+TEST(PassageWalls, UsesMeasuredWallFacesAcrossCellQuantization)
+{
+  nav2_costmap_2d::Costmap2D grid(100, 100, 0.05, -2.5, -2.5, 0);
+  for (unsigned int x = 0; x < grid.getSizeInCellsX(); ++x) {
+    unsigned int mx, my;
+    ASSERT_TRUE(grid.worldToMap(-2.475 + x * 0.05, 0.397, mx, my));
+    grid.setCost(mx, my, 254);
+    ASSERT_TRUE(grid.worldToMap(-2.475 + x * 0.05, -0.397, mx, my));
+    grid.setCost(mx, my, 254);
+  }
+  const auto measured = [](unsigned int x, unsigned int y) -> const std::array<double, 4> * {
+    static std::array<double, 4> face;
+    const double wx = -2.475 + x * 0.05;
+    const double wy = y >= 50 ? 0.397 : -0.397;
+    face = {wx, wy, wx, wy};
+    return &face;
+  };
+  const auto walls = srm27_passage::detectSideWalls(
+    grid, Eigen::Vector2d::Zero(), Eigen::Vector2d::UnitX(),
+    0.35, 0.3415, 0.175, 254, 0.20, measured);
+  ASSERT_TRUE(walls.pair);
+  EXPECT_NEAR(walls.pair->shift, 0.0, 1e-6);
+  EXPECT_NEAR(walls.pair->width, 0.794, 1e-6);
 }
 
 }  // namespace

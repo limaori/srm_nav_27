@@ -144,26 +144,28 @@ public:
     GridLock prior_lock, observation_lock;
     std::shared_ptr<nav2_costmap_2d::CostmapLayer> prior, observed;
     std::vector<std::optional<double>> observed_shift(passages_.size());
-    if (exclusion_sub_) {
-      for (const auto & layer : *layered_costmap_->getPlugins()) {
-        const auto name = layer->getName();
-        const auto kind = name.substr(name.rfind('.') + 1);
-        if (kind == "static_layer") {
-          prior = std::dynamic_pointer_cast<nav2_costmap_2d::CostmapLayer>(layer);
-        } else if (kind == "intensity_voxel_layer") {
-          observed = std::dynamic_pointer_cast<nav2_costmap_2d::CostmapLayer>(layer);
-        } else if (kind != "inflation_layer" && layer.get() != this) {
-          prior.reset();
-          observed.reset();
-          break;
-        }
+    // Both costmaps need the same surveyed-wall correction.  The global layer
+    // additionally owns the blocked-lane subscription, but the local rolling
+    // map must still separate passage side walls from obstacles in the swept
+    // body corridor or its ESDF will reject every centerline trajectory.
+    for (const auto & layer : *layered_costmap_->getPlugins()) {
+      const auto name = layer->getName();
+      const auto kind = name.substr(name.rfind('.') + 1);
+      if (kind == "static_layer") {
+        prior = std::dynamic_pointer_cast<nav2_costmap_2d::CostmapLayer>(layer);
+      } else if (kind == "intensity_voxel_layer") {
+        observed = std::dynamic_pointer_cast<nav2_costmap_2d::CostmapLayer>(layer);
+      } else if (kind != "inflation_layer" && layer.get() != this) {
+        prior.reset();
+        observed.reset();
+        break;
       }
-      if (prior && observed) {
-        prior_lock = GridLock(*prior->getMutex());
-        observation_lock = GridLock(*observed->getMutex());
-        for (std::size_t k = 0; k < passages_.size(); ++k) {
-          observed_shift[k] = wallShift(passages_[k], *prior, *observed, cell_size);
-        }
+    }
+    if (prior && observed && static_half_width_ > 0.0) {
+      prior_lock = GridLock(*prior->getMutex());
+      observation_lock = GridLock(*observed->getMutex());
+      for (std::size_t k = 0; k < passages_.size(); ++k) {
+        observed_shift[k] = wallShift(passages_[k], *prior, *observed, cell_size);
       }
     }
     for (int j = min_y; j < max_y; ++j) {

@@ -293,10 +293,12 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
     tmp = TemporaryDirectory()
     scene = Path(tmp.name) / "sim.yaml"
 
-    def read_parameters(overrides):
+    def read_parameters(overrides, robot_model="legacy", dongshao_mode="normal"):
         scene.write_text(yaml.safe_dump(overrides))
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "robot_model": robot_model, "dongshao_mode": dongshao_mode,
+            "rviz_config_file": "",
         })
         path = _nav2_include_arguments(includes, context)["params_file"]
         generated = yaml.safe_load(Path(path).read_text())
@@ -330,15 +332,21 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
     lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
     parameters = read_parameters({"navigation_clearance_radius": 0.15,
                                   "passage_model": lanes,
-                                  "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)})
+                                  "passage_costmap_resolution": 0.02,
+                                  "passage_static_half_width": 0.385,
+                                  "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)},
+                                 robot_model="dongshao", dongshao_mode="passage")
     follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
     assert follow["passage"]["model"] == lanes[0]
     assert follow["safety"]["use_center_space_costmap"]
     assert follow["safety"]["robot_radius"] == 0.15
+    assert "limits" not in follow
     for name in ("local_costmap", "global_costmap"):
         costmap = parameters[name][name]["ros__parameters"]
+        assert costmap["resolution"] == 0.02
         assert costmap["plugins"][-2:] == ["inflation_layer", "passage_layer"]
         assert costmap["passage_layer"]["model"] == lanes[0]
+        assert costmap["passage_layer"]["static_half_width"] == 0.385
         assert costmap["passage_layer"]["route_exclusion"] == (name == "global_costmap")
 
 

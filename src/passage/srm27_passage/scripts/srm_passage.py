@@ -105,10 +105,10 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         minco["optimization_clearance_margin"] = min(
             float(minco.get("optimization_clearance_margin", 0.02)), 0.02)
         # Slow only the passage trajectory so the optimizer does not cut the
-        # entrance corner at the global 3 m/s cap. The global limits remain 3/10.
-        planner_limits = planner.setdefault("limits", {})
-        planner_limits["max_linear_speed"] = min(
-            float(planner_limits.get("max_linear_speed", 3.0)), 1.5)
+        # entrance corner at the global 3 m/s cap. The cap is applied to the
+        # planner copy in MincoPlannerParams. Keep FollowPath free of limits
+        # here because speed_limits.yaml is the single source for controller
+        # limits and duplicate values are rejected during launch.
     circle = round(safety["robot_radius"] + safety.get("clearance_margin", 0.0) + 0.01, 6)
     config["planner_server"]["ros__parameters"]["passage_model"] = list(model)
     if planner.get("plugin") == "srm27_minco_planner::MincoPlanner":

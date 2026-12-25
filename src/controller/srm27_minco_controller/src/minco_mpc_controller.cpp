@@ -136,7 +136,9 @@ void MincoMpcController::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
-  costmap_config.occupied_cost_threshold = esdf_footprint_offset_ > 0.0 ? 252 : 253;
+  // ESDF 的 footprint 偏移已经单独计入机器人包络，膨胀/内切代价不能再次
+  // 作为原始障碍种子。尤其是过洞时，253 会覆盖可行中心走廊。
+  costmap_config.occupied_cost_threshold = 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw MincoMpcControllerError("MincoMpcController: costmap adapter: " + reason);
   }
@@ -1673,6 +1675,42 @@ void MincoMpcController::refreshExternalTrajectory(
   srm27_minco_core::TrajectoryValidationReport report;
   if (!validator_.validate(*trajectory, *esdf_, state, now_stamp, report)) {
     last_external_validation_result_ = report.reason;
+    const auto rejected_position = trajectory->positionAt(report.min_clearance_time);
+    const auto state_clearance = esdf_->query(state.x, state.y);
+    const auto trajectory_clearance = esdf_->query(rejected_position.x(), rejected_position.y());
+    RCLCPP_WARN_THROTTLE(
+      (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
+      "外部轨迹拒收 %s，最小净空 %.4f / %.4f，位置 (%.3f, %.3f)，"
+      "状态点 (%.3f, %.3f) 净空 %.4f(valid=%d)，轨迹点净空 %.4f(valid=%d)，"
+      "轨迹单元状态=%d，邻域净空[%+.3f,%+.3f,%+.3f,%+.3f]，"
+      "ESDF 原点(%.3f, %.3f) 尺寸(%u,%u) 分辨率 %.3f 地图版本 %lu",
+      report.reason.c_str(), report.min_clearance, robot_radius_ + clearance_margin_,
+      rejected_position.x(), rejected_position.y(), state.x, state.y, state_clearance.distance,
+      state_clearance.valid ? 1 : 0, trajectory_clearance.distance,
+      trajectory_clearance.valid ? 1 : 0,
+      static_cast<int>(trajectory_clearance.cell_state),
+      esdf_->cellDistance(
+        std::clamp(static_cast<int>(std::floor((rejected_position.x() - esdf_->originX()) /
+                                               esdf_->resolution())), 0, esdf_->sizeX() - 1),
+        std::clamp(static_cast<int>(std::floor((rejected_position.y() - esdf_->originY()) /
+                                               esdf_->resolution())), 0, esdf_->sizeY() - 1)),
+      esdf_->cellDistance(
+        std::clamp(static_cast<int>(std::floor((rejected_position.x() - esdf_->originX()) /
+                                               esdf_->resolution())) + 1, 0, esdf_->sizeX() - 1),
+        std::clamp(static_cast<int>(std::floor((rejected_position.y() - esdf_->originY()) /
+                                               esdf_->resolution())), 0, esdf_->sizeY() - 1)),
+      esdf_->cellDistance(
+        std::clamp(static_cast<int>(std::floor((rejected_position.x() - esdf_->originX()) /
+                                               esdf_->resolution())), 0, esdf_->sizeX() - 1),
+        std::clamp(static_cast<int>(std::floor((rejected_position.y() - esdf_->originY()) /
+                                               esdf_->resolution())) + 1, 0, esdf_->sizeY() - 1)),
+      esdf_->cellDistance(
+        std::clamp(static_cast<int>(std::floor((rejected_position.x() - esdf_->originX()) /
+                                               esdf_->resolution())) - 1, 0, esdf_->sizeX() - 1),
+        std::clamp(static_cast<int>(std::floor((rejected_position.y() - esdf_->originY()) /
+                                               esdf_->resolution())) - 1, 0, esdf_->sizeY() - 1)),
+      esdf_->originX(), esdf_->originY(), esdf_->sizeX(),
+      esdf_->sizeY(), esdf_->resolution(), static_cast<unsigned long>(map_version_));
     diagnostics_.planning_result = "external_trajectory_rejected: " + report.reason;
     return;
   }

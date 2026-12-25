@@ -346,8 +346,10 @@ YAstarGlobalPlanner::createPlan(const geometry_msgs::msg::PoseStamped &start,
               2.0 * lane.half_width) {
         continue;
       }
-      const double entry_s = lane.portal_begin;
-      const double exit_s = lane.portal_end;
+      // 在整段侧壁之前归中，给约 0.74 m 长的车体留出对齐距离。
+      // 只钉住横梁截面会让前端轨迹斜切侧壁入口。
+      const double entry_s = std::max(from.x(), lane.wall_begin - 0.50);
+      const double exit_s = std::min(to.x(), lane.wall_end + 0.50);
       if (!std::isfinite(entry_s) || !std::isfinite(exit_s) ||
           exit_s <= entry_s) {
         continue;

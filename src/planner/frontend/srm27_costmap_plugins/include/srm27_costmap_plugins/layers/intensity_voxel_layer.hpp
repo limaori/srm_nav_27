@@ -61,7 +61,7 @@ public:
 
   double lastObservationTime() const { return last_observation_time_; }
 
-  // 在代价图锁内读取本周期标障点的边界。只有历史占用时仍按完整栅格检查。
+  // 在代价图锁内读取本周期标障点的边界。历史占用保留同一批点的边界并同时过期。
   const std::array<double, 4> * observedBounds(unsigned int x, unsigned int y) const
   {
     const auto it = observed_bounds_.find(getIndex(x, y));
@@ -114,6 +114,7 @@ private:
   std::size_t hold_max_cells_{200000};
   /// \brief 世界格键 → 最近一次被观测到的时刻（ROS 秒，受 use_sim_time 影响）。
   std::unordered_map<std::uint64_t, double> last_seen_;
+  std::unordered_map<std::uint64_t, std::array<double, 4>> held_bounds_;
   /// \brief 残影表建立时的分辨率；分辨率变化时整表作废。
   double hold_resolution_{0.0};
   /// \brief 当前图层原点对应的格偏移：`世界格 = 格偏移 + 图层格`。
