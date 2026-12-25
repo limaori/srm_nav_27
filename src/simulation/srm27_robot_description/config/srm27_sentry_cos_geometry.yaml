@@ -120,8 +120,8 @@ control:
   sim_reaction_margin: 0.10
   # 沿用仿真制动辨识和原有平移响应基线。加速度单位 m/s²，时间单位秒。
   sim_braking_deceleration: 4.949
-  sim_max_drive_acceleration: 12.0
+  sim_max_drive_acceleration: 10.0
   sim_speed_response_time: 0.025
   # 云台/底盘分开执行；底盘电机 yaw 响应初值，待实车阶跃标定。
   sim_yaw_response_time: 0.04
-  sim_max_yaw_acceleration: 25.0  # rad/s²
+  sim_max_yaw_acceleration: 30.0  # rad/s²

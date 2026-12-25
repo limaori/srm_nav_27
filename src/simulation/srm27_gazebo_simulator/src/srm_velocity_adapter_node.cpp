@@ -281,10 +281,13 @@ private:
     msg.mutable_angular()->set_y(_command.angular.y);
     msg.mutable_angular()->set_z(_command.angular.z);
     this->gzPub_.Publish(msg);
+    this->lastPublished_ = _command;
+    this->transportPublishCount_++;
   }
 
   void publishDiagnostics(bool _timedOut)
   {
+    const bool gzConnected = this->gzPub_.HasConnections();
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = this->now();
     diagnostic_msgs::msg::DiagnosticStatus status;
@@ -294,6 +297,11 @@ private:
     {
       status.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
       status.message = "robot_name 未配置";
+    }
+    else if (!gzConnected)
+    {
+      status.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      status.message = "Gazebo Transport 没有速度插件订阅者";
     }
     else if (_timedOut)
     {
@@ -313,11 +321,16 @@ private:
         status.values.push_back(kv);
       };
     addKeyValue("gz_topic", this->gzTopic_);
+    addKeyValue("gz_connected", gzConnected ? "true" : "false");
     addKeyValue("command_timeout", std::to_string(this->commandTimeout_));
     {
       std::lock_guard<std::mutex> lock(this->mutex_);
       addKeyValue("commands", std::to_string(this->commandCount_));
       addKeyValue("non_finite_commands", std::to_string(this->nonFiniteCount_));
+      addKeyValue("transport_published", std::to_string(this->transportPublishCount_));
+      addKeyValue("last_vx", std::to_string(this->lastPublished_.linear.x));
+      addKeyValue("last_vy", std::to_string(this->lastPublished_.linear.y));
+      addKeyValue("last_wz", std::to_string(this->lastPublished_.angular.z));
     }
     array.status.push_back(status);
     this->diagnosticsPub_->publish(array);
@@ -350,6 +363,8 @@ private:
   std::chrono::steady_clock::time_point lastRxSteady_;
   uint64_t commandCount_{0};
   uint64_t nonFiniteCount_{0};
+  uint64_t transportPublishCount_{0};
+  geometry_msgs::msg::Twist lastPublished_;
   std::thread watchdogThread_;
 };
 

@@ -985,7 +985,7 @@ def generate_launch_description():
         launch_arguments={
             "decision_required": LaunchConfiguration("decision_required"),
             # 仿真角加速度档位与 speed_limits.yaml 中的 max_angular_accel=30 对齐。
-            # 实车入口不走这个覆盖，继续使用底盘基础配置的 25 rad/s²。
+            # 实车入口从 srm_chassis_control.yaml 读取相同的 30 rad/s²。
             "wz_ramp": "30.0",
             "namespace": namespace,
             "use_sim_time": use_sim_time,
