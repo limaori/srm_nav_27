@@ -63,6 +63,15 @@ def _launch_setup(context):
     if not world_sdf or not os.path.isfile(world_sdf):
         raise FileNotFoundError(f"找不到世界 {selection.world} 的 SDF: {world_sdf}")
     world_sdf = str(world_sdf)
+    if LaunchConfiguration("dynamic_obstacles").perform(context).lower() == "true":
+        from srm27_gazebo_simulator.obstacles import world_with_obstacles
+        from launch.actions import OpaqueFunction
+        from launch.event_handlers import OnShutdown
+        generated = world_with_obstacles(world_sdf, selection.world)
+        world_sdf = str(generated)
+        context.register_event_handler(OnShutdown(on_shutdown=[
+            OpaqueFunction(function=lambda context: generated.unlink(missing_ok=True))
+        ]))
     gui_config = config.get("gui_config") or os.path.join(
         pkg_share,
         "resource",
@@ -337,6 +346,10 @@ def generate_launch_description():
                 "world",
                 default_value="",
                 description="覆盖 config/srm_sim.yaml 中的世界名",
+            ),
+            DeclareLaunchArgument(
+                "dynamic_obstacles", default_value="false",
+                description="启动地图对应的四辆随机快慢老哨障碍车",
             ),
             DeclareLaunchArgument(
                 "world_sdf",

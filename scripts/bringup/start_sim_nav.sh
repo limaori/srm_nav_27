@@ -226,6 +226,7 @@ ROBOT_NS="${ROBOT_NS:-red_standard_robot1}"  # 与 nav_srm_simulation_launch.py 
 USE_COMPOSITION="${USE_COMPOSITION:-False}"
 USE_RVIZ="${USE_RVIZ:-True}"
 USE_GUI="${USE_GUI:-true}"
+DYNAMIC_OBSTACLES=false
 # Gazebo 默认"起来就跑"(gz sim -r): 仿真时间立即推进, 导航栈不用等手动点播放。
 # 想保持旧的"暂停等点播放"行为: --no-run 或 RUN_IMMEDIATELY=false。
 RUN_IMMEDIATELY="${RUN_IMMEDIATELY:-true}"
@@ -381,6 +382,7 @@ while [ $# -gt 0 ]; do
     --gui)        USE_GUI="true"; shift ;;
     --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
+    --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
     --run)        RUN_IMMEDIATELY="true"; shift ;;
     --no-run)     RUN_IMMEDIATELY="false"; shift ;;
     --smoother)   USE_VELOCITY_SMOOTHER="True"; shift ;;
@@ -1241,7 +1243,7 @@ prekill_leftovers
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} dynamic_obstacles:=${DYNAMIC_OBSTACLES} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"

@@ -683,6 +683,7 @@ controller_server:
         # w_v=60/w_a=300 -> 0.480/0.276（双双达标）。同时工作线程还有一次确定性时间拉伸修复兜底。
         w_velocity: 60.0                                # 速度软约束权重
         w_acceleration: 300.0                           # 加速度软约束权重
+        w_reference: 135.0                              # 跟随 MinimumSnap 的内部路标点
         w_time_ratio: 1.0                               # PRE 段时长比例惩罚权重
         soft_hinge_beta: 20.0                           # 软 hinge 平滑系数
         # 优化目标相对硬校验阈值的额外余量（米）。优化器对障碍是软约束，最优点会停在

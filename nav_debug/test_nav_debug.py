@@ -198,6 +198,18 @@ class LaunchModelTests(unittest.TestCase):
                 server.build_command(dict(mode='sim', task='mapping', world='arena',
                                           robot_model='dongshao', dongshao_mode='invalid'))
 
+    def test_map_dynamic_obstacles_are_optional_and_simulation_only(self):
+        config = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
+                      robot_model='dongshao', dynamic_obstacles=True,
+                      localization_mode='ground_truth', backend_enabled=False)
+        self.assertIn('--dynamic-obstacles', server.build_command(config))
+        self.assertNotIn('--dynamic-obstacles', server.build_command(
+            dict(config, dynamic_obstacles=False)))
+        for changes in (dict(mode='real'), dict(map='rmuc_2027', world='rmuc_2027'),
+                        dict(dynamic_obstacles='true'), dict(world='')):
+            with self.assertRaises(ValueError):
+                server.validate(dict(config, **changes))
+
     def test_sim_mapping_frontend_defaults_and_selection_are_forwarded(self):
         with patch.object(server, 'available_worlds', return_value={'arena'}):
             base = dict(mode='sim', task='mapping', world='arena')

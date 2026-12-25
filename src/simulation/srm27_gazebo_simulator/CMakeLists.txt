@@ -40,6 +40,10 @@ target_link_libraries(srm_velocity_system
   ignition-gazebo${IGN_GAZEBO_VER}::ignition-gazebo${IGN_GAZEBO_VER}
 )
 
+add_library(srm_random_obstacle_system SHARED plugins/RandomObstacleSystem.cc)
+target_link_libraries(srm_random_obstacle_system
+  ignition-gazebo${IGN_GAZEBO_VER}::ignition-gazebo${IGN_GAZEBO_VER})
+
 # ---------------------------------------------------------------- 速度适配器
 # 订阅 ROS 侧 cmd_vel_sim，校验后转发到 Gazebo Transport，并做单调时钟超时清零。
 add_executable(srm_velocity_adapter src/srm_velocity_adapter_node.cpp)
@@ -52,7 +56,7 @@ target_link_libraries(srm_velocity_adapter
   ignition-msgs${IGN_MSGS_VER}::ignition-msgs${IGN_MSGS_VER}
 )
 
-install(TARGETS srm_velocity_system srm_velocity_adapter
+install(TARGETS srm_velocity_system srm_velocity_adapter srm_random_obstacle_system
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )

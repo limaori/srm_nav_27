@@ -1780,6 +1780,7 @@ function launchConfig() {
         checked(val('launchTask') === 'navigation' ? 'navChassis' : 'startChassis'),
       rviz: checked('rviz'),
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
+      dynamic_obstacles: !form.elements.dynamicObstacles.disabled && checked('dynamicObstacles'),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
     };
@@ -1836,6 +1837,10 @@ function launchConfig() {
     if ($('launchWorldRow')) $('launchWorldRow').hidden = !sim;
     if ($('launchMapRow')) $('launchMapRow').hidden = mappingReal || mappingSim;
     if ($('launchMapLabel')) $('launchMapLabel').textContent = '地图';
+    const obstacleSupported = sim && nav && val('map') === 'rmul_2027' && val('world') === 'rmul_2027';
+    $('dynamicObstaclesRow').hidden = !obstacleSupported;
+    form.elements.dynamicObstacles.disabled = !obstacleSupported;
+
     const frontSelect = form.elements.localizationFrontend;
     const zlioOption = frontSelect.querySelector('option[value="zlio"]');
     const plioOption = frontSelect.querySelector('option[value="point_lio"]');

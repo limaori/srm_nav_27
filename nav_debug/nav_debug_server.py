@@ -723,6 +723,12 @@ def validate(c):
     if world and world not in available_worlds():
         raise ValueError(f"仿真世界不在允许列表: {world}")
     map_name = clean(c.get("map"))
+    dynamic_obstacles = c.get("dynamic_obstacles", False)
+    if not isinstance(dynamic_obstacles, bool):
+        raise ValueError("随机障碍开关必须是布尔值")
+    if dynamic_obstacles and (mode != "sim" or task != "navigation" or
+                              map_name != "rmul_2027" or world != "rmul_2027"):
+        raise ValueError("随机障碍目前适用于 RMUL 2027 仿真，地图和世界都应选择 rmul_2027")
     frontend = clean(c.get("localization_frontend"), "zlio")
     if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
     mapping_frontend = clean(c.get("mapping_frontend"), "point_lio" if task == "mapping" and mode == "sim" else frontend)
@@ -808,6 +814,8 @@ def build_command(c):
         return argv + common
     sim = mode == "sim"
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
+    if c.get("dynamic_obstacles", False):
+        argv.append("--dynamic-obstacles")
     if sim:
         # 显式选择 Gazebo 世界时透传 -w。调试台选择“无”时不加 -w，交给启动脚本处理。
         # 未带 world 字段的旧 API 调用继续沿用保存地图时记录的配套世界。
@@ -2113,6 +2121,7 @@ class Handler(BaseHTTPRequestHandler):
                     "real": sorted(available_maps("real")),
                 },
                 "worlds": sorted(available_worlds()),
+                "dynamic_obstacle_maps": ["rmul_2027"],
                 "robot_models": ROBOT_MODELS,
                 "dongshao_modes": ["normal", "passage"],
                 "frontends": sorted(FRONTENDS),
