@@ -23,6 +23,7 @@ using srm27_passage::intersectsCell;
 using srm27_passage::parsePassages;
 using srm27_passage::previewPassage;
 using srm27_passage::shouldLatchPassage;
+using srm27_passage::shouldPreparePassage;
 
 nav_msgs::msg::Path path(std::initializer_list<Eigen::Vector2d> coordinates)
 {
@@ -171,6 +172,15 @@ TEST(PassageLatch, EntryFunnelRejectsPrematureWideOffsetAndTracksLaneEntry)
   ASSERT_TRUE(preview);
   EXPECT_GT(preview->entry_along, 1.40);
   EXPECT_FALSE(shouldLatchPassage(0.64, -1.01, preview->entry_along, 0.35, 1.50));
+}
+
+TEST(PassagePreview, DefersHeadingPreparationUntilBrakingRange)
+{
+  EXPECT_FALSE(shouldPreparePassage(4.0, 0.2, 0.0));
+  EXPECT_FALSE(shouldPreparePassage(1.6, 0.2, 0.0));
+  EXPECT_FALSE(shouldPreparePassage(1.0, 0.2, 0.41));
+  EXPECT_TRUE(shouldPreparePassage(1.5, 0.2, 0.08));
+  EXPECT_TRUE(shouldPreparePassage(2.2, 1.8, -0.04));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)

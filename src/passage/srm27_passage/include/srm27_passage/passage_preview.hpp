@@ -122,6 +122,16 @@ inline bool shouldLatchPassage(
   return std::abs(lateral_offset) <= lateral_limit;
 }
 
+// 预告可以比底盘/云台动作早很多。只在接近入口且已进入制动准备范围时
+// 请求过洞姿态，避免长路线从起点就转头或压低云台。
+inline bool shouldPreparePassage(
+  double distance_to_entry, double brake_distance, double lateral_error)
+{
+  constexpr double kHeadingLateralTolerance = 0.08;
+  return distance_to_entry <= std::max(1.50, brake_distance + 0.40) &&
+         std::abs(lateral_error) <= kHeadingLateralTolerance;
+}
+
 // 两档分级预告（一档宽松可撤销）：
 // 沿当前路径按通道长度自适应前瞻，容忍常规斜入与靠墙偏差（横向放宽至通道半宽、偏角放宽至 ~56°），
 // 只要连续穿过梁区或以走廊内持续直行抵达梁区终点即触发预告；仍严格排除平行路过、垂直横穿与中途折返。

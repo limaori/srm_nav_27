@@ -643,14 +643,20 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const double speed = input.velocity.norm();
   const double brake_distance =
     speed * input.reaction_time + speed * speed / (2.0 * input.brake_deceleration);
+  const bool centered_for_heading = std::abs(sl.y()) <= 0.08;
+  const bool prepare_heading = srm27_passage::shouldPreparePassage(
+    preview_->distance, brake_distance, sl.y()) || (heading_active_ && centered_for_heading);
   if (
     !locked_ &&
     !shouldLatchPassage(
       along, sl.y(), latch_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
-    publishHeading(stamp, heading_, true, lower_gimbal_req);
+    if (prepare_heading) {
+      publishHeading(stamp, heading_, true, lower_gimbal_req);
+    }
     publishState(
       stamp, PassageStateMsg::PHASE_PREVIEW, static_cast<int>(index), direction, heading_,
-      std::max(0.0, align_entry - along), false, under_beam, lower_gimbal_req, feedback_ready);
+      std::max(0.0, align_entry - along), false, under_beam,
+      prepare_heading && lower_gimbal_req, prepare_heading && feedback_ready);
     return std::nullopt;
   }
 
@@ -1066,7 +1072,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     rotation_clear_cache = true;
     return *rotation_clear_cache;
   };
-  const bool can_turn = (std::abs(yaw_error) <= 0.06 && forward_clear) || rotation_clear();
+  const bool centered_for_rotation = std::abs(lateral_error) <= 0.08;
+  const bool can_turn = (std::abs(yaw_error) <= 0.06 && forward_clear) ||
+                        (centered_for_rotation && rotation_clear());
   // 旋转受阻时下发当前航向让下位机制动停旋保姿，绝不向墙体硬转。
   publishHeading(stamp, can_turn ? heading_ : yaw, true, lower_gimbal_req);
 
