@@ -560,9 +560,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       candidate->direction != preview_->direction) {
       const double lane_heading = std::atan2(lane.axis.y(), lane.axis.x());
       heading_id_ = std::max(heading_id_ + 1, static_cast<uint64_t>(stamp.nanoseconds()));
-      // A designated leading wheel removes the 180-degree symmetry.
-      heading_ = forward_yaw_ == 0.0 ? yaw - std::remainder(yaw - lane_heading, kPi) :
-        std::remainder(lane_heading + (candidate->direction < 0 ? kPi : 0.0) - forward_yaw_, 2.0 * kPi);
+      // Follow the route's actual passage direction. The chassis yaw offset
+      // accounts for the designated forward wheel, including reverse traversal.
+      heading_ = srm27_passage::passageHeading(lane_heading, candidate->direction, forward_yaw_);
       registration_.reset();
       progress_.begin(candidate->direction * lane.project(position).x(), now);
     }
@@ -639,24 +639,18 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     confirmed && feedback->aligned &&
     (!lower_gimbal_req || (feedback->gimbal_lowered && feedback->ready));
 
-  // 一档预告期（仍在入口锁存区外）：平移继续走常规 MINCO/MPC，下位机提前对齐航向并压低云台。
+  // 入口外只发布预告，不提前驱动底盘转向。锁存后先在扫掠安全范围内完成粗 yaw 对齐，
+  // 再用稳定朝向下的雷达观测配准边界，避免斜向视野不足时边走边配准。
   const double speed = input.velocity.norm();
   const double brake_distance =
     speed * input.reaction_time + speed * speed / (2.0 * input.brake_deceleration);
-  const bool centered_for_heading = std::abs(sl.y()) <= 0.08;
-  const bool prepare_heading = srm27_passage::shouldPreparePassage(
-    preview_->distance, brake_distance, sl.y()) || (heading_active_ && centered_for_heading);
   if (
     !locked_ &&
     !shouldLatchPassage(
       along, sl.y(), latch_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
-    if (prepare_heading) {
-      publishHeading(stamp, heading_, true, lower_gimbal_req);
-    }
     publishState(
       stamp, PassageStateMsg::PHASE_PREVIEW, static_cast<int>(index), direction, heading_,
-      std::max(0.0, align_entry - along), false, under_beam,
-      prepare_heading && lower_gimbal_req, prepare_heading && feedback_ready);
+      std::max(0.0, align_entry - along), false, under_beam, false, false);
     return std::nullopt;
   }
 
@@ -730,9 +724,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   // 简化洞内穿行策略：进洞前（align 期）完成双侧配准并锁定中线；进入洞内（traverse/reverse）且已获得
   // 双侧截面配准后不再反复重扫侧壁，直接沿锁定中线与下位机锁向稳步前推；若此前仅有临时单侧配准，则继续
   // 扫描直到升级为双侧配准。
-  const bool need_wall_scan =
-    (progress_.phase() == PassagePhase::align || !registration_ || registration_->single_wall) &&
-    std::abs(sample_s - sl.x()) <= 2.2;
+  const bool need_wall_scan = shouldScanPassageWalls(
+    feedback_ready, progress_.phase() == PassagePhase::align, !registration_,
+    registration_ && registration_->single_wall, sample_s - sl.x());
   if (independent_layers) {
     prior_lock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(*prior_grid->getMutex());
     observation_lock =
@@ -820,9 +814,10 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const Eigen::Vector2d footprint_center = base_position - lateral_offset_ * body_left;
   const double lateral_error = sl.y() - center_shift - lateral_offset_ * normal.dot(body_left);
   const double wall_heading = registration_ ? registration_->heading_offset : 0.0;
-  const double yaw_error = std::remainder(yaw - heading_ - wall_heading, 2.0 * kPi);
+  const double aligned_heading = std::remainder(heading_ + wall_heading, 2.0 * kPi);
+  const double yaw_error = std::remainder(yaw - aligned_heading, 2.0 * kPi);
   const bool chassis_ready = feedback_ready;
-  const bool yaw_ready = chassis_ready;
+  const bool yaw_ready = chassis_ready && std::abs(yaw_error) <= 2.0 * kPi / 180.0;
   const bool registered = !independent_layers || map_bias.has_value();
   if (!registered && along >= align_entry - 0.25) {
     RCLCPP_INFO_THROTTLE(
@@ -894,6 +889,15 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
                         !observed_wall.layer->observedBounds(x, y);
       isolated_live_obstacle = held || isolatedObservation(*observed_grid, obstacle);
       return false;
+    }
+    // Once dual-wall registration and the entrance safety checks have admitted
+    // traversal, the static map geometry is fixed. Keep checking the fresh lidar
+    // layer above for live obstacles, while avoiding a repeated prior-map sweep.
+    if (
+      !registration_->single_wall &&
+      (progress_.phase() == PassagePhase::traverse ||
+       progress_.phase() == PassagePhase::reverse)) {
+      return true;
     }
     const Eigen::Vector2d map_axis = to_planning.inverse() * heading_vec;
     const Eigen::Vector2d map_center = position - lateral_offset_ * Eigen::Vector2d(-map_axis.y(), map_axis.x());
@@ -1076,10 +1080,10 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const bool can_turn = (std::abs(yaw_error) <= 0.06 && forward_clear) ||
                         (centered_for_rotation && rotation_clear());
   // 旋转受阻时下发当前航向让下位机制动停旋保姿，绝不向墙体硬转。
-  publishHeading(stamp, can_turn ? heading_ : yaw, true, lower_gimbal_req);
+  publishHeading(stamp, can_turn ? aligned_heading : yaw, true, lower_gimbal_req);
 
   publishState(
-    stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, heading_,
+    stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, aligned_heading,
     std::max(0.0, align_entry - along), true, under_beam, lower_gimbal_req, chassis_ready);
 
   double expected_longitudinal;

@@ -21,9 +21,10 @@ using srm27_passage::PassageProgress;
 using srm27_passage::increasingSeparation;
 using srm27_passage::intersectsCell;
 using srm27_passage::parsePassages;
+using srm27_passage::passageHeading;
 using srm27_passage::previewPassage;
 using srm27_passage::shouldLatchPassage;
-using srm27_passage::shouldPreparePassage;
+using srm27_passage::shouldScanPassageWalls;
 
 nav_msgs::msg::Path path(std::initializer_list<Eigen::Vector2d> coordinates)
 {
@@ -174,13 +175,24 @@ TEST(PassageLatch, EntryFunnelRejectsPrematureWideOffsetAndTracksLaneEntry)
   EXPECT_FALSE(shouldLatchPassage(0.64, -1.01, preview->entry_along, 0.35, 1.50));
 }
 
-TEST(PassagePreview, DefersHeadingPreparationUntilBrakingRange)
+TEST(PassagePreview, HeadingFollowsPassageDirection)
 {
-  EXPECT_FALSE(shouldPreparePassage(4.0, 0.2, 0.0));
-  EXPECT_FALSE(shouldPreparePassage(1.6, 0.2, 0.0));
-  EXPECT_FALSE(shouldPreparePassage(1.0, 0.2, 0.41));
-  EXPECT_TRUE(shouldPreparePassage(1.5, 0.2, 0.08));
-  EXPECT_TRUE(shouldPreparePassage(2.2, 1.8, -0.04));
+  constexpr double kPi = 3.14159265358979323846;
+  const double lane_heading = 0.37;
+  const double forward_yaw = -0.12;
+  const double forward = passageHeading(lane_heading, 1, forward_yaw);
+  const double reverse = passageHeading(lane_heading, -1, forward_yaw);
+  EXPECT_NEAR(std::abs(std::remainder(reverse - forward, 2.0 * kPi)), kPi, 1e-9);
+  EXPECT_NEAR(forward, lane_heading - forward_yaw, 1e-9);
+}
+
+TEST(PassagePreview, ScansWallsAfterYawSettlesAndNearThePassage)
+{
+  EXPECT_FALSE(shouldScanPassageWalls(false, true, true, false, 0.2));
+  EXPECT_FALSE(shouldScanPassageWalls(true, false, false, false, 0.2));
+  EXPECT_FALSE(shouldScanPassageWalls(true, true, true, false, 2.21));
+  EXPECT_TRUE(shouldScanPassageWalls(true, true, true, false, 0.2));
+  EXPECT_TRUE(shouldScanPassageWalls(true, false, false, true, -0.4));
 }
 
 TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)

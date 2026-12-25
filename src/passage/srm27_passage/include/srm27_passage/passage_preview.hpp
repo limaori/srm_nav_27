@@ -122,14 +122,21 @@ inline bool shouldLatchPassage(
   return std::abs(lateral_offset) <= lateral_limit;
 }
 
-// 预告可以比底盘/云台动作早很多。只在接近入口且已进入制动准备范围时
-// 请求过洞姿态，避免长路线从起点就转头或压低云台。
-inline bool shouldPreparePassage(
-  double distance_to_entry, double brake_distance, double lateral_error)
+// 先完成粗航向对准，再用雷达实时图配准通道边界。已获得双侧配准后，
+// traverse 期间不重复扫墙，单侧配准则继续尝试升级为双侧配准。
+inline bool shouldScanPassageWalls(
+  bool yaw_ready, bool aligning, bool registration_missing, bool single_wall,
+  double sample_distance)
 {
-  constexpr double kHeadingLateralTolerance = 0.08;
-  return distance_to_entry <= std::max(1.50, brake_distance + 0.40) &&
-         std::abs(lateral_error) <= kHeadingLateralTolerance;
+  return yaw_ready && (aligning || registration_missing || single_wall) &&
+         std::abs(sample_distance) <= 2.2;
+}
+
+inline double passageHeading(double lane_heading, int direction, double forward_yaw)
+{
+  constexpr double kPi = 3.14159265358979323846;
+  return std::remainder(
+    lane_heading + (direction < 0 ? kPi : 0.0) - forward_yaw, 2.0 * kPi);
 }
 
 // 两档分级预告（一档宽松可撤销）：
