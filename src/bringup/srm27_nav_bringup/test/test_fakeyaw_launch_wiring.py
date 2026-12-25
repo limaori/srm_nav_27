@@ -613,8 +613,10 @@ def test_slalom_limits_keep_sim_and_real_drive_profiles_explicit():
     assert sim_linear["max_linear_accel"] == 10.0
     assert sim_linear["max_angular_speed"] == 10.0
     assert sim_linear["max_angular_accel"] == 30.0
-    assert real_linear["max_linear_speed"] == 4.0
-    assert real_linear["max_linear_accel"] == 14.0
+    assert real_linear["max_linear_speed"] == 3.0
+    assert real_linear["max_linear_accel"] == 10.0
+    assert real_linear["max_angular_speed"] == 10.0
+    assert real_linear["max_angular_accel"] == 30.0
     assert "velocity_smoother" not in overrides and "srm_cmd_mux" not in overrides
     follow = overrides["controller_server"]["ros__parameters"]["FollowPath"]
     planner = overrides["planner_server"]["ros__parameters"]["MincoPlanner"]
