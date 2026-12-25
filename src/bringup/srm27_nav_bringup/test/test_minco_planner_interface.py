@@ -207,15 +207,22 @@ def test_planner_frequency_uses_scene_override_or_legacy_default():
         assert config["planner_server"]["ros__parameters"]["GridBased"]["opt_frequency"] == expected
 
 
-def test_passage_speed_cap_survives_minco_runtime_rewrite():
+def test_passage_keeps_shared_speed_limit_in_minco_runtime_rewrite():
     with tempfile.TemporaryDirectory() as directory:
         config = rewrite(Path(directory), passage_model=[2.55, 7.76, 5.05, 7.76,
                                                          0.35, 0.38856, 2.11144,
-                                                         1.075, 1.425])
+                                                         1.075, 1.425],
+                         limits={"max_linear_speed": 3.0,
+                                 "max_linear_accel": 10.0,
+                                 "max_angular_speed": 10.0,
+                                 "max_angular_accel": 30.0})
     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
     planner = config["planner_server"]["ros__parameters"]["GridBased"]
-    assert planner["limits"]["max_linear_speed"] == 1.5
-    assert "limits" not in follow
+    assert planner["limits"] == {"max_linear_speed": 3.0,
+                                  "max_linear_accel": 10.0,
+                                  "max_angular_speed": 10.0,
+                                  "max_angular_accel": 30.0}
+    assert follow["limits"] == planner["limits"]
 
 
 def test_controller_has_no_planning_worker():
