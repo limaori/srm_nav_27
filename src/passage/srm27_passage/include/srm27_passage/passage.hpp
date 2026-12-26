@@ -104,8 +104,22 @@ inline bool intersectsCell(
          std::abs(axis.dot(half_displacement)) &&
          std::abs(normal.dot(offset)) <= half_size.y() + cell_extent +
          std::abs(normal.dot(half_displacement));
-  if (!rectangle_matches || corner_cut <= 0.0) {
-    return rectangle_matches;
+  if (!rectangle_matches) {
+    return false;
+  }
+  // 斜向平移的扫掠多边形还含一对沿行进方向的边。其法向是独立的
+  // 分离轴，能区分车尾已离开的墙角和仍会碰到的前方障碍。
+  if (half_displacement.squaredNorm() > 1e-16) {
+    const Eigen::Vector2d across(-half_displacement.y(), half_displacement.x());
+    const double x = std::abs(across.dot(axis)), y = std::abs(across.dot(normal));
+    const double support = x * half_size.x() + y * half_size.y() -
+      corner_cut * std::min(x, y) + half_cell * across.cwiseAbs().sum();
+    if (std::abs(across.dot(offset)) > support + 1e-12) {
+      return false;
+    }
+  }
+  if (corner_cut <= 0.0) {
+    return true;
   }
   for (int sign : {-1, 1}) {
     const Eigen::Vector2d diagonal = axis + sign * normal;

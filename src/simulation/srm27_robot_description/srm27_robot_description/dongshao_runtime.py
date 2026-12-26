@@ -94,6 +94,12 @@ def adapt_geometry(cad, mode):
     clouds = []
     swept_radius = 0.0
     mesh_swept_radius = 0.0
+    # 压头过程中两个 pitch 独立运动。将各段臂长与末端网格到关节的
+    # 最大三维距离相加，覆盖过渡中的任意角度，避免只检查两个端点。
+    pitch_radius = 0.0
+    pitch_origin_radius = sum(np.linalg.norm(cad['joints'][joint]['xyz'][:2])
+                              for joint in ('gimbal_yaw', 'small_yaw', 'big_pitch'))
+    pitch_arm = np.linalg.norm(cad['joints']['small_pitch']['xyz'])
     for name, link in cad['links'].items():
         points = np.concatenate([vertices(v['mesh']) for v in link['visuals']])
         world = points @ frames[name][:3, :3].T + frames[name][:3, 3]
@@ -113,6 +119,12 @@ def adapt_geometry(cad, mode):
                        else np.linalg.norm(mesh_world - pivot[:2], axis=1).max()
                        + np.linalg.norm(pivot[:2]))
         mesh_swept_radius = max(mesh_swept_radius, float(mesh_radius))
+        if name in ('big_pitch', 'small_pitch', 'camera_link'):
+            joint = 'big_pitch' if name == 'big_pitch' else 'small_pitch'
+            reach = pitch_origin_radius + (pitch_arm if joint == 'small_pitch' else 0.0)
+            for cloud in (world, collision_world):
+                distance = np.linalg.norm(cloud - frames[joint][:3, 3], axis=1).max()
+                pitch_radius = max(pitch_radius, reach + distance)
     all_points = np.concatenate(clouds)
     height = math.ceil(float(all_points[:, 2].max()) * 1000) / 1000
     base = cad['links']['base_link']
@@ -160,6 +172,7 @@ def adapt_geometry(cad, mode):
         passage_size[1] = high - low
     config['collision'].update(overall_height=height, terrain_vehicle_height=height,
         mesh_swept_radius=math.ceil(mesh_swept_radius*1000)/1000,
+        passage_turn_radius=math.ceil(max(pitch_radius, mesh_swept_radius)*1000)/1000,
         envelope_radius=math.ceil(max(swept_radius,
             float(np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))),
             radius)*1000)/1000,

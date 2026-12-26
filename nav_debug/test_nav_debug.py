@@ -311,7 +311,7 @@ class LaunchModelTests(unittest.TestCase):
 
     def test_launch_form_defaults(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
-        for marker in ('name="navChassis" checked', 'name="startChassis">', 'value="legacy" selected', 'value="lio" checked',
+        for marker in ('name="navChassis" checked', 'name="startChassis">', 'value="dongshao" selected', 'value="lio" checked',
                        'value="zloc_backend" selected', 'name="backendEnabled" checked',
                        'name="gazeboGui" checked', 'name="world"', 'value="">无</option>'):
             self.assertIn(marker, page)

@@ -198,6 +198,32 @@ if __name__ == '__main__':
     unittest.main()
 
 
+def test_passage_turn_radius_covers_independent_pitch_motion():
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.dongshao_runtime import vertices
+
+    normal = load_geometry(model='dongshao', dongshao_mode='normal')
+    folded = load_geometry(model='dongshao', dongshao_mode='passage')
+    radius = folded['collision']['passage_turn_radius']
+    assert radius >= max(g['collision']['mesh_swept_radius'] for g in (normal, folded))
+    assert radius < folded['collision']['envelope_radius']
+    cad = folded['dongshao']['cad']
+    robot = expanded()
+    start, end = (g['dongshao']['positions'] for g in (normal, folded))
+    # 两个关节分别先到位、同时运动到中途和端点。用独立的 URDF 正运动学核对。
+    for big, small in ((0, 0), (0, 1), (1, 0), (0.5, 0.5), (1, 1)):
+        positions = dict(end)
+        for key, fraction in (('big_pitch_joint', big), ('small_pitch_joint', small)):
+            positions[key] = start[key] + fraction * (end[key] - start[key])
+        frames = forward_kinematics(robot, positions)
+        for name in ('big_pitch', 'small_pitch', 'camera_link'):
+            link = cad['links'][name]
+            for mesh in [link['collision_mesh']] + [v['mesh'] for v in link['visuals']]:
+                frame = frames[name]
+                xy = vertices(mesh) @ frame[:2, :3].T + frame[:2, 3]
+                assert np.linalg.norm(xy, axis=1).max() <= radius, (name, big, small)
+
+
 def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
     import math
     import xml.etree.ElementTree as ET

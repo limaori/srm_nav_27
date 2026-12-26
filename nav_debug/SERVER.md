@@ -10,7 +10,7 @@
 弹窗会显示本机服务连接状态、当前运行任务，并从服务读取可选地图/前端/后端等选项。网页只提交白名单 JSON，
 服务端映射到项目现有的 `scripts/bringup/start_*.sh` 入口（含航点任务 `start_waypoints.sh`），不接受任意 shell 命令。
 
-`GET /api/launch/options` 返回 `robot_models`。导航和建图请求均可传 `robot_model: "legacy"`（老哨兵，默认）或 `"cos"`。仿真默认 `gazebo_gui: true`，实车不传 Gazebo 开关。导航默认 `localization_mode: "lio"`、`localization_frontend: "zlio"`、`localization_backend: "zloc_backend"`，`backend_enabled: false` 可关闭后端。建图保持原有前端选择，不启动导航定位后端。
+`GET /api/launch/options` 返回 `robot_models`。启动表单默认选择洞哨（`robot_model: "dongshao"`，常态启动）。导航和建图也支持 `"legacy"`（老哨兵）与 `"cos"`。旧客户端省略 `robot_model` 时仍按老哨兵处理。仿真默认 `gazebo_gui: true`，实车不传 Gazebo 开关。导航默认 `localization_mode: "lio"`、`localization_frontend: "zlio"`、`localization_backend: "zloc_backend"`，`backend_enabled: false` 可关闭后端。建图保持原有前端选择，不启动导航定位后端。
 
 **先验约束不是后端启动开关。** 默认不开先验。现有 2027 官方仿真先验包对应 COS；老哨兵须使用按自身高度生成的地图包。详见[车模和定位](../docs/architecture/launch_matrix.md)。
 

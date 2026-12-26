@@ -1700,7 +1700,7 @@ async function loadLaunchOptions() {
     launchApi.options = o;
     const form = $('launchForm');
     if (form) {
-      if (o.robot_models) fillSelect(form.elements.robotModel, o.robot_models, launchOptionLabels, 'legacy');
+      if (o.robot_models) fillSelect(form.elements.robotModel, o.robot_models, launchOptionLabels, 'dongshao');
       fillSelect(form.elements.namedItem('localizationFrontend'), o.frontends, launchOptionLabels);
       fillSelect(form.elements.namedItem('localizationBackend'), o.backends, launchOptionLabels);
       fillSelect(form.elements.namedItem('plannerFrontend'), o.planners, launchOptionLabels);

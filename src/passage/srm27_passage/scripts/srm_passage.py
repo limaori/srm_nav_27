@@ -65,6 +65,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         "lateral_offset": float(collision.get("passage_lateral_offset", 0.0)),
         "forward_yaw": float(collision.get("passage_forward_yaw", 0.0)),
         "corner_cut": corner_cut,
+        "turn_radius": float(collision.get("passage_turn_radius", 0.0)),
         "static_half_width": static_half_width,
         "lower_gimbal": "dongshao" not in geometry,
     }

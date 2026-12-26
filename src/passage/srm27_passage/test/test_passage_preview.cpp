@@ -102,6 +102,20 @@ TEST(PassageFootprint, AxialBrakingDoesNotConsumeSideClearance)
   EXPECT_FALSE(intersectsCell({0.43, 0.0}, axle, body, 0.025, braking));
 }
 
+TEST(PassageFootprint, DiagonalSweepChecksMotionNormalAndBothEndpoints)
+{
+  const Eigen::Vector2d axis(1.0, 0.0);
+  const Eigen::Vector2d body(0.30, 0.30);
+  for (double sign : {-1.0, 1.0}) {
+    const Eigen::Vector2d travel(sign * 0.20, -0.20);
+    EXPECT_FALSE(intersectsCell({sign * 0.44, 0.44}, axis, body, 0.025, travel));
+    EXPECT_TRUE(intersectsCell({sign * 0.32, 0.32}, axis, body, 0.025, travel));
+    EXPECT_FALSE(intersectsCell({sign * 0.32, 0.32}, axis, body, 0.025, travel, 0.05));
+    EXPECT_TRUE(intersectsCell({sign * 0.50, -0.20}, axis, body, 0.025, travel));
+    EXPECT_TRUE(intersectsCell({-sign * 0.50, 0.20}, axis, body, 0.025, travel));
+  }
+}
+
 TEST(PassageFootprint, TransitionExtendsOnlyAlongTheOrientedAxis)
 {
   const auto lanes = parsePassages({2, 1, 4, 3, 0.35, 0.1, 2.7, 1.3, 1.6});
@@ -187,6 +201,18 @@ TEST(PassagePreview, HeadingFollowsPassageDirection)
   const double reverse = passageHeading(lane_heading, -1, forward_yaw);
   EXPECT_NEAR(std::abs(std::remainder(reverse - forward, 2.0 * kPi)), kPi, 1e-9);
   EXPECT_NEAR(forward, lane_heading - forward_yaw, 1e-9);
+}
+
+TEST(PassagePreview, HoldFeedbackCannotAuthorizeOppositeDirection)
+{
+  using srm27_passage::passageHeadingReady;
+  constexpr double pi = 3.14159265358979323846;
+  EXPECT_FALSE(passageHeadingReady(false, true, -pi, 0.0));
+  EXPECT_FALSE(passageHeadingReady(false, true, 0.01, 0.0));
+  EXPECT_FALSE(passageHeadingReady(true, true, -pi, 0.0));
+  EXPECT_FALSE(passageHeadingReady(true, false, 0.0, 0.0));
+  EXPECT_TRUE(passageHeadingReady(true, true, pi - 0.02, -pi));
+  EXPECT_TRUE(passageHeadingReady(true, true, -0.049, 0.0));
 }
 
 TEST(PassagePreview, WaitsForChassisToStopBeforeStartingProtocolTurn)

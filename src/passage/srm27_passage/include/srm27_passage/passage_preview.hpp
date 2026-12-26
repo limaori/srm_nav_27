@@ -139,6 +139,16 @@ inline double passageHeading(double lane_heading, int direction, double forward_
     lane_heading + (direction < 0 ? kPi : 0.0) - forward_yaw, 2.0 * kPi);
 }
 
+// 保姿与转向共用一次过洞请求号。即使保姿已到位，仍需核对上次实际下发的
+// 目标与本帧定位航向，防止把「保持原地朝向」误认为「对准通道」。
+inline bool passageHeadingReady(
+  bool target_requested, bool feedback_ready, double yaw, double target_yaw)
+{
+  constexpr double kPi = 3.14159265358979323846;
+  return target_requested && feedback_ready &&
+         std::abs(std::remainder(yaw - target_yaw, 2.0 * kPi)) <= 0.06;
+}
+
 // Do not begin the protocol-driven chassis turn while the vehicle still has
 // meaningful translational or yaw momentum. A stop command and a 180-degree
 // turn in the same cycle can carry the footprint across a narrow portal before

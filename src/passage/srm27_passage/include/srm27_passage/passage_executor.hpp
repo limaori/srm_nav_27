@@ -161,9 +161,7 @@ private:
   bool locked_{false};
   bool occupied_{false};
   bool heading_active_{false};
-  // Once the complete in-place rotation sweep has passed while stopped, keep
-  // the authorization through the yaw motion. Rechecking an intermediate yaw
-  // against the tunnel wall would incorrectly stop the protocol turn halfway.
+  // 上一帧是否确实请求了通道航向。保姿回报不能放行进洞。
   bool rotation_authorized_{false};
   double heading_{0.0};
   double pose_stamp_{-1.0};
@@ -173,7 +171,7 @@ private:
   // Wall checks are safety-critical but do not need to rescan the same costmap
   // snapshot on every 50 Hz controller tick.
   double last_wall_scan_stamp_{-1.0};
-  double last_rotation_probe_stamp_{-1.0};
+  double passage_turn_radius_{0.0};
 };
 
 }  // namespace srm27_passage

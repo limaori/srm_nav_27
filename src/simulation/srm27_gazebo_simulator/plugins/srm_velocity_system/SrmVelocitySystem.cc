@@ -73,9 +73,7 @@ class SrmVelocitySystemPrivate
   public: uint64_t headingRequestId{0};
   public: int64_t headingSampleNs{0};
   public: int64_t headingFeedbackPubNs{0};
-  public: int64_t headingDebugNs{0};
-  public: int64_t yawTorqueDebugNs{0};
-  public: int64_t driveDebugNs{0};
+  public: double headingIntegral{0.0};
   public: double gimbalLowerProgress{0.0};
   public: ignition::gazebo::Entity bigPitchJoint{ignition::gazebo::kNullEntity};
   public: ignition::gazebo::Entity smallPitchJoint{ignition::gazebo::kNullEntity};
@@ -86,7 +84,7 @@ class SrmVelocitySystemPrivate
   public: bool headingAligned{false};
   public: bool lastReadyPublished{false};
   public: std::optional<Heading> latestHeadingReq;
-  public: std::optional<double> SampleHeadingDelta(
+  public: std::optional<double> SampleHeading(
       std::chrono::steady_clock::duration now, double yaw, double yawRate)
   {
     if (!headingSub) {return std::nullopt;}
@@ -109,6 +107,7 @@ class SrmVelocitySystemPrivate
     }
     if (!active) {
       headingAligned = false;
+      headingIntegral = 0.0;
       lastReadyPublished = false;
       gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
       return std::nullopt;
@@ -126,23 +125,28 @@ class SrmVelocitySystemPrivate
     const bool newRequest = activeReq.request_id != headingRequestId;
     if (newRequest) {
       headingAligned = false;
+      headingIntegral = 0.0;
       headingRequestId = activeReq.request_id;
+    }
+    if (std::abs(error) < 0.015) {
+      headingIntegral = 0.0;
+    } else if (std::abs(error) < 0.35) {
+      // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
+      headingIntegral = std::clamp(headingIntegral + 2.5 * error * dt, -0.50, 0.50);
     }
     // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
     headingAligned = std::abs(error) < 0.05 &&
       (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
     const bool gimbalLowered = articulated ? (wantLower && atPassagePose) : gimbalLowerProgress >= 0.99;
     const bool ready = headingAligned && (!wantLower || gimbalLowered);
-    if (ns - headingDebugNs >= 1000000000) {
-      headingDebugNs = ns;
-      RCLCPP_INFO(
-        headingNode->get_logger(),
-        "SrmVelocitySystem 过洞航向请求: id=%ld target=%.3f yaw=%.3f error=%.3f "
-        "yaw_rate=%.3f aligned=%d ready=%d",
-        static_cast<long>(activeReq.request_id), activeReq.yaw, yaw, error, yawRate,
-        headingAligned, ready);
-    }
-    // 50 Hz（或状态跃迁时立刻）回报统一就绪状态；闭环力矩在 500 Hz 物理步直接施加。
+    // 用剩余角度和底盘的制动能力限制转速，在入洞前收敛。实际驱动力矩
+    // 仍由 PreUpdate 按惯量和最大角加速度限幅，平移可与转向同时执行。
+    const double brakingRate = std::sqrt(2.0 * 0.75 * maxYawAcceleration * std::abs(error));
+    const double rateLimit = std::min(8.0, brakingRate);
+    const double wzCmd = std::clamp(
+        15.0 * error + headingIntegral - 0.15 * yawRate, -rateLimit, rateLimit);
+
+    // 50 Hz（或状态跃迁时立刻）回报统一就绪状态；闭环力矩在每个物理步直接施加。
     if (newRequest || ready != lastReadyPublished || (ns - headingFeedbackPubNs) >= 20000000) {
       headingFeedbackPubNs = ns;
       lastReadyPublished = ready;
@@ -152,11 +156,10 @@ class SrmVelocitySystemPrivate
       feedback.aligned = headingAligned;
       feedback.gimbal_lowered = gimbalLowered;
       feedback.ready = ready;
-      // 协议的 ALIGN 字段传当前剩余角差 yaw_delta，不传角速度命令。
-      feedback.yaw_rate_command = 0.0;
+      feedback.yaw_rate_command = wzCmd;
       headingPub->publish(feedback);
     }
-    return error;
+    return wzCmd;
   }
 
   /// \brief 输出真值里程计。
@@ -758,45 +761,15 @@ void SrmVelocitySystem::PreUpdate(
   {
     // 直接覆盖速度时，物理引擎的加速度漏掉驱动分量，IMU 可能只测到反向摩擦。
     // 用有限推力跟踪速度，让加减速经过物理积分并进入原生 IMU。
-    const auto headingDelta = this->dataPtr->SampleHeadingDelta(
+    const auto headingWz = this->dataPtr->SampleHeading(
         _info.simTime, wpComp->Data().Rot().Yaw(), angularVel.Z());
-    const auto rotation = wpComp->Data().Rot();
-    // WorldLinearVel is expressed in world coordinates, while vxBody/vyBody
-    // are chassis coordinates. Compare velocities in one frame before
-    // applying the body-frame acceleration as a world wrench. This matters
-    // most during passage, where the chassis often turns close to pi radians.
-    const auto bodyLinearVel = rotation.RotateVectorReverse(linearVel);
+    const double effectiveWz = headingWz.value_or(wz);
     const double speedResponseTime = this->dataPtr->speedResponseTime;
     ignition::math::Vector3d acceleration(
-        (vxBody - bodyLinearVel.X()) / speedResponseTime,
-        (vyBody - bodyLinearVel.Y()) / speedResponseTime, 0.0);
-    // A protocol yaw is only authorized after the passage controller has
-    // stopped the chassis. Contact impulses can still inject a large planar
-    // velocity while the body rotates, especially at the entrance wall. Hold
-    // the simulated chassis translation at zero for the active yaw request so
-    // the simulator follows the same stop-before-yaw contract as the real
-    // command mux.
-    const bool passage_turn_hold = headingDelta &&
-      (std::abs(*headingDelta) > 0.05 || std::abs(angularVel.Z()) > 0.16);
-    if (passage_turn_hold) {
-      chassisLink.SetLinearVelocity(_ecm, ignition::math::Vector3d::Zero);
-      acceleration = ignition::math::Vector3d::Zero;
-    }
-    const auto simNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        _info.simTime).count();
-    if (this->dataPtr->headingNode && simNs - this->dataPtr->driveDebugNs >= 1000000000)
-    {
-      this->dataPtr->driveDebugNs = simNs;
-      RCLCPP_INFO(
-        this->dataPtr->headingNode->get_logger(),
-        "SrmVelocitySystem 平移执行诊断: target_gimbal=(%.3f,%.3f) target_body=(%.3f,%.3f) "
-        "velocity_world=(%.3f,%.3f) velocity_body=(%.3f,%.3f) acceleration_body=(%.3f,%.3f) "
-        "yaw=%.3f",
-        vx, vy, vxBody, vyBody, linearVel.X(), linearVel.Y(), bodyLinearVel.X(),
-        bodyLinearVel.Y(), acceleration.X(), acceleration.Y(), rotation.Yaw());
-    }
+        (vxBody - linearVel.X()) / speedResponseTime,
+        (vyBody - linearVel.Y()) / speedResponseTime, 0.0);
     const bool braking =
-        acceleration.X() * bodyLinearVel.X() + acceleration.Y() * bodyLinearVel.Y() < 0.0;
+        acceleration.X() * linearVel.X() + acceleration.Y() * linearVel.Y() < 0.0;
     const double limit = braking ? this->dataPtr->brakingDeceleration
                                  : this->dataPtr->maxDriveAcceleration;
     const double norm = acceleration.Length();
@@ -805,43 +778,10 @@ void SrmVelocitySystem::PreUpdate(
       acceleration *= limit / norm;
     }
     // 平移和 yaw 都通过力/力矩由物理引擎积分，保留接触和 IMU 动态响应。
-    double yawAcceleration = headingDelta
-        ? std::clamp(
-            12.0 * *headingDelta - 5.0 * angularVel.Z(),
-            -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration)
-        : std::clamp(
-            (wz - angularVel.Z()) / this->dataPtr->yawResponseTime,
-            -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration);
-    // Static friction can hold the chassis a few degrees short of the passage
-    // target when the proportional torque falls below breakaway. Preserve the
-    // strict 0.05 rad alignment test, while applying a small bounded breakaway
-    // acceleration only when the chassis is nearly stopped and still outside
-    // that tolerance. The damping term takes over as soon as yaw motion begins.
-    if (headingDelta && std::abs(*headingDelta) > 0.05 && std::abs(angularVel.Z()) < 0.08)
-    {
-      constexpr double kBreakawayYawAcceleration = 2.0;
-      const double minimum = std::min(
-        kBreakawayYawAcceleration, this->dataPtr->maxYawAcceleration);
-      if (std::abs(yawAcceleration) < minimum)
-      {
-        yawAcceleration = std::copysign(minimum, *headingDelta);
-      }
-    }
-    if (headingDelta && this->dataPtr->headingNode)
-    {
-      const auto simNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-          _info.simTime).count();
-      if (simNs - this->dataPtr->yawTorqueDebugNs >= 1000000000)
-      {
-        this->dataPtr->yawTorqueDebugNs = simNs;
-        const double torque = this->dataPtr->yawInertia * yawAcceleration;
-        RCLCPP_INFO(
-          this->dataPtr->headingNode->get_logger(),
-          "SrmVelocitySystem 航向力矩: yaw_accel=%.3f inertia=%.3f torque=%.3f "
-          "angular_z=%.3f command_wz=%.3f",
-          yawAcceleration, this->dataPtr->yawInertia, torque, angularVel.Z(), wz);
-      }
-    }
+    const double yawAcceleration = std::clamp(
+        (effectiveWz - angularVel.Z()) / this->dataPtr->yawResponseTime,
+        -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration);
+    const auto rotation = wpComp->Data().Rot();
     chassisLink.AddWorldWrench(_ecm,
         rotation.RotateVector(acceleration) * this->dataPtr->driveMass,
         rotation.RotateVector({0.0, 0.0, this->dataPtr->yawInertia * yawAcceleration}));

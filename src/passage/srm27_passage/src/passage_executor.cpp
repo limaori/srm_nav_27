@@ -5,7 +5,6 @@
 
 #include <Eigen/Geometry>
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -31,12 +30,6 @@ constexpr double kPoseTimeout = 0.25;
 constexpr double kPointCloudTimeout = 0.35;
 constexpr double kAxialSafetyMargin = 0.06;
 constexpr double kDecisionCmdTimeout = 0.50;
-constexpr double kPassageCruiseFloor = 0.80;
-// Leave extra longitudinal room beyond the circumscribed footprint at a
-// narrow portal. The first revised margin still left the first few yaw-sweep
-// samples intersecting the mapped side wall, so staging backs off another
-// 0.20 m before the final swept-footprint authorization.
-constexpr double kRotationStageExtraMargin = 0.65;
 
 // 仅在已配准的侧壁带，将占用格朝通道内侧的边界细化到实际标障点。
 struct ObservedWall
@@ -58,26 +51,21 @@ bool footprintClear(
   bool block_unknown = true, bool permit_separation = false, const ObservedWall * wall = nullptr)
 {
   const double resolution = grid.getResolution();
-  // Bound the swept OBB by its projected half extents. A circumscribed square
-  // scans several times more costmap cells for this long, narrow chassis,
-  // especially during braking sweeps. The cell half-width is retained on each
-  // world axis so the candidate set remains conservative before exact tests.
-  const Eigen::Vector2d perpendicular(-axis.y(), axis.x());
-  const double extent_x = std::abs(axis.x()) * half_size.x() +
-                          std::abs(perpendicular.x()) * half_size.y() +
-                          std::abs(half_displacement.x()) + 0.5 * resolution;
-  const double extent_y = std::abs(axis.y()) * half_size.x() +
-                          std::abs(perpendicular.y()) * half_size.y() +
-                          std::abs(half_displacement.y()) + 0.5 * resolution;
+  const Eigen::Vector2d normal(-axis.y(), axis.x());
+  const Eigen::Vector2d extent = axis.cwiseAbs() * half_size.x() +
+    normal.cwiseAbs() * half_size.y() + half_displacement.cwiseAbs() +
+    Eigen::Vector2d::Constant(resolution * 0.5);
   int x0, x1, y0, y1;
-  grid.worldToMapNoBounds(position.x() - extent_x, position.y() - extent_y, x0, y0);
-  grid.worldToMapNoBounds(position.x() + extent_x, position.y() + extent_y, x1, y1);
+  grid.worldToMapNoBounds(position.x() - extent.x(), position.y() - extent.y(), x0, y0);
+  grid.worldToMapNoBounds(position.x() + extent.x(), position.y() + extent.y(), x1, y1);
+  const int nx = grid.getSizeInCellsX(), ny = grid.getSizeInCellsY();
+  const auto * costs = grid.getCharMap();
+  const double ox = grid.getOriginX(), oy = grid.getOriginY();
   for (int j = y0; j <= y1; ++j) {
     for (int i = x0; i <= x1; ++i) {
-      const bool outside = i < 0 || j < 0 || i >= static_cast<int>(grid.getSizeInCellsX()) ||
-                           j >= static_cast<int>(grid.getSizeInCellsY());
+      const bool outside = i < 0 || j < 0 || i >= nx || j >= ny;
       if (!outside) {
-        const auto cost = grid.getCost(i, j);
+        const auto cost = costs[j * nx + i];
         if (
           cost < nav2_costmap_2d::LETHAL_OBSTACLE ||
           (!block_unknown && cost == nav2_costmap_2d::NO_INFORMATION)) {
@@ -85,10 +73,10 @@ bool footprintClear(
         }
       }
       const Eigen::Vector2d cell(
-        grid.getOriginX() + (i + 0.5) * resolution, grid.getOriginY() + (j + 0.5) * resolution);
+        ox + (i + 0.5) * resolution, oy + (j + 0.5) * resolution);
       if (intersectsCell(
             cell - position, axis, half_size, resolution * 0.5, half_displacement, corner_cut)) {
-        if (wall && !outside && grid.getCost(i, j) == nav2_costmap_2d::LETHAL_OBSTACLE) {
+        if (wall && !outside && costs[j * nx + i] == nav2_costmap_2d::LETHAL_OBSTACLE) {
           const double side = wall->normal.dot(cell - wall->center);
           const Eigen::Vector2d tangent(wall->normal.y(), -wall->normal.x());
           const double along = tangent.dot(cell - wall->center);
@@ -254,6 +242,15 @@ void PassageExecutor::configure(
   if (!std::isfinite(lateral_offset_) || std::abs(lateral_offset_) >= half_size_.y()) {
     throw std::invalid_argument("过洞横向偏置必须小于车体半宽");
   }
+  const auto radius = plugin_name + ".passage.turn_radius";
+  nav2_util::declare_parameter_if_not_declared(node, radius, rclcpp::ParameterValue(0.0));
+  passage_turn_radius_ = node->get_parameter(radius).as_double();
+  const double min_radius = std::max(half_size_.x(), half_size_.y() + std::abs(lateral_offset_));
+  if (
+    !std::isfinite(passage_turn_radius_) || passage_turn_radius_ < 0.0 ||
+    (passage_turn_radius_ > 0.0 && passage_turn_radius_ < min_radius)) {
+    throw std::invalid_argument("通道网格旋转半径必须覆盖车体轴向和侧向尺寸");
+  }
   const auto corner = plugin_name + ".passage.corner_cut";
   nav2_util::declare_parameter_if_not_declared(node, corner, rclcpp::ParameterValue(0.0));
   corner_cut_ = node->get_parameter(corner).as_double();
@@ -290,6 +287,7 @@ void PassageExecutor::deactivate(const rclcpp::Time & stamp)
 void PassageExecutor::cleanup()
 {
   heading_active_ = false;
+  rotation_authorized_ = false;
   heading_pub_.reset();
   heading_sub_.reset();
   std::atomic_store(&heading_feedback_, HeadingFeedback::ConstSharedPtr{});
@@ -309,7 +307,6 @@ void PassageExecutor::cleanup()
   pose_stamp_ = -1.0;
   yaw_rate_ = 0.0;
   last_state_pub_stamp_ = -1.0;
-  last_wall_scan_stamp_ = -1.0;
 }
 
 bool PassageExecutor::shouldIgnoreSameGoalPlan(
@@ -461,7 +458,6 @@ void PassageExecutor::release(const rclcpp::Time & stamp)
   occupied_ = false;
   pose_stamp_ = -1.0;
   yaw_rate_ = 0.0;
-  last_wall_scan_stamp_ = -1.0;
   publishCommit(stamp, false);
   publishState(
     stamp, PassageStateMsg::PHASE_IDLE, -1, 0, heading_, 0.0, false, false, false, false, 0);
@@ -505,7 +501,8 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     return hold("通道定位或地图暂不可用");
   }
 
-  const double rotation_clearance = std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + 0.06;
+  const double body_radius = std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_));
+  const double rotation_clearance = body_radius + kAxialSafetyMargin;
   const bool under_any_beam = isUnderAnyBeam(position, rotation_clearance);
 
   // 读取决策层下发的过洞协同指令（新鲜窗口 0.5 s）。
@@ -580,10 +577,10 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       candidate->direction != preview_->direction) {
       const double lane_heading = std::atan2(lane.axis.y(), lane.axis.x());
       heading_id_ = std::max(heading_id_ + 1, static_cast<uint64_t>(stamp.nanoseconds()));
-      // Follow the route's actual passage direction. The chassis yaw offset
-      // accounts for the designated forward wheel, including reverse traversal.
-      heading_ = srm27_passage::passageHeading(lane_heading, candidate->direction, forward_yaw_);
+      rotation_authorized_ = false;
+      heading_ = passageHeading(lane_heading, candidate->direction, forward_yaw_);
       registration_.reset();
+      last_wall_scan_stamp_ = -1.0;
       progress_.begin(candidate->direction * lane.project(position).x(), now);
     }
     preview_ = candidate;
@@ -604,22 +601,17 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   // 非对称护墙通道（如一侧护墙远伸出、另一侧为开阔入口）允许全局路径在门洞前从开阔侧斜切入中线；
   // 将对齐与锁存入口前移到路径实际切入走廊处（不超过门洞前安全边界），消除 MINCO 失效与未锁存的死区。
   const double align_entry =
-    std::clamp(
-      preview_->entry_along - end_pad,
-      direction * (direction > 0 ? lane.wall_begin : lane.wall_end) - rotation_clearance -
-      kRotationStageExtraMargin,
-      std::max(wall_entry, portal_entry));
+    std::clamp(preview_->entry_along - end_pad, wall_entry, std::max(wall_entry, portal_entry));
   const double latch_entry =
-    std::clamp(
-      preview_->entry_along,
-      direction * (direction > 0 ? lane.wall_begin : lane.wall_end) - rotation_clearance -
-      kRotationStageExtraMargin,
-      std::max(wall_entry, portal_entry));
-  const double wall_exit = direction * (direction > 0 ? lane.wall_end : lane.wall_begin) + end_pad;
+    std::clamp(preview_->entry_along, wall_entry, std::max(wall_entry, portal_entry));
+  // 交还控制与解除梁下保护使用同一个车身包络，避免出口先释放、下一周期又压头。
+  const double wall_end = direction * (direction > 0 ? lane.wall_end : lane.wall_begin);
+  const double wall_exit = wall_end + rotation_clearance;
   const double portal_clear =
     direction * (direction > 0 ? lane.portal_end : lane.portal_begin) + end_pad;
   double exit = wall_exit;
   std::optional<double> goal_room;
+  std::optional<double> exit_lateral;
   if (input.raw_path && input.raw_path->header.frame_id == "map" && !input.raw_path->poses.empty()) {
     const Eigen::Vector2d goal = lane.project(pathPoint(input.raw_path->poses.back()));
     const double target_s = direction * goal.x();
@@ -627,6 +619,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (std::abs(goal.y()) <= lane.half_width && target_s >= portal_clear) {
       // 门洞后但侧壁内的目标允许停稳，驻车期间继续保留底盘航向。
       exit = std::min(wall_exit, std::max(portal_clear, target_s - 0.06));
+      if (target_s >= wall_exit && target_s - wall_exit < lane.length) {
+        exit_lateral = goal.y();
+      }
     }
   }
   occupied_ = lane.overlaps(position, rotation_clearance);
@@ -667,19 +662,19 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     confirmed && feedback->aligned &&
     (!lower_gimbal_req || (feedback->gimbal_lowered && feedback->ready));
 
-  // 入口外只发布预告，不提前驱动底盘转向。锁存后先在扫掠安全范围内完成粗 yaw 对齐，
-  // 再用稳定朝向下的雷达观测配准边界，避免斜向视野不足时边走边配准。
+  // 一档预告期（仍在入口锁存区外）：平移继续走常规 MINCO/MPC，下位机提前对齐航向并压低云台。
   const double speed = input.velocity.norm();
   const double brake_distance =
     speed * input.reaction_time + speed * speed / (2.0 * input.brake_deceleration);
   if (
     !locked_ &&
-    (std::abs(sl.y()) > 0.12 ||
-     !shouldLatchPassage(
-       along, sl.y(), latch_entry, lane.half_width, std::max(2.00, brake_distance + 0.40)))) {
+    !shouldLatchPassage(
+      along, sl.y(), latch_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
+    publishHeading(stamp, heading_, true, lower_gimbal_req);
+    rotation_authorized_ = true;
     publishState(
       stamp, PassageStateMsg::PHASE_PREVIEW, static_cast<int>(index), direction, heading_,
-      std::max(0.0, align_entry - along), false, under_beam, false, false);
+      std::max(0.0, align_entry - along), false, under_beam, lower_gimbal_req, feedback_ready);
     return std::nullopt;
   }
 
@@ -709,14 +704,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   if (!grid || !base_position.allFinite() || !axis.allFinite() || !costmap_ros_->isCurrent()) {
     return hold("通道定位或地图暂不可用");
   }
-  // The controller runs at 50 Hz beside the costmap update thread. Never wait
-  // for the master-grid mutex here. A busy map means this cycle cannot certify
-  // a safe swept command, so hold zero and retry on the next controller tick.
-  std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> grid_lock(
-    *grid->getMutex(), std::try_to_lock);
-  if (!grid_lock.owns_lock()) {
-    return hold("通道代价地图正在更新");
-  }
+  const std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*grid->getMutex());
 
   // 车头抵达侧壁之前就从洞内截面估计中线，避免地图横向误差耗尽入口一侧的余量。
   const double wall_span = lane.wall_end - lane.wall_begin;
@@ -754,39 +742,25 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (sampled <= 0.0 || observation_age < -0.05 || observation_age > kPointCloudTimeout) {
       return hold("通道近场点云暂不可用");
     }
-    reaction_time += std::max(0.0, observation_age) + costmap_period_;
+    // 位姿和点云并行采集。input.reaction_time 已含状态年龄，只追加更早的观测差值。
+    reaction_time += std::max(0.0, observation_age - std::max(0.0, age)) + costmap_period_;
   }
   const double registration_range = 0.5 * lane.half_width;
   // 简化洞内穿行策略：进洞前（align 期）完成双侧配准并锁定中线；进入洞内（traverse/reverse）且已获得
   // 双侧截面配准后不再反复重扫侧壁，直接沿锁定中线与下位机锁向稳步前推；若此前仅有临时单侧配准，则继续
   // 扫描直到升级为双侧配准。
-  const bool need_wall_scan = shouldScanPassageWalls(
-    feedback_ready, progress_.phase() == PassagePhase::align, !registration_,
-    registration_ && registration_->single_wall, sample_s - sl.x());
+  const bool need_wall_scan =
+    (progress_.phase() == PassagePhase::align || !registration_ || registration_->single_wall) &&
+    along < wall_end && std::abs(sample_s - sl.x()) <= 2.2;
   if (independent_layers) {
-    prior_lock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(
-      *prior_grid->getMutex(), std::try_to_lock);
-    if (!prior_lock.owns_lock()) {
-      return hold("通道先验地图正在更新");
-    }
-    observation_lock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(
-      *observed_grid->getMutex(), std::try_to_lock);
-    if (!observation_lock.owns_lock()) {
-      return hold("通道实时地图正在更新");
-    }
-    // Live obstacle sweeps still run every controller cycle. Once one wall is
-    // registered, only the optional upgrade to a two-wall fit is throttled so
-    // repeated six-section scans do not compete with the 50 Hz control loop.
-    const double wall_scan_period = registration_ && registration_->single_wall ? 0.35 : 0.20;
-    const bool wall_scan_due =
-      need_wall_scan &&
-      (last_wall_scan_stamp_ < 0.0 || now - last_wall_scan_stamp_ >= wall_scan_period);
-    if (wall_scan_due) {
+    prior_lock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(*prior_grid->getMutex());
+    observation_lock =
+      std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>(*observed_grid->getMutex());
+    if (need_wall_scan &&
+      (last_wall_scan_stamp_ < 0.0 || now - last_wall_scan_stamp_ >= costmap_period_)) {
       last_wall_scan_stamp_ = now;
       std::optional<WallMatch> match;
-      // Six sections cover the full robot length with the current footprint
-      // while halving repeated point-cloud and static-grid scans during align.
-      for (int section = 0; section < 6; ++section) {
+      for (int section = 0; section < 12; ++section) {
         const double offset = section * half_size_.x();
         const double s = std::clamp(
           sample_s + direction * offset, lane.wall_begin + wall_buffer,
@@ -847,29 +821,19 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
         }
       }
     }
-  if (registration_) {
-    const double registered_shift = registration_->live_center - normal.dot(wall_center);
-    const double bias = registered_shift - registration_->prior_center;
-    if (std::abs(bias) <= registration_range) {
-      map_bias = bias;
+    if (registration_) {
+      const double registered_shift = registration_->live_center - normal.dot(wall_center);
+      const double bias = registered_shift - registration_->prior_center;
+      if (std::abs(bias) <= registration_range) {
+        center_shift = registered_shift;
+        map_bias = bias;
+      }
     }
-    // A single-wall observation is useful for finding the wall and estimating
-    // a heading hint, but it cannot establish the tunnel center by itself.
-    // Keep the static centerline for control until the live shift is validated
-    // against the prior map. Otherwise one wrong-side match can create a large
-    // artificial lateral error and make the safe lateral sweep reject every
-    // centering command.
-    if (map_bias.has_value()) {
-      center_shift = registered_shift;
-    }
-  }
   } else if (need_wall_scan) {
-    // A single combined costmap does not provide an independently validated
-    // wall registration. Keep the surveyed lane centerline until a prior/live
-    // pair produces map_bias. Using an unqualified wall pair here can shift the
-    // controller by an entire wall thickness and make the safe centering sweep
-    // reject the only feasible command.
-    center_shift = 0.0;
+    const auto walls = detectSideWalls(
+      *grid, wall_center, axis, lane.half_width, half_size_.y(), grid->getResolution(),
+      nav2_costmap_2d::LETHAL_OBSTACLE, section_offset);
+    center_shift = walls.pair ? walls.pair->shift : 0.0;
   }
 
   // Track the footprint centre. The heading stays fixed during a reverse exit.
@@ -877,65 +841,59 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const Eigen::Vector2d footprint_center = base_position - lateral_offset_ * body_left;
   const double lateral_error = sl.y() - center_shift - lateral_offset_ * normal.dot(body_left);
   const double wall_heading = registration_ ? registration_->heading_offset : 0.0;
-  const double aligned_heading = std::remainder(heading_ + wall_heading, 2.0 * kPi);
-  const double yaw_error = std::remainder(yaw - aligned_heading, 2.0 * kPi);
-  const bool chassis_ready = feedback_ready;
-  // Match the Gazebo / chassis-heading readiness contract. The lower layer
-  // reports aligned inside 0.05 rad, so requiring 2 deg here can leave a
-  // 0.035–0.05 rad residual permanently stopped with no new heading request.
-  const bool yaw_ready = chassis_ready && std::abs(yaw_error) <= 0.05;
-  // Gazebo 的近场点云在洞口贴墙或传感器尚未覆盖洞内截面时，可能暂时没有
-  // 可用的 live/prior wall match。旋转安全验证已经锁存后，静态 passage 几何
-  // 本身仍是一个有效的安全基准。允许这个受限兜底继续做横向回中，避免把
-  // 0.1--0.2 m 的侧向误差冻结在入口。它不会直接放行进洞，ready 仍要求
-  // yaw 和入口横向误差同时满足，所有速度继续经过完整扫掠检查。
-  const bool prior_geometry_authorized =
-    independent_layers && rotation_authorized_ && yaw_ready;
-  const bool registered =
-    !independent_layers || map_bias.has_value() || prior_geometry_authorized;
-  if (prior_geometry_authorized && !map_bias.has_value()) {
-    RCLCPP_INFO_THROTTLE(
-      node->get_logger(), *node->get_clock(), 1500,
-      "过洞使用已授权先验几何兜底，等待横向回中后进入");
-  }
-  // A 5 cm occupancy grid cannot reliably distinguish a 4.5 cm lateral error
-  // from a centred pose. Keep the entry gate just outside one cell of map
-  // quantization, while the full swept-footprint check below remains the
-  // collision-safety authority for every commanded velocity.
-  const double entry_lateral_tolerance = std::max(0.06, grid->getResolution() + 0.01);
+  const double yaw_error = std::remainder(yaw - heading_ - wall_heading, 2.0 * kPi);
+  const bool yaw_ready = passageHeadingReady(rotation_authorized_, feedback_ready, yaw, heading_);
+  // 有实测净宽的通道可在点云鲜活、航向已对齐时按测绘中线靠近入口。
+  // 无配准时不做任何栅格修正，仍用包含实时障碍的合成图检查整个制动足迹。
+  const bool surveyed_center = !registration_ && yaw_ready && lidar_layer &&
+    static_half_width_ >= half_size_.y() + grid->getResolution();
+  const bool registered = !independent_layers || map_bias.has_value() || surveyed_center;
   if (!registered && along >= align_entry - 0.25) {
     RCLCPP_INFO_THROTTLE(
       node->get_logger(), *node->get_clock(), 1500,
       "入口缺少有效的边界配准，距离侧壁预留边界 %.3f m", align_entry - along);
   }
-  const auto speedForRoom = [&](double room) {
+  const auto speedForRoom = [&](double room, double lead = 0.0) {
+    const double latency = input.reaction_time + lead;
     room = std::max(0.0, room);
     return room > 0.0
              ? 2.0 * room /
-                 (reaction_time +
-                  std::sqrt(reaction_time * reaction_time + 2.0 * room / input.brake_deceleration))
+                 (latency +
+                  std::sqrt(latency * latency + 2.0 * room / input.brake_deceleration))
              : 0.0;
   };
+  // 转向与归中同时进行，按转完后的车体偏心量预瞄，扫掠仍覆盖实时姿态。
+  const double approach_error = sl.y() - center_shift - direction * lateral_offset_;
+  const double steering_error = yaw_ready ? lateral_error : approach_error;
   const double side_error =
-    // Before the portal, use the measured centerline error for corrective
-    // steering throughout the range that can fail entry readiness. The old
-    // 0.12 m dead band was wider than entry_lateral_tolerance (0.06 m), so a
-    // 6–12 cm unregistered offset was only corrected as a quantized sliver
-    // while the static wall endpoint made every forward sweep fail.
-    (registered || along < align_entry)
-      ? lateral_error
-      : std::clamp(lateral_error, -grid->getResolution(), grid->getResolution());
+    (registered || (along < align_entry && std::abs(steering_error) > 0.12))
+      ? steering_error
+      : std::clamp(steering_error, -grid->getResolution(), grid->getResolution());
   const double lateral_velocity = normal.dot(input.velocity);
-  // Keep cross-track correction bounded even if localization briefly reports
-  // a large lane error. Sweeps still validate direction and braking, while a
-  // multi-metre error cannot become a multi-m/s lateral command that pulls the
-  // chassis farther from the portal before registration recovers.
-  const double lateral_cap = std::min(input.max_linear_speed, 0.25);
-  const double lateral =
-    std::clamp(-3.5 * side_error - 0.22 * lateral_velocity, -lateral_cap, lateral_cap);
-  const double predicted_yaw_error = std::min(kPi / 2, std::abs(yaw_rate_) * reaction_time);
+  // 限制归中横向速度的制动距离不越过中线太多，避免斜入大横偏时全速侧移的制动扫掠体扫到对侧远墙。
+  const bool turning = !yaw_ready && std::abs(yaw_error) > 0.06;
+  // 小横偏时让转向与归中同时收敛，避免横移先冲到外墙、转向尚未完成。
+  const double turn_gain = std::clamp(0.7 + 2.5 * std::abs(side_error), 0.85, 1.60);
+  const double lateral_cap = std::min(input.max_linear_speed,
+    turning ? std::clamp(turn_gain * std::abs(side_error) - 0.12 * std::abs(lateral_velocity), 0.05, 0.71)
+            : std::max(0.25, speedForRoom(std::abs(side_error) + 0.10)));
+  const double gain = progress_.phase() == PassagePhase::align ? 7.5 : 3.5;
+  double lateral =
+    std::clamp(-gain * side_error - 0.22 * lateral_velocity, -lateral_cap, lateral_cap);
+  // 车尾离开护墙后，按出口目标收敛，不再把偏心车体的轴线延长到外墙旁。
+  // 交还普通导航前仍保持锁向、压头和制动扫掠。
+  if (exit_lateral && progress_.phase() == PassagePhase::traverse && yaw_ready &&
+    along > wall_end + end_pad) {
+    lateral = std::clamp(5.0 * (*exit_lateral - sl.y()) - 0.22 * lateral_velocity, -0.5, 0.5);
+  }
+  const bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
+  // 到位回报与最新 TF 一致后，消去转向期低通角速度的拖尾。仍用当前朝向做足迹扫掠。
+  const double sweep_rate = yaw_ready && std::abs(yaw_error) < 0.035
+    ? std::min(std::abs(yaw_rate_), std::abs(feedback->yaw_rate_command) + 0.02)
+    : std::abs(yaw_rate_);
+  const double predicted_yaw_error = std::min(kPi / 2, sweep_rate * reaction_time);
   const Eigen::Vector2d half_size =
-    half_size_.array() + std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) * std::sin(predicted_yaw_error);
+    half_size_.array() + body_radius * std::sin(predicted_yaw_error);
   const double wall_end_pad = 1.5 * grid->getResolution();
   const double observed_inner_band =
     std::max(0.25, lane.half_width - std::sqrt(2.0) * grid->getResolution());
@@ -945,89 +903,36 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     normal,
     observed_inner_band,
     lane.wall_begin - sample_s - wall_end_pad,
-    lane.wall_end - sample_s + wall_end_pad,
-    0,
-    static_half_width_};
+    lane.wall_end - sample_s + wall_end_pad};
   Eigen::Vector2d obstacle = Eigen::Vector2d::Zero();
   const char * blocking_grid = "合成图";
   bool isolated_live_obstacle = false;
-  unsigned int sweep_call_count = 0;
   const auto sweep = [&](
                        const Eigen::Vector2d & velocity, const Eigen::Vector2d & heading_vec,
                        const Eigen::Vector2d & size, bool permit_separation,
-                       double decel_override = -1.0) {
-    ++sweep_call_count;
-    const auto sweep_begin = std::chrono::steady_clock::now();
-    const auto evaluate_sweep = [&]() -> bool {
+                       double decel_override = -1.0, bool full_turn = false,
+                       double latency_override = -1.0) {
+    const double latency = latency_override < 0.0 ? reaction_time : latency_override;
     const double decel = decel_override >= 0.0 ? decel_override : input.brake_deceleration;
     const Eigen::Vector2d perpendicular(-heading_vec.y(), heading_vec.x());
     // Rotate the eccentric footprint about base_link for each sampled heading.
-    const Eigen::Vector2d center = base_position - lateral_offset_ * perpendicular;
+    const double offset = full_turn ? 0.0 : lateral_offset_;
+    const double cut = full_turn ? (2.0 - std::sqrt(2.0)) * size.x() : corner_cut_;
+    const Eigen::Vector2d center = base_position - offset * perpendicular;
     const Eigen::Vector2d prior_size =
       size + kAxialSafetyMargin * Eigen::Vector2d(
                                     std::abs(axis.dot(heading_vec)),
                                     std::abs(axis.dot(perpendicular)));
     isolated_live_obstacle = false;
     if (!map_bias) {
-      if (!independent_layers) {
-        blocking_grid = "合成图";
-        return sweepClear(
-          *grid, center, heading_vec, prior_size, velocity, reaction_time,
-          decel, &obstacle, corner_cut_, true, permit_separation);
-      }
-
-      // Registration may take several point-cloud updates after the chassis
-      // turns to face the tunnel. Until then the merged master grid makes the
-      // surveyed side walls indistinguishable from a new obstacle. Keep the
-      // two safety sources separate and mask only the calibrated wall band in
-      // each source. This preserves braking on unregistered live obstacles and
-      // on every static-map obstacle outside the tunnel walls.
-      if (!sweepClear(
-            *observed_grid, center, heading_vec, size, velocity, reaction_time,
-            decel, &obstacle, corner_cut_, false, permit_separation, &observed_wall)) {
-        blocking_grid = "实时图";
-        unsigned int x, y;
-        const bool held = observed_wall.layer &&
-                          observed_grid->worldToMap(obstacle.x(), obstacle.y(), x, y) &&
-                          !observed_wall.layer->observedBounds(x, y);
-        isolated_live_obstacle = held || isolatedObservation(*observed_grid, obstacle);
-        return false;
-      }
-
-      // The raw static_layer grid remains on the map lattice while the rolling
-      // observation layer and the master costmap use planning_frame (odom in
-      // truth simulation). Convert the checked pose and motion back to map
-      // before querying the unregistered prior grid. Using `center` here
-      // compared odom coordinates against map cells and could report a distant
-      // map obstacle as a blocking cell at the robot's current odom position.
-      const Eigen::Rotation2Dd to_map = to_planning.inverse();
-      const Eigen::Vector2d map_center = to_map * (center - translation);
-      const Eigen::Vector2d map_axis = to_map * heading_vec;
-      const Eigen::Vector2d map_velocity = to_map * velocity;
-      const double prior_end_pad = 0.5 * prior_grid->getResolution();
-      const ObservedWall surveyed_wall{
-        nullptr,
-        lane.point(sample_s),
-        lane.normal(),
-        static_half_width_ > 0.0
-          ? static_half_width_ - std::sqrt(2.0) * prior_grid->getResolution()
-          : observed_wall.inner_band,
-        lane.wall_begin - sample_s - prior_end_pad,
-        lane.wall_end - sample_s + prior_end_pad,
-        0,
-        static_half_width_};
-      const bool prior_clear = sweepClear(
-        *prior_grid, map_center, map_axis, prior_size, map_velocity, reaction_time,
-        decel, &obstacle, corner_cut_, true, permit_separation, &surveyed_wall);
-      if (!prior_clear) {
-        blocking_grid = "先验图";
-        obstacle = to_planning * obstacle + translation;
-      }
-      return prior_clear;
+      blocking_grid = "合成图";
+      return sweepClear(
+        *grid, center, heading_vec, prior_size, velocity, latency,
+        decel, &obstacle, cut, true, permit_separation);
     }
     if (!sweepClear(
-          *observed_grid, center, heading_vec, size, velocity, reaction_time,
-          decel, &obstacle, corner_cut_, false, permit_separation,
+          *observed_grid, center, heading_vec, size, velocity, latency,
+          decel, &obstacle, cut, false, permit_separation,
           &observed_wall)) {
       blocking_grid = "实时图";
       unsigned int x, y;
@@ -1037,35 +942,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       isolated_live_obstacle = held || isolatedObservation(*observed_grid, obstacle);
       return false;
     }
-    // Once dual-wall registration and the entrance safety checks have admitted
-    // traversal, the static map geometry is fixed. Keep checking the fresh lidar
-    // layer above for live obstacles, while avoiding a repeated prior-map sweep.
-    if (
-      !registration_->single_wall &&
-      (progress_.phase() == PassagePhase::traverse ||
-       progress_.phase() == PassagePhase::reverse)) {
-      return true;
-    }
+    // 静态先验不依赖最近一帧点云，保留控制反应时间和完整制动距离。
+    // 上面的实时层仍按采样年龄和代价地图更新周期扩展扫掠。
     const Eigen::Vector2d map_axis = to_planning.inverse() * heading_vec;
-    const Eigen::Vector2d map_center = position - lateral_offset_ * Eigen::Vector2d(-map_axis.y(), map_axis.x());
+    const Eigen::Vector2d map_center = position - offset * Eigen::Vector2d(-map_axis.y(), map_axis.x());
     const Eigen::Vector2d map_velocity = to_planning.inverse() * velocity;
-    const ObservedWall original_wall{
-      nullptr,
-      lane.point(sample_s),
-      lane.normal(),
-      observed_wall.inner_band,
-      observed_wall.along_min,
-      observed_wall.along_max,
-      registration_->observed_side};
-    if (
-      registration_->single_wall && static_half_width_ <= 0.0 &&
-      !sweepClear(
-        *prior_grid, map_center, map_axis, prior_size, map_velocity, reaction_time,
-        decel, &obstacle, corner_cut_, true, permit_separation, &original_wall)) {
-      blocking_grid = "单侧配准的原位先验图";
-      obstacle = to_planning * obstacle + translation;
-      return false;
-    }
     const double prior_end_pad = 0.5 * prior_grid->getResolution();
     const ObservedWall prior_wall{
       nullptr,
@@ -1076,43 +957,98 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       lane.wall_end - sample_s + prior_end_pad,
       0,
       static_half_width_};
+    // 单侧配准还要检查未平移的对侧先验。两次检查使用同一标定壁面，
+    // 避免把原位先验中占用格的内边缘误当作另一道更窄的实体墙。
+    ObservedWall original_wall = prior_wall;
+    original_wall.checked_side = registration_->observed_side;
+    if (
+      registration_->single_wall &&
+      !sweepClear(
+        *prior_grid, map_center, map_axis, prior_size, map_velocity, input.reaction_time,
+        decel, &obstacle, cut, true, permit_separation, &original_wall)) {
+      blocking_grid = "单侧配准的原位先验图";
+      obstacle = to_planning * obstacle + translation;
+      return false;
+    }
     const Eigen::Vector2d shifted = map_center - *map_bias * lane.normal();
     const bool ok = sweepClear(
-      *prior_grid, shifted, map_axis, prior_size, map_velocity, reaction_time,
-      decel, &obstacle, corner_cut_, true, permit_separation, &prior_wall);
+      *prior_grid, shifted, map_axis, prior_size, map_velocity, input.reaction_time,
+      decel, &obstacle, cut, true, permit_separation, &prior_wall);
     if (!ok) {
       blocking_grid = "先验图";
       obstacle = to_planning * obstacle + translation + *map_bias * normal;
     }
     return ok;
-    };
-    const bool clear = evaluate_sweep();
-    const double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                std::chrono::steady_clock::now() - sweep_begin).count();
-    if (elapsed_ms >= 5.0) {
-      RCLCPP_INFO_THROTTLE(
-        node->get_logger(), *node->get_clock(), 1000,
-        "过洞扫掠耗时 %.2f ms clear=%d phase=%u grid=%s speed=%.2f registered=%d",
-        elapsed_ms, clear ? 1 : 0, static_cast<unsigned>(phaseToMsg(progress_.phase())),
-        blocking_grid, velocity.norm(), map_bias.has_value() ? 1 : 0);
-    }
-    return clear;
   };
+  // 对齐时车体绕 base_link 转动。偏心足迹的外接圆能覆盖全部角度，
+  // 用沿通道的外切正八边形扫掠到刹停点，避免大角速下重复放大矩形。
+  // 有完整关节行程标定时采用覆盖升降全过程的网格包络。
+  // 其他车模仍使用偏心矩形的外接圆，放行穿洞仍需收到同一请求的压头到位反馈。
+  const double turn_radius = passage_turn_radius_ > 0.0 ? passage_turn_radius_ : body_radius;
+  const Eigen::Vector2d turn_box = Eigen::Vector2d::Constant(turn_radius);
+  // 优先用整圈包络，靠墙时再逐角度检查到目标航向的偏心足迹。
+  const auto rotation_clear = [&]() {
+    if (sweep(Eigen::Vector2d::Zero(), axis, turn_box.array() + 0.020, false, -1.0, true)) {
+      return true;
+    }
+    const double correction = std::remainder(heading_ - yaw, 2.0 * kPi);
+    const int samples = std::max(1, static_cast<int>(std::ceil(std::abs(correction) / 0.04)));
+    const Eigen::Vector2d padded = half_size_.array() + 0.014;
+    for (int i = 0; i <= samples; ++i) {
+      const Eigen::Vector2d heading_vec = Eigen::Rotation2Dd(correction * i / samples) * body_axis;
+      if (!sweep(Eigen::Vector2d::Zero(), heading_vec, padded, false)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const bool can_turn = yaw_ready || rotation_clear();
+  if (turning && !can_turn) {
+    // 转向包络碰到洞外侧墙，先保姿横移，远离触发门控的墙面。候选仍需通过
+    // 下方当前姿态及角速度的制动扫掠，不能为了获取转向空间直接向洞内推进。
+    const double side = normal.dot(obstacle - base_position);
+    if (std::abs(side) > 0.5 * half_size_.y() && std::abs(sl.y()) < lane.half_width) {
+      const double gap = turn_radius + 0.07 - std::abs(side);
+      lateral = -std::copysign(
+        std::clamp(4.5 * gap - 0.15 * std::abs(lateral_velocity), 0.24, 0.55), side);
+    }
+  } else if (turning && std::abs(side_error) < 0.20) {
+    // 大角度原地掉头的扫掠中心是 base_link，最后再补偿折叠车体的偏心量。
+    const double blend = std::clamp(std::abs(yaw_error) / 0.8, 0.0, 1.0);
+    const double pivot_error = approach_error + blend * direction * lateral_offset_;
+    const double pivot_gain = std::abs(steering_error) < 0.065 ? 0.74 : turn_gain;
+    lateral = std::clamp(
+      -pivot_gain * pivot_error - 0.10 * lateral_velocity, -lateral_cap, lateral_cap);
+  }
+  if (can_turn && registered && progress_.phase() == PassagePhase::align &&
+    std::abs(steering_error) > 0.065) {
+    // 大横偏斜入时，在最后四分之一圈逐渐接入直行归中，避免转完才二次横冲。
+    // 按实时图延迟给侧移预留制动行程，合速度仍须通过下方完整的扫掠检查。
+    const double blend = std::clamp(1.0 - std::abs(yaw_error) / (kPi / 2), 0.0, 1.0);
+    double cap =
+      speedForRoom(std::abs(steering_error) + 0.035, reaction_time - input.reaction_time);
+    if (!yaw_ready) {
+      // 尚未对准时只延续已有的向心运动，不为小横偏的原地掉头额外提速。
+      const double closing = -std::copysign(1.0, steering_error) * lateral_velocity;
+      cap = std::min(cap, std::max(std::abs(lateral), closing));
+    }
+    const double centering = std::clamp(-gain * steering_error - 0.22 * lateral_velocity, -cap, cap);
+    lateral += blend * (centering - lateral);
+  }
+  // 保姿时仅沿已验证的当前朝向平移让出转向空间。仍在旋转时保留角速度扫掠。
+  // 低通角速度在转向末尾仍较大，这段时间沿用完整旋转包络，
+  // 避免切到同时扩张长宽的矩形后，在墙角凭空多出两个尖角。
+  const bool rotate_sweep = (can_turn && !yaw_ready && (turning || sweep_rate > 0.16)) ||
+    half_size.minCoeff() >= turn_radius;
   const auto safe = [&](const Eigen::Vector2d & velocity, bool permit_separation = false) {
+    if (rotate_sweep) {
+      return sweep(velocity, axis, turn_box, false, -1.0, true);
+    }
     return sweep(velocity, body_axis, half_size, permit_separation);
   };
-  const auto scaleSafe = [&](
-                            const Eigen::Vector2d & candidate,
-                            bool candidate_known_unsafe = false) -> std::optional<Eigen::Vector2d> {
-    if (!candidate_known_unsafe && safe(candidate, true)) {
-      return candidate;
-    }
+  const auto scaleSafe = [&](const Eigen::Vector2d & candidate) -> std::optional<Eigen::Vector2d> {
     double low = 0.0, high = 1.0;
-    // The safety boundary is map-cell quantized. Refining a safe velocity to
-    // 1.5 cm/s adds several full costmap sweeps without improving collision
-    // classification. A 5 cm/s bracket is below one controller acceleration
-    // step at 50 Hz for this platform and materially caps fallback work.
-    while ((high - low) * candidate.norm() > 0.05) {
+    while ((high - low) * candidate.norm() > 0.015) {
       const double mid = 0.5 * (low + high);
       if (safe(mid * candidate, true)) {
         low = mid;
@@ -1134,9 +1070,23 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       return tracking;
     }
     if (centering && std::abs(transverse) > 1e-6) {
+      // 航向已收敛时尽量保留轴向速度，同时确保剩余侧移能在墙前完成。
+      if (yaw_ready && registered && longitudinal > 0.0) {
+        const double gap = align_entry - along - 0.06;
+        const double needed = std::max(0.0, std::abs(lateral_error) - 0.025);
+        if (gap > 0.0 && 0.5 * std::abs(transverse) * gap >= needed * longitudinal) {
+          const Eigen::Vector2d gentler = axial + 0.5 * transverse * normal;
+          if (safe(gentler, true)) {
+            return gentler;
+          }
+        }
+      }
       // 对齐归中阶段绝不能为了保留微小轴向爬行而直接丢弃横向归中；优先缩比例保留归中分量。
-      if (const auto scaled_track = scaleSafe(tracking, true)) {
+      if (const auto scaled_track = scaleSafe(tracking)) {
         return scaled_track;
+      }
+      if (safe(transverse * normal, true)) {
+        return transverse * normal;
       }
       if (const auto scaled_lat = scaleSafe(transverse * normal)) {
         return scaled_lat;
@@ -1144,71 +1094,49 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       return std::nullopt;
     }
     if (std::abs(transverse) > 1e-6 && std::abs(longitudinal) > 1e-6 && safe(axial, true)) {
+      if (exit_lateral && along > wall_end + end_pad) {
+        const Eigen::Vector2d gentler = axial + 0.5 * transverse * normal;
+        if (safe(gentler, true)) {
+          return gentler;
+        }
+      }
       return axial;
     }
-    // When the combined vector grazes a wall, retain the independently
-    // verified axial staging motion at a safe reduced speed. Dropping directly
-    // to lateral-only correction can move the chassis farther off the lane
-    // while it is trying to reach the rotation staging pose.
-    if (std::abs(longitudinal) > 1e-6) {
-      if (const auto scaled_axial = scaleSafe(axial, true)) {
-        return scaled_axial;
-      }
-    }
-    return scaleSafe(tracking, true);
+    return scaleSafe(tracking);
   };
   const double dt_control = now - input.previous_control_stamp;
   const bool fresh_input = input.has_previous_velocity && input.previous_control_stamp >= 0.0 &&
                            dt_control > 0.0 && dt_control < kPoseTimeout;
-  // Base passage acceleration on the measured chassis velocity projected onto
-  // the lane. `previous_velocity` is the previous controller output and can be
-  // deliberately reset to zero by a stop/lock transition even while odometry
-  // shows the chassis already moving. Reusing that zero caps every subsequent
-  // tick to one acceleration increment and leaves tunnel traversal crawling.
-  const double axial_reference = direction * axis.dot(input.velocity);
+  const double axial_reference = std::max(
+    direction * axis.dot(fresh_input ? input.previous_velocity : input.velocity),
+    direction * axis.dot(input.velocity));
   const double increment =
     input.effective_accel_limit * (fresh_input ? dt_control : input.prediction_dt);
-  double traverse_speed = std::clamp(
-    std::max(0.0, axial_reference) + increment, 0.0, input.effective_speed_limit);
+  double traverse_speed =
+    std::clamp(std::max(0.0, axial_reference) + increment, 0.0, input.effective_speed_limit);
   // 出洞移交 MINCO 前轻微收紧巡航上限，防止下坡重力将实测速度推高到 MINCO 2% 超速拒收线以上。
-  if (exit - along <= std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + brake_distance) {
+  if (exit - along <= body_radius + brake_distance) {
     traverse_speed = std::min(traverse_speed, 0.95 * input.effective_speed_limit);
   }
-  double forward_probe_speed = traverse_speed;
-  if (goal_room) {
-    forward_probe_speed = std::min(forward_probe_speed, speedForRoom(*goal_room));
-  }
+  // 提前一个地图更新周期进入出口减速段，给限加速度的速度平滑器留出响应时间。
+  const double goal_speed = goal_room
+    ? speedForRoom(*goal_room, costmap_period_ + input.prediction_dt)
+    : input.effective_speed_limit;
+  double forward_probe_speed = std::min(traverse_speed, goal_speed);
   if (exit < wall_exit) {
     forward_probe_speed =
       std::min(forward_probe_speed, 1.4 * std::max(0.0, exit - along + 0.04));
   }
   const auto forward = chooseVelocity(forward_probe_speed, lateral);
   const bool forward_clear = forward.has_value();
-  if (!forward_clear) {
-    RCLCPP_INFO_THROTTLE(
-      node->get_logger(), *node->get_clock(), 1000,
-      "过洞入口候选被拒 grid=%s obstacle=(%.3f,%.3f) along=%.3f lateral=%.3f "
-      "probe=%.3f velocity=(%.3f,%.3f) registered=%d sweeps=%u",
-      blocking_grid, obstacle.x(), obstacle.y(), along, lateral_error, forward_probe_speed,
-      input.velocity.x(), input.velocity.y(), map_bias.has_value() ? 1 : 0, sweep_call_count);
-  }
-  const bool ready =
-    registered && yaw_ready &&
-    std::abs(lateral_error) <= entry_lateral_tolerance;
-  RCLCPP_INFO_THROTTLE(
-    node->get_logger(), *node->get_clock(), 1000,
-    "过洞对齐诊断 lane=%d pos=(%.3f,%.3f) sl=(%.3f,%.3f) along=%.3f center=%.3f lateral=%.3f yaw_err=%.3f registered=%d yaw_ready=%d forward_clear=%d ready=%d",
-    static_cast<int>(index), position.x(), position.y(), sl.x(), sl.y(), along, center_shift,
-    lateral_error, yaw_error, registered, yaw_ready, forward_clear, ready);
 
   const auto current_phase = progress_.step(
     along, align_entry - 0.35, align_entry, exit, ready, forward_clear, now, isolated_live_obstacle,
     std::abs(lateral_error) +
-      half_size.norm() * (std::abs(yaw_error) + reaction_time * std::abs(yaw_rate_)),
-    independent_layers && !registered);
+      half_size.norm() * (std::abs(yaw_error) + reaction_time * std::abs(yaw_rate_)));
   if (
     current_phase == PassagePhase::traverse && input.request_external_plan &&
-    exit - along <= std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_)) + brake_distance) {
+    exit - along <= body_radius + brake_distance) {
     input.request_external_plan();
   }
   if (current_phase == PassagePhase::clear) {
@@ -1248,313 +1176,68 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     return out;
   }
 
-  // The same footprint rotation sweep is queried both for the heading request
-  // and, on a blocked align command, for the recenter fallback below.
-  // It depends only on this control cycle's pose/map snapshot, so evaluate it
-  // at most once per cycle. Repeating dozens of angle samples here can push a
-  // 50 Hz controller cycle over its 20 ms deadline exactly when the robot is
-  // already waiting at a narrow entrance.
-  std::optional<bool> rotation_clear_cache;
-  int rotation_blocked_sample = -1;
-  int rotation_sample_count = 0;
-  const auto rotation_clear = [&]() {
-    if (rotation_clear_cache) {
-      return *rotation_clear_cache;
-    }
-    const int samples = std::max(1, static_cast<int>(std::ceil(std::abs(yaw_error) / 0.04)));
-    rotation_sample_count = samples;
-    const Eigen::Vector2d padded = half_size_.array() + 0.014;
-    const auto prior_only_clear = [&](const Eigen::Vector2d &heading_vec) {
-      if (!prior_grid) {
-        return false;
-      }
-      const Eigen::Vector2d perpendicular(-heading_vec.y(), heading_vec.x());
-      const Eigen::Vector2d center = base_position - lateral_offset_ * perpendicular;
-      const Eigen::Vector2d prior_size =
-        padded + kAxialSafetyMargin * Eigen::Vector2d(
-          std::abs(axis.dot(heading_vec)), std::abs(axis.dot(perpendicular)));
-      const Eigen::Rotation2Dd to_map = to_planning.inverse();
-      const Eigen::Vector2d map_center = to_map * (center - translation);
-      const Eigen::Vector2d map_axis = to_map * heading_vec;
-      const double prior_end_pad = 0.5 * prior_grid->getResolution();
-      const ObservedWall surveyed_wall{
-        nullptr,
-        lane.point(sample_s),
-        lane.normal(),
-        static_half_width_ > 0.0
-          ? static_half_width_ - std::sqrt(2.0) * prior_grid->getResolution()
-          : observed_wall.inner_band,
-        lane.wall_begin - sample_s - prior_end_pad,
-        lane.wall_end - sample_s + prior_end_pad,
-        0,
-        static_half_width_};
-      Eigen::Vector2d prior_obstacle = Eigen::Vector2d::Zero();
-      return sweepClear(
-        *prior_grid, map_center, map_axis, prior_size, Eigen::Vector2d::Zero(),
-        reaction_time, input.brake_deceleration, &prior_obstacle, corner_cut_, true, false,
-        &surveyed_wall);
-    };
-    const auto live_hit_is_tunnel_wall = [&]() {
-      if (!independent_layers || !std::isfinite(obstacle.x()) || !std::isfinite(obstacle.y())) {
-        return false;
-      }
-      const Eigen::Vector2d map_obstacle = to_planning.inverse() * (obstacle - translation);
-      const Eigen::Vector2d obstacle_sl = lane.project(map_obstacle);
-      const double wall_half = static_half_width_ > 0.0 ? static_half_width_ : lane.half_width;
-      return std::abs(std::abs(obstacle_sl.y()) - wall_half) <= 0.25 &&
-             obstacle_sl.x() >= -1.50 && obstacle_sl.x() <= lane.wall_end + 0.50;
-    };
-    for (int i = 0; i <= samples; ++i) {
-      const Eigen::Vector2d heading_vec = Eigen::Rotation2Dd(-yaw_error * i / samples) * body_axis;
-      if (!sweep(Eigen::Vector2d::Zero(), heading_vec, padded, false)) {
-        // Before boundary registration, lidar sees the tunnel's fixed side wall
-        // as a live obstacle. Recheck that sample against the calibrated prior
-        // map and only reject it when the live hit is independent or the prior
-        // geometry is also occupied. This preserves the safety sweep while
-        // allowing the required turn-before-registration sequence.
-        const bool realtime_wall_only =
-          independent_layers && std::string(blocking_grid) == "实时图" &&
-          (!isolated_live_obstacle || live_hit_is_tunnel_wall());
-        if (!realtime_wall_only || !prior_only_clear(heading_vec)) {
-          rotation_blocked_sample = i;
-          rotation_clear_cache = false;
-          return *rotation_clear_cache;
-        }
-      }
-    }
-    rotation_clear_cache = true;
-    return *rotation_clear_cache;
-  };
-  // Do not start the protocol yaw while translational or residual angular
-  // motion is still present. The heading loop and a leftover chassis velocity
-  // otherwise couple through the command frame and can throw the vehicle out
-  // of the entrance during the turn.
-  const bool turn_motion_clear =
-    passageTurnMayBegin(input.velocity.norm(), std::abs(yaw_rate_));
-  bool rotation_is_clear = yaw_ready || rotation_authorized_;
-  if (!rotation_is_clear && turn_motion_clear && rotation_clear()) {
-    rotation_authorized_ = true;
-    rotation_is_clear = true;
-    RCLCPP_INFO(node->get_logger(), "过洞旋转安全验证通过，锁存 yaw 执行授权");
-  }
-  // A stopped chassis can still collide while rotating. Only the complete
-  // swept-footprint check authorizes the protocol yaw request. If the current
-  // staging pose is too close to the portal, hold the current yaw and let the
-  // normal candidate selector retreat or recenter before trying again.
-  if (current_phase == PassagePhase::align && !yaw_ready) {
-    publishHeading(
-      stamp, rotation_is_clear ? aligned_heading : yaw, rotation_is_clear,
-      rotation_is_clear && lower_gimbal_req);
-    if (rotation_is_clear) {
-      publishState(
-        stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, aligned_heading,
-        std::max(0.0, align_entry - along), true, under_beam, lower_gimbal_req, chassis_ready);
-      StepOutput out;
-      out.command = input.make_stop_command("等待安全航向对齐", now);
-      out.owner = "passage_align";
-      out.stop_reason = "等待安全航向对齐";
-      return out;
-    }
-  }
-
-  const bool can_turn = rotation_is_clear;
-  publishHeading(
-    stamp, can_turn ? aligned_heading : yaw, can_turn, can_turn && lower_gimbal_req);
+  // 旋转受阻时下发当前航向让下位机制动停旋保姿，绝不向墙体硬转。
+  publishHeading(stamp, can_turn ? heading_ : yaw, true, lower_gimbal_req);
+  rotation_authorized_ = can_turn;
 
   publishState(
-    stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, aligned_heading,
-    std::max(0.0, align_entry - along), true, under_beam, lower_gimbal_req, chassis_ready);
+    stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, heading_,
+    std::max(0.0, align_entry - along), true, under_beam, lower_gimbal_req, yaw_ready);
 
   double expected_longitudinal;
-  if (current_phase == PassagePhase::align && !registered && yaw_ready) {
-    // After yaw is aligned, keep the chassis parked while the lidar gets a
-    // valid live/prior wall match. Move only to the registration window, then
-    // hold before the portal. This keeps the radar close enough to see both
-    // boundaries without allowing an unregistered entry.
-    const double registration_room = std::max(0.0, align_entry - along - 0.18);
-    expected_longitudinal = yaw_ready
-      ? std::min(0.25, speedForRoom(registration_room))
-      : 0.0;
+  if (!can_turn) {
+    expected_longitudinal = 0.0;
   } else if (current_phase == PassagePhase::reverse) {
     const double retreat = std::min(
       {input.effective_speed_limit, std::max(0.0, -axial_reference) + increment,
        speedForRoom(along - align_entry + 0.18)});
     expected_longitudinal = yaw_ready ? -retreat : 0.0;
   } else if (current_phase == PassagePhase::traverse || ready) {
-    // Once alignment is complete, ask for a useful tunnel cruise speed instead
-    // of repeatedly restarting the ramp from low measured velocity. The
-    // velocity smoother still enforces the configured acceleration limit, and
-    // chooseVelocity() below subjects the complete braking sweep to the map.
-    const double cruise_target = std::min(kPassageCruiseFloor, input.effective_speed_limit);
-    expected_longitudinal = chassis_ready ? std::max(traverse_speed, cruise_target) : 0.0;
-  } else if (!yaw_ready) {
-    // Turn only outside the full-rotation envelope. If the lock happened too
-    // close to a portal, move along the lane axis to a clear staging pose.
-    // The safe move can be forward or backward because the blocked sweep may
-    // be caused by an obstacle behind the chassis rather than the portal wall.
-    const double wall_start_along =
-      direction * (direction > 0 ? lane.wall_begin : lane.wall_end);
-    const double safe_stage = wall_start_along - rotation_clearance - kRotationStageExtraMargin;
-    const double staging_error = along - safe_stage;
-    // Do not leave a 4 cm dead band here. Inside that band speedForRoom() can
-    // become zero while the chassis is still physically before the staging
-    // pose, so no command is ever large enough to break static friction.
-    const int staging_direction =
-      srm27_passage::passageStagingDirection(along, safe_stage, 0.05);
-    // The staging controller used a zero-width dead band. Tiny pose updates
-    // around safe_stage then alternated forward and reverse kicks, keeping the
-    // measured chassis speed above the stop-before-yaw threshold forever.
-    // Once the robot is in the staging band and close to lane center, command
-    // a real stop so the swept-yaw check can authorize the heading request.
-    if (staging_direction == 0 && std::abs(lateral_error) <= 0.06) {
-      StepOutput out;
-      out.command = input.make_stop_command("暂存点已到，等待车体停稳", now);
-      out.owner = "passage_align";
-      out.stop_reason = "暂存点已到，等待车体停稳";
-      return out;
-    }
-    if (!rotation_is_clear && staging_direction < 0) {
-      const double retreat_speed = std::min(
-        0.35, std::max(0.22, speedForRoom(std::max(0.0, staging_error))));
-      expected_longitudinal = -retreat_speed;
-    } else {
-      const double advance_room = std::max(0.0, safe_stage - along);
-      if (!rotation_is_clear) {
-        // A few centimetres before the staging pose, speedForRoom() can fall
-        // below the Gazebo/chassis static-friction breakaway threshold. The
-        // swept safety check still validates the complete braking envelope, so
-        // use a bounded kick speed and let the room clamp stop it at staging.
-        const double staging_speed = std::min(
-          0.15, std::max(0.12, speedForRoom(advance_room)));
-        expected_longitudinal = staging_direction * staging_speed;
-      } else {
-        expected_longitudinal = 0.0;
-      }
-    }
+    expected_longitudinal = yaw_ready ? traverse_speed : 0.0;
   } else {
-    const double room = std::max(0.0, align_entry - along - 0.06);
+    // align_entry 已包含纵向安全余量。转弯时用整圈半径替换车身半长，
+    // 保持旋转边界；最后一段按剩余转角分配行程，避免转完前速度衰减到零。
+    const bool pivoting = turning && std::abs(steering_error) < 0.065;
+    const double alignment_room = yaw_ready ? 0.0 : turn_radius - half_size_.x();
+    const double buffer = pivoting ? 0.0 : kAxialSafetyMargin;
+    const double room = std::max(0.0, align_entry - along - buffer - alignment_room);
     expected_longitudinal = std::min(traverse_speed, speedForRoom(room));
-    if (std::abs(lateral_error) >= 0.045) {
+    if (turning) {
+      const double turn_time = pivoting ? 0.32 + 0.20 * std::abs(yaw_error) : 0.75;
+      expected_longitudinal = std::min(expected_longitudinal, room / turn_time);
+    }
+    // 转动过程中偏心足迹会自行回正。仅按转完以后仍需消除的横偏限制推进，
+    // 旋转包络与侧墙间的剩余距离继续限制轴向速度。
+    if (std::abs(steering_error) >= (turning ? 0.20 : 0.045)) {
       const double converging_rate =
-        std::max(std::abs(lateral), -std::copysign(1.0, lateral_error) * lateral_velocity);
+        std::max(std::abs(lateral), -std::copysign(1.0, steering_error) * lateral_velocity);
       expected_longitudinal = std::min(
-        expected_longitudinal, room * std::max(converging_rate, 0.0) / std::abs(lateral_error));
+        expected_longitudinal, room * std::max(converging_rate, 0.0) / std::abs(steering_error));
     }
   }
-  if (goal_room && expected_longitudinal > 0.0) {
-    expected_longitudinal = std::min(expected_longitudinal, speedForRoom(*goal_room));
-  }
+  expected_longitudinal = std::min(expected_longitudinal, goal_speed);
   if (exit < wall_exit && expected_longitudinal > 0.0) {
     expected_longitudinal =
       std::min(expected_longitudinal, 1.4 * std::max(0.0, exit - along + 0.04));
   }
-  // If the current pose cannot safely complete the rotation, keep the
-  // independently swept lateral correction available so the chassis can move
-  // into a better-centered staging pose. Forward motion stays stopped until
-  // yaw is aligned. Once rotation is clear, hold lateral motion while turning
-  // to avoid walking the footprint back into the wall.
-  const double alignment_lateral =
-    !registered && yaw_ready ? std::clamp(lateral, -0.12, 0.12) : lateral;
-  const double rotation_wall_start_along =
-    direction * (direction > 0 ? lane.wall_begin : lane.wall_end);
-  const double rotation_safe_stage =
-    rotation_wall_start_along - rotation_clearance - kRotationStageExtraMargin;
-  const bool safe_axial_staging_step = expected_longitudinal > 1e-6 &&
-    safe(direction * expected_longitudinal * axis, true);
-  double rotation_away = 0.0;
-  if (!yaw_ready && !rotation_is_clear && !safe_axial_staging_step &&
-      isolated_live_obstacle &&
-      along <= rotation_safe_stage + 0.30 &&
-      std::abs(lateral_error) < 0.15 && obstacle.squaredNorm() > 1e-8) {
-    const double blocked_side = normal.dot(obstacle - footprint_center);
-    if (std::abs(blocked_side) > 0.12) {
-      rotation_away = -std::copysign(std::min(0.08, input.max_linear_speed), blocked_side);
-    }
-  }
-  const double selected_lateral =
-    yaw_ready || !rotation_is_clear ? alignment_lateral + rotation_away : 0.0;
-  auto selection =
+  const auto selection =
     expected_longitudinal == forward_probe_speed && current_phase != PassagePhase::align
       ? forward
       : chooseVelocity(
-          expected_longitudinal, selected_lateral,
-          // Before yaw is authorized, reaching the swept-clear staging pose
-          // takes priority over lateral centering. In chooseVelocity()'s
-          // centering mode an unsafe combined vector otherwise falls back to
-          // pure lateral motion before checking the independently safe axial
-          // staging vector. That leaves the robot parked outside the rotation
-          // envelope indefinitely. Once yaw is ready, keep the centering-first
-          // behavior needed to satisfy the entrance lateral tolerance.
-          current_phase == PassagePhase::align && !ready && yaw_ready);
-  if (rotation_away != 0.0) {
-    // Use a pure lateral escape and wait for the chassis to settle before
-    // authorizing the protocol yaw.
-    if (const auto lateral_selection = chooseVelocity(0.0, rotation_away, false)) {
-      selection = lateral_selection;
-    }
-  }
-  // A lateral-centering candidate can be blocked even when a small pure axial
-  // staging step is safe. Test that independent swept motion before declaring
-  // the turn posture blocked.
-  if (!selection && current_phase == PassagePhase::align && !rotation_is_clear &&
-      std::abs(expected_longitudinal) > 1e-6) {
-    selection = chooseVelocity(expected_longitudinal, 0.0, false);
-  }
+          expected_longitudinal, lateral, current_phase == PassagePhase::align && !ready);
   Eigen::Vector2d desired = selection.value_or(Eigen::Vector2d::Zero());
-  if (current_phase == PassagePhase::align && !rotation_is_clear) {
-    const double wall_start_along =
-      direction * (direction > 0 ? lane.wall_begin : lane.wall_end);
-    const double safe_stage = wall_start_along - rotation_clearance - kRotationStageExtraMargin;
-    RCLCPP_INFO_THROTTLE(
-      node->get_logger(), *node->get_clock(), 1000,
-      "过洞旋转安全门控 along=%.3f safe_stage=%.3f expected=%.3f lateral=%.3f "
-      "selected=%d desired=(%.3f,%.3f) velocity=(%.3f,%.3f) yaw_err=%.3f "
-      "grid=%s obstacle=(%.3f,%.3f) rotation_block=%d/%d",
-      along, safe_stage, expected_longitudinal, selected_lateral, selection ? 1 : 0,
-      desired.x(), desired.y(), input.velocity.x(), input.velocity.y(), yaw_error,
-      blocking_grid, obstacle.x(), obstacle.y(), rotation_blocked_sample, rotation_sample_count);
-    if (now - last_rotation_probe_stamp_ >= 1.0) {
-      last_rotation_probe_stamp_ = now;
-      const std::array<std::pair<const char *, Eigen::Vector2d>, 5> probes{{
-        {"stage", direction * expected_longitudinal * axis},
-        {"retreat", -0.15 * direction * axis},
-        {"center", -std::copysign(0.15, lateral_error) * normal},
-        {"away", std::copysign(0.15, lateral_error) * normal},
-        {"stage_center", direction * expected_longitudinal * axis +
-          -std::copysign(0.15, lateral_error) * normal}}};
-      for (const auto & [label, candidate] : probes) {
-        const bool clear = safe(candidate, true);
-        RCLCPP_INFO(
-          node->get_logger(),
-          "过洞暂存候选 %s clear=%d velocity=(%.3f,%.3f) center=(%.3f,%.3f) "
-          "blocker=(%.3f,%.3f) grid=%s",
-          label, clear ? 1 : 0, candidate.x(), candidate.y(), base_position.x(), base_position.y(),
-          obstacle.x(), obstacle.y(), blocking_grid);
-      }
-    }
-  }
-  // During the initial yaw-alignment hold, the command is already forced to
-  // zero. Avoid re-sweeping the previous high-speed Nav2 velocity against the
-  // narrow entrance costmap, which adds no control value and can enter the
-  // expensive recovery branch before the chassis has settled.
-  const bool velocity_unsafe =
-    current_phase != PassagePhase::align || yaw_ready
-      ? (input.velocity.norm() >= 0.04 && !safe(input.velocity, true))
-      : false;
-  // A missing safe candidate already means zero command. Do not enter the
-  // recovery sweep branch without a candidate vector, since that branch is
-  // only meaningful for braking an existing command.
-  if (velocity_unsafe) {
+  const bool velocity_unsafe = input.velocity.norm() >= 0.04 && !safe(input.velocity, true);
+  if (velocity_unsafe || !selection) {
     const double blocked_side = normal.dot(obstacle - footprint_center);
     RCLCPP_INFO_THROTTLE(
       node->get_logger(), *node->get_clock(), 1000,
       "通道扫掠诊断 phase=%u along=%.3f lateral=%.3f vel=(%.3f, %.3f) "
       "expected=%.3f selection=%d forward_clear=%d grid=%s obstacle=(%.3f, %.3f) "
-      "blocked_side=%.3f isolated_live=%d registered=%d map_bias=%d sweeps=%u",
+      "blocked_side=%.3f isolated_live=%d registered=%d map_bias=%d",
       static_cast<unsigned>(phaseToMsg(current_phase)), along, lateral_error, input.velocity.x(),
       input.velocity.y(), expected_longitudinal, selection ? 1 : 0, forward_clear ? 1 : 0,
       blocking_grid, obstacle.x(), obstacle.y(), blocked_side, isolated_live_obstacle ? 1 : 0,
-      registered ? 1 : 0, map_bias ? 1 : 0, sweep_call_count);
+      registered ? 1 : 0, map_bias ? 1 : 0);
     // The static passage wall is intentionally represented in the lethal grid so
     // that the global planner cannot cut through it.  During traversal the
     // footprint sweep therefore sees the wall edge again while the robot is
@@ -1571,7 +1254,16 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     //    同样直接采用安全候选速度拉回中线，避免无意义的洞口急刹停死。
     const bool reaction_window_clear =
       velocity_unsafe && selection &&
-      sweep(input.velocity, body_axis, half_size, true, 0.0);
+      (rotate_sweep ? sweep(input.velocity, axis, turn_box, false, 0.0, true)
+                    : sweep(input.velocity, body_axis, half_size, true, 0.0));
+    // 一旦决定减速，点云采样年龄不再是执行减速的延迟。对实测惯性段用控制
+    // 延迟 + 完整刹车距离复核，候选速度仍独立通过含点云年龄的全程扫掠。
+    const bool brake_clear =
+      velocity_unsafe && selection &&
+      (rotate_sweep
+         ? sweep(input.velocity, axis, turn_box, false, -1.0, true, input.reaction_time)
+         : sweep(input.velocity, body_axis, half_size, false, -1.0, false, input.reaction_time));
+    const bool slowing_safely = brake_clear && selection->norm() < speed;
     const bool opposite_wall_overshoot =
       std::abs(lateral_error) > 0.08 &&
       blocked_side * lateral_error < 0.0 &&
@@ -1580,18 +1272,52 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       velocity_unsafe && selection && current_phase == PassagePhase::align &&
       along < portal_entry - 0.10 &&
       (std::abs(lateral_error) <= 0.045 || lateral_error * normal.dot(*selection) <= 1e-3) &&
-      (safe(0.5 * (input.velocity + *selection), true) ||
+      (slowing_safely || safe(0.5 * (input.velocity + *selection), true) ||
        (reaction_window_clear && (along < align_entry - 0.05 || opposite_wall_overshoot)));
-    if (side_wall_grazing || align_smooth_redirect) {
+    const bool exit_braking =
+      current_phase == PassagePhase::traverse && along > portal_clear && slowing_safely;
+    if (side_wall_grazing || align_smooth_redirect || exit_braking) {
       desired = *selection;
     } else {
       std::optional<Eigen::Vector2d> align_centering;
-      if (
-        velocity_unsafe && current_phase == PassagePhase::align && along < wall_entry - 0.05 &&
-        std::abs(lateral_error) > 0.045) {
-        const auto pure_center = chooseVelocity(0.0, lateral, true);
-        if (pure_center && safe(0.5 * (input.velocity + *pure_center), true)) {
-          align_centering = pure_center;
+      if (velocity_unsafe && current_phase == PassagePhase::align && along < wall_entry - 0.05) {
+        // 斜入时横向已在减速，叠加轴向提速仍可能使合速度变大。先沿安全
+        // 候选方向减速一个控制周期，复核惯性段和新速度各自的完整制动包络。
+        if (brake_clear && yaw_ready && selection->norm() >= speed &&
+          std::abs(normal.dot(*selection)) < std::abs(lateral_velocity) &&
+          lateral_error * normal.dot(*selection) <= 1e-3) {
+          const double dt = fresh_input ? dt_control : input.prediction_dt;
+          const double reduced = std::max(0.0, speed - input.brake_deceleration * dt);
+          const Eigen::Vector2d redirect = selection->normalized() * reduced;
+          if (safe(redirect, true)) {
+            align_centering = redirect;
+          }
+        }
+        const double gap = align_entry - along - kAxialSafetyMargin;
+        if (!align_centering && yaw_ready && registered && gap > 0.0 &&
+          lateral_velocity * lateral_error < 0.0 && std::abs(lateral_error) > 0.045) {
+          // 斜入时已向中线运动，按剩余距离分配归中量。两轴只减速，
+          // 候选及从实测速度过渡的中间速度均须通过完整制动扫掠。
+          const double forward_speed = std::min(expected_longitudinal, direction * axis.dot(input.velocity));
+          const double slope = (std::abs(lateral_error) - 0.025) / gap;
+          for (double fraction : {1.0, 0.5, 0.25}) {
+            const double advance = fraction * forward_speed;
+            if (advance <= 0.0 || slope * advance >= std::abs(lateral_velocity)) {
+              continue;
+            }
+            const Eigen::Vector2d redirect =
+              advance * (direction * axis - std::copysign(slope, lateral_error) * normal);
+            if (safe(redirect) && safe(0.5 * (input.velocity + redirect))) {
+              align_centering = redirect;
+              break;
+            }
+          }
+        }
+        if (!align_centering && std::abs(lateral_error) > 0.045) {
+          const auto pure_center = chooseVelocity(0.0, lateral, true);
+          if (pure_center && safe(0.5 * (input.velocity + *pure_center), true)) {
+            align_centering = pure_center;
+          }
         }
       }
       if (align_centering) {
@@ -1607,7 +1333,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
         if (std::abs(blocked_side) >= 0.75 * half_size.y()) {
           const double away = -std::copysign(max_recenter, blocked_side);
           const double max_recenter_offset =
-            (!yaw_ready && !rotation_clear()) ? std::max(0.08, lane.half_width - 0.05) : 0.08;
+            !can_turn ? std::max(0.08, lane.half_width - 0.05) : 0.08;
           if (std::abs(lateral_error + away * 0.5) <= max_recenter_offset) {
             recenter_speed = away;
           }
@@ -1622,16 +1348,6 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   if (desired_speed > input.max_linear_speed) {
     desired *= input.max_linear_speed / desired_speed;
   }
-  RCLCPP_INFO_THROTTLE(
-    node->get_logger(), *node->get_clock(), 1000,
-    "过洞速度诊断 phase=%u along=%.3f measured=(%.3f,%.3f) axial_ref=%.3f "
-    "dt=%.4f accel_limit=%.2f speed_limit=%.2f traverse=%.3f expected=%.3f "
-    "selected=(%.3f,%.3f) sweeps=%u clear=%d grid=%s",
-    static_cast<unsigned>(phaseToMsg(current_phase)), along, input.velocity.x(), input.velocity.y(),
-    axial_reference, fresh_input ? dt_control : input.prediction_dt,
-    input.effective_accel_limit, input.effective_speed_limit, traverse_speed,
-    expected_longitudinal, desired.x(), desired.y(), sweep_call_count,
-    selection.has_value() ? 1 : 0, blocking_grid);
   const Eigen::Vector2d output = input.to_command_frame(desired, input.state_yaw);
   StepOutput result;
   result.command.header.stamp = stamp;
