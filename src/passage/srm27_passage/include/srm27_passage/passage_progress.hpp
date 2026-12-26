@@ -38,7 +38,8 @@ public:
   PassagePhase step(
     double position, double commit_at, double entry, double exit, bool aligned, bool forward_clear,
     double now, bool isolated_live_obstacle = false,
-    double alignment_error = std::numeric_limits<double>::infinity())
+    double alignment_error = std::numeric_limits<double>::infinity(),
+    bool registration_pending = false)
   {
     switch (phase_) {
       case PassagePhase::align:
@@ -51,7 +52,7 @@ public:
           remember(position, now);
         } else if (position > best_ + 0.025) {
           remember(position, now);
-        } else if (now - progress_time_ >= 4.0) {
+        } else if (now - progress_time_ >= (registration_pending ? 10.0 : 4.0)) {
           phase_ = position >= entry ? PassagePhase::reverse : PassagePhase::blocked;
           remember(position, now);
         }

@@ -49,7 +49,7 @@ struct CostmapConfig
 bool makeGridSnapshot(
   nav2_costmap_2d::Costmap2D * _costmap, const CostmapConfig & _config, double _stamp,
   srm27_map_core::GridSnapshot & _snapshot, std::uint64_t * _content_hash = nullptr,
-  std::string * _reason = nullptr);
+  std::string * _reason = nullptr, bool _try_lock = false);
 
 /// \brief 把 Nav2 costmap 复制成与 ROS 解耦的二维占用快照。
 ///
@@ -75,6 +75,10 @@ public:
   bool snapshot(
     double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
     std::string * _reason = nullptr);
+  /// \brief 控制循环专用的非阻塞快照；代价图繁忙时立即返回 false。
+  bool trySnapshot(
+    double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+    std::string * _reason = nullptr);
 
   /// \brief 当前版本号（最近一次成功快照的版本）。
   std::uint64_t version() const { return version_; }
@@ -86,6 +90,9 @@ public:
   bool ready() const { return static_cast<bool>(costmap_ros_); }
 
 private:
+  bool snapshotImpl(
+    double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+    std::string * _reason, bool _try_lock);
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros_{};
   CostmapConfig config_{};
   std::uint64_t version_{0};

@@ -53,7 +53,7 @@ srm27_map_core::CellState cellStateFromCost(unsigned char _cost, int _threshold)
 bool makeGridSnapshot(
   nav2_costmap_2d::Costmap2D * _costmap, const CostmapConfig & _config, double _stamp,
   srm27_map_core::GridSnapshot & _snapshot, std::uint64_t * _content_hash,
-  std::string * _reason)
+  std::string * _reason, bool _try_lock)
 {
   const auto fail = [&_reason](const char * _message) {
     if (_reason != nullptr) {
@@ -74,7 +74,15 @@ bool makeGridSnapshot(
   std::vector<unsigned char> raw;
   {
     // 滚动窗口可能同时改原点和栅格，必须在同一把锁下读取。
-    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(*(_costmap->getMutex()));
+    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(
+      *(_costmap->getMutex()), std::defer_lock);
+    if (_try_lock) {
+      if (!lock.try_lock()) {
+        return fail("costmap is busy");
+      }
+    } else {
+      lock.lock();
+    }
     size_x = _costmap->getSizeInCellsX();
     size_y = _costmap->getSizeInCellsY();
     origin_x = _costmap->getOriginX();
@@ -138,6 +146,20 @@ bool CostmapAdapter::snapshot(
   double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
   std::string * _reason)
 {
+  return snapshotImpl(_stamp, _snapshot, _version, _reason, false);
+}
+
+bool CostmapAdapter::trySnapshot(
+  double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+  std::string * _reason)
+{
+  return snapshotImpl(_stamp, _snapshot, _version, _reason, true);
+}
+
+bool CostmapAdapter::snapshotImpl(
+  double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+  std::string * _reason, bool _try_lock)
+{
   const auto fail = [&_reason](const char * _message) {
     if (_reason != nullptr) {
       *_reason = _message;
@@ -155,7 +177,7 @@ bool CostmapAdapter::snapshot(
 
   std::uint64_t hash = 0;
   srm27_map_core::GridSnapshot snapshot;
-  if (!makeGridSnapshot(costmap, config_, _stamp, snapshot, &hash, _reason)) {
+  if (!makeGridSnapshot(costmap, config_, _stamp, snapshot, &hash, _reason, _try_lock)) {
     return false;
   }
 

@@ -6,6 +6,7 @@
 
 #include "nav2_controller/plugins/simple_progress_checker.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "srm27_minco_interfaces/msg/passage_state.hpp"
 #include "std_msgs/msg/header.hpp"
 
 namespace srm27_passage
@@ -20,25 +21,32 @@ public:
     SimpleProgressChecker::initialize(parent, name);
     lease_sub_ = parent.lock()->create_subscription<std_msgs::msg::Header>(
       "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
+        // MINCO can spend well over one 50 Hz period building or revalidating
+        // a passage-adjacent trajectory. Keep the progress lease alive across
+        // those bounded controller gaps so yaw alignment is not mistaken for
+        // a stalled vehicle and aborted by Nav2.
         lease_until_.store(
           msg->frame_id.empty() ? Clock::time_point{}
-                                : Clock::now() + std::chrono::milliseconds(350));
+                                : Clock::now() + std::chrono::seconds(30));
+      });
+    state_sub_ = parent.lock()->create_subscription<srm27_minco_interfaces::msg::PassageState>(
+      "passage/state", 1, [this](srm27_minco_interfaces::msg::PassageState::ConstSharedPtr msg) {
+        state_committed_.store(msg->committed);
       });
   }
 
   bool check(geometry_msgs::msg::PoseStamped & pose) override
   {
-    const bool committed = Clock::now() < lease_until_.load();
+    const bool committed = state_committed_.load() || Clock::now() < lease_until_.load();
     if (committed != in_passage_) {
       SimpleProgressChecker::reset();
       in_passage_ = committed;
     }
-    // 对齐、穿梁与倒车由通道状态机检查有符号进度。保留无位移超时兜底。
-    if (
-      committed && baseline_pose_set_ &&
-      std::hypot(
-        pose.pose.position.x - baseline_pose_.x, pose.pose.position.y - baseline_pose_.y) >= 0.10) {
-      SimpleProgressChecker::reset();
+    // Alignment, traversal, and controlled reverse are owned by
+    // PassageProgress. Nav2's generic no-motion timeout must not abort while
+    // the chassis is intentionally stationary for yaw alignment.
+    if (committed) {
+      return true;
     }
     return SimpleProgressChecker::check(pose);
   }
@@ -48,6 +56,8 @@ private:
   bool in_passage_{false};
   std::atomic<Clock::time_point> lease_until_{Clock::time_point{}};
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr lease_sub_;
+  rclcpp::Subscription<srm27_minco_interfaces::msg::PassageState>::SharedPtr state_sub_;
+  std::atomic_bool state_committed_{false};
 };
 
 }  // namespace srm27_passage

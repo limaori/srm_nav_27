@@ -1021,7 +1021,8 @@ void MincoMpcController::refreshMap(double _stamp)
   std::string reason;
   srm27_map_core::GridSnapshot snapshot;
   std::uint64_t version = 0;
-  if (!costmap_adapter_.snapshot(_stamp, snapshot, version, &reason)) {
+  if (!costmap_adapter_.trySnapshot(_stamp, snapshot, version, &reason)) {
+    diagnostics_.costmap_snapshot_ms = (steadyNow() - start) * 1.0e3;
     RCLCPP_WARN_THROTTLE(
       (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
       "MincoMpcController: 无法取得代价地图快照: %s", reason.c_str());

@@ -74,6 +74,12 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     progress = config["controller_server"]["ros__parameters"].get("progress_checker", {})
     if progress.get("plugin") == "nav2_controller::SimpleProgressChecker":
         progress["plugin"] = "srm27_passage::PassageProgressChecker"
+    # Passage alignment may intentionally hold the chassis stationary while the
+    # protocol yaw request is being settled. Give the custom checker enough
+    # time to receive the passage state before the generic no-motion watchdog
+    # can abort a valid lock attempt.
+    progress["movement_time_allowance"] = max(
+        float(progress.get("movement_time_allowance", 10.0)), 30.0)
 
     bt_params = config.get("bt_navigator", {}).get("ros__parameters", {})
     plugin_libs = bt_params.get("plugin_lib_names")

@@ -283,6 +283,71 @@ YAstarGlobalPlanner::createPlan(const geometry_msgs::msg::PoseStamped &start,
       planner.search(cell_center(s), cell_center(g), true);
   search_ms = (clock_->now() - t_search).seconds() * 1000.0;
 
+  // A tunnel can be represented by lethal side-wall cells in the normal
+  // planning grid. In that case YAstar has no graph connection even though
+  // the passage controller can safely drive the calibrated centerline. Build
+  // the same centerline candidate used by the post-search passage refinement
+  // before reporting a planning failure. This keeps Nav2 from issuing
+  // stop_all while the passage executor is aligning and turning.
+  if (path.empty() && costmap_ros_->getGlobalFrameID() == "map" && !passages_.empty()) {
+    srm27_map_core::GridSnapshot passage_snap;
+    std::uint64_t passage_version = 0;
+    std::string passage_reason;
+    if (passage_costmap_adapter_.snapshot(
+          node->now().seconds(), passage_snap, passage_version, &passage_reason)) {
+      for (const auto &lane : passages_) {
+        const auto a = lane.project(s.cast<double>());
+        const auto b = lane.project(g.cast<double>());
+        if (!a.allFinite() || !b.allFinite() || !lane.origin.allFinite() ||
+            !lane.axis.allFinite() || !std::isfinite(lane.length) ||
+            lane.length < 0.1 || !std::isfinite(lane.half_width) ||
+            lane.half_width <= 0.0 || !std::isfinite(lane.wall_begin) ||
+            !std::isfinite(lane.wall_end) || !std::isfinite(lane.portal_begin) ||
+            !std::isfinite(lane.portal_end) || lane.wall_begin > lane.portal_begin ||
+            lane.portal_begin < 0.0 || lane.portal_begin >= lane.portal_end ||
+            lane.portal_end > lane.wall_end || lane.portal_end > lane.length) {
+          continue;
+        }
+        const bool forward = b.x() >= a.x();
+        const auto from = forward ? a : b;
+        const auto to = forward ? b : a;
+        if (from.x() >= lane.portal_begin || to.x() <= lane.portal_end ||
+            std::max(std::abs(from.y()), std::abs(to.y())) > 2.0 * lane.half_width) {
+          continue;
+        }
+        const double entry_s = std::max(from.x(), lane.wall_begin - 0.50);
+        const double exit_s = std::min(to.x(), lane.wall_end + 0.50);
+        if (!std::isfinite(entry_s) || !std::isfinite(exit_s) || exit_s <= entry_s) {
+          continue;
+        }
+        const auto entry = lane.point(entry_s);
+        const auto exit = lane.point(exit_s);
+        std::vector<Eigen::Vector2f> candidate{
+            s, (forward ? entry : exit).cast<float>(),
+            (forward ? exit : entry).cast<float>(), g};
+        candidate.erase(std::unique(candidate.begin(), candidate.end(),
+                                    [](const auto &x, const auto &y) {
+                                      return x.allFinite() && y.allFinite() &&
+                                             (x - y).squaredNorm() < 1e-10f;
+                                    }),
+                        candidate.end());
+        if (candidate.size() >= 2 &&
+            srm27_map_core::pathIsFree(passage_snap, candidate, true)) {
+          path = std::move(candidate);
+          RCLCPP_WARN(
+              node->get_logger(),
+              "YAstar: 普通栅格无连通路径，已启用通道中心线兜底 lane=%zu",
+              static_cast<std::size_t>(&lane - passages_.data()));
+          break;
+        }
+      }
+    } else {
+      RCLCPP_WARN_THROTTLE(
+          node->get_logger(), *node->get_clock(), 5000,
+          "YAstar: 通道中心线兜底快照失败: %s", passage_reason.c_str());
+    }
+  }
+
   if (debug_timing_) {
     RCLCPP_INFO(
         node->get_logger(),

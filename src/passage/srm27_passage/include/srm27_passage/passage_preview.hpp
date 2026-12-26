@@ -139,6 +139,34 @@ inline double passageHeading(double lane_heading, int direction, double forward_
     lane_heading + (direction < 0 ? kPi : 0.0) - forward_yaw, 2.0 * kPi);
 }
 
+// Do not begin the protocol-driven chassis turn while the vehicle still has
+// meaningful translational or yaw momentum. A stop command and a 180-degree
+// turn in the same cycle can carry the footprint across a narrow portal before
+// the yaw loop reports alignment.
+inline bool passageTurnMayBegin(
+  double linear_speed, double yaw_rate, double speed_tolerance = 0.12,
+  double yaw_rate_tolerance = 0.12)
+{
+  return std::isfinite(linear_speed) && std::isfinite(yaw_rate) &&
+         linear_speed <= speed_tolerance && std::abs(yaw_rate) <= yaw_rate_tolerance;
+}
+
+inline bool passageNeedsStagingRetreat(double along, double safe_stage)
+{
+  return std::isfinite(along) && std::isfinite(safe_stage) && along > safe_stage + 0.04;
+}
+
+inline int passageStagingDirection(double along, double safe_stage, double tolerance = 0.04)
+{
+  if (!std::isfinite(along) || !std::isfinite(safe_stage) ||
+      !std::isfinite(tolerance) || tolerance < 0.0) {
+    return 0;
+  }
+  if (along > safe_stage + tolerance) {return -1;}
+  if (along < safe_stage - tolerance) {return 1;}
+  return 0;
+}
+
 // 两档分级预告（一档宽松可撤销）：
 // 沿当前路径按通道长度自适应前瞻，容忍常规斜入与靠墙偏差（横向放宽至通道半宽、偏角放宽至 ~56°），
 // 只要连续穿过梁区或以走廊内持续直行抵达梁区终点即触发预告；仍严格排除平行路过、垂直横穿与中途折返。

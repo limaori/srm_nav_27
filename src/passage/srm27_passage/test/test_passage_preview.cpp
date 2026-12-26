@@ -22,6 +22,9 @@ using srm27_passage::increasingSeparation;
 using srm27_passage::intersectsCell;
 using srm27_passage::parsePassages;
 using srm27_passage::passageHeading;
+using srm27_passage::passageNeedsStagingRetreat;
+using srm27_passage::passageStagingDirection;
+using srm27_passage::passageTurnMayBegin;
 using srm27_passage::previewPassage;
 using srm27_passage::shouldLatchPassage;
 using srm27_passage::shouldScanPassageWalls;
@@ -186,6 +189,27 @@ TEST(PassagePreview, HeadingFollowsPassageDirection)
   EXPECT_NEAR(forward, lane_heading - forward_yaw, 1e-9);
 }
 
+TEST(PassagePreview, WaitsForChassisToStopBeforeStartingProtocolTurn)
+{
+  EXPECT_FALSE(passageTurnMayBegin(0.13, 0.0));
+  EXPECT_FALSE(passageTurnMayBegin(0.0, 0.13));
+  EXPECT_TRUE(passageTurnMayBegin(0.0, 0.0));
+  EXPECT_TRUE(passageTurnMayBegin(0.08, 0.08));
+}
+
+TEST(PassagePreview, RetreatsToSafeStagingPoseBeforeTurn)
+{
+  EXPECT_TRUE(passageNeedsStagingRetreat(0.20, 0.10));
+  EXPECT_FALSE(passageNeedsStagingRetreat(0.10, 0.10));
+  EXPECT_EQ(passageStagingDirection(0.20, 0.10), -1);
+  EXPECT_EQ(passageStagingDirection(-0.20, -0.10), 1);
+  EXPECT_EQ(passageStagingDirection(0.10, 0.10), 0);
+  EXPECT_EQ(passageStagingDirection(0.14, 0.10, 0.05), 0);
+  EXPECT_EQ(passageStagingDirection(0.16, 0.10, 0.05), -1);
+  EXPECT_EQ(passageStagingDirection(0.06, 0.10, 0.05), 0);
+  EXPECT_EQ(passageStagingDirection(0.04, 0.10, 0.05), 1);
+}
+
 TEST(PassagePreview, ScansWallsAfterYawSettlesAndNearThePassage)
 {
   EXPECT_FALSE(shouldScanPassageWalls(false, true, true, false, 0.2));
@@ -261,6 +285,24 @@ TEST(PassageProgress, StalledEntryReleasesAndAllowsNewSession)
   EXPECT_EQ(progress.step(-0.6, -0.35, 0.0, 2.0, true, false, 4.2), PassagePhase::blocked);
   progress.begin(-0.5, 5.0);
   EXPECT_EQ(progress.step(0.01, -0.35, 0.0, 2.0, true, true, 5.5), PassagePhase::traverse);
+}
+
+TEST(PassageProgress, PendingBoundaryRegistrationKeepsEntryLockedForScanWindow)
+{
+  PassageProgress progress;
+  progress.begin(-0.6, 0.0);
+  EXPECT_EQ(
+    progress.step(-0.6, -0.35, 0.0, 2.0, false, false, 0.1, false, 0.03, true),
+    PassagePhase::align);
+  EXPECT_EQ(
+    progress.step(-0.6, -0.35, 0.0, 2.0, false, false, 4.2, false, 0.03, true),
+    PassagePhase::align);
+  EXPECT_EQ(
+    progress.step(-0.6, -0.35, 0.0, 2.0, false, false, 9.9, false, 0.03, true),
+    PassagePhase::align);
+  EXPECT_EQ(
+    progress.step(-0.6, -0.35, 0.0, 2.0, false, false, 10.2, false, 0.03, true),
+    PassagePhase::blocked);
 }
 
 TEST(PassageProgress, StalledReverseTimesOutToBlockedInsteadOfDeadlocking)
