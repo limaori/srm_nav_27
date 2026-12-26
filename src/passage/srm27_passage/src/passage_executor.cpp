@@ -878,7 +878,11 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   };
   // 转向与归中同时进行，按转完后的车体偏心量预瞄，扫掠仍覆盖实时姿态。
   const double approach_error = sl.y() - center_shift - direction * lateral_offset_;
-  const double steering_error = yaw_ready ? lateral_error : approach_error;
+  // 单侧配准把中心推向未观测侧时，对准实时与原位先验共同可通行的中线。
+  // 只调整引导目标，以下两张图的几何和碰撞检查保持独立。
+  const double opposite_bias = approach_radius_ > 0.0 && map_bias && registration_ &&
+    registration_->single_wall && *map_bias * registration_->observed_side < 0.0 ? *map_bias : 0.0;
+  const double steering_error = (yaw_ready ? lateral_error : approach_error) + 0.5 * opposite_bias;
   const double side_error =
     (registered || (along < align_entry && std::abs(steering_error) > 0.12))
       ? steering_error
@@ -900,7 +904,16 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     along > wall_end + end_pad) {
     lateral = std::clamp(5.0 * (*exit_lateral - sl.y()) - 0.22 * lateral_velocity, -0.5, 0.5);
   }
-  const bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
+  bool ready = registered && yaw_ready && std::abs(lateral_error) < 0.045;
+  if (ready && approach_radius_ > 0.0 && static_half_width_ > 0.0 &&
+    progress_.phase() == PassagePhase::align)
+  {
+    const double clearance = static_half_width_ - half_size_.y() -
+      half_size_.x() * std::abs(std::sin(yaw - heading_));
+    ready = passageEntrySettled(
+      lateral_error, lateral_velocity, reaction_time, input.brake_deceleration, clearance,
+      opposite_bias);
+  }
   // 到位回报与最新 TF 一致后，消去转向期低通角速度的拖尾。仍用当前朝向做足迹扫掠。
   const double sweep_rate = yaw_ready && std::abs(yaw_error) < 0.035
     ? std::min(std::abs(yaw_rate_), std::abs(feedback->yaw_rate_command) + 0.02)
@@ -1201,6 +1214,23 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   double expected_longitudinal;
   if (!can_turn) {
     expected_longitudinal = 0.0;
+    // 旋转包络在入口两角间交替受阻时，继续左右横移不能腾出转身空间。
+    // 只在近场对齐且车身仍在墙外时保姿向后让位，保留压头和通道锁存。
+    if (approach_radius_ > 0.0 && current_phase == PassagePhase::align &&
+      !lane.overlapsPortal(position, rotation_clearance))
+    {
+      const double backoff = passageTurnBackoff(
+        along, wall_entry, half_size_.x(), turn_radius, steering_error, speed, yaw_rate_);
+      if (backoff > 0.0) {
+        expected_longitudinal = -std::min(
+          {0.40, input.effective_speed_limit, std::max(0.0, -axial_reference) + increment,
+           speedForRoom(backoff, reaction_time - input.reaction_time)});
+        lateral = 0.0;
+        RCLCPP_INFO_THROTTLE(
+          node->get_logger(), *node->get_clock(), 1000,
+          "通道 %zu 入口转向受阻，保姿后撤 %.3f m 后重试", index, backoff);
+      }
+    }
   } else if (current_phase == PassagePhase::reverse) {
     const double retreat = std::min(
       {input.effective_speed_limit, std::max(0.0, -axial_reference) + increment,

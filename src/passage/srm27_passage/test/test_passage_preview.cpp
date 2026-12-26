@@ -23,12 +23,38 @@ using srm27_passage::intersectsCell;
 using srm27_passage::nearPassageEntry;
 using srm27_passage::parsePassages;
 using srm27_passage::passageHeading;
+using srm27_passage::passageEntrySettled;
+using srm27_passage::passageTurnBackoff;
 using srm27_passage::passageNeedsStagingRetreat;
 using srm27_passage::passageStagingDirection;
 using srm27_passage::passageTurnMayBegin;
 using srm27_passage::previewPassage;
 using srm27_passage::shouldLatchPassage;
 using srm27_passage::shouldScanPassageWalls;
+
+TEST(PassageApproach, ClearTurnRadiusWithoutBackingThroughThePortal)
+{
+  const auto retreat = [](double s, double error, double speed, double yaw_rate) {
+      return passageTurnBackoff(s, -2.54, 0.369, 0.495, error, speed, yaw_rate);
+    };
+  EXPECT_NEAR(retreat(-2.658, 0.04, 0.15, 0.05), 0.108, 1.e-6);
+  EXPECT_EQ(retreat(-2.74, 0.04, 0.15, 0.05), 0.0);
+  EXPECT_EQ(retreat(-2.52, 0.04, 0.15, 0.05), 0.0);
+  EXPECT_EQ(retreat(-2.658, 0.32, 0.15, 0.05), 0.0);
+  EXPECT_EQ(retreat(-2.658, 0.04, 1.0, 0.05), 0.0);
+  EXPECT_EQ(retreat(-2.658, 0.04, 0.15, 2.4), 0.0);
+  EXPECT_GT(passageTurnBackoff(0.08, 0.19, 0.369, 0.495, -0.02, 0.12, -0.1), 0.0);
+}
+
+TEST(PassageApproach, AccountForLateralStoppingAndBothWallEstimates)
+{
+  EXPECT_TRUE(passageEntrySettled(-0.010, 0.02, 0.15, 4.0, 0.043, 0.020));
+  EXPECT_FALSE(passageEntrySettled(0.020, 0.12, 0.15, 4.0, 0.043, 0.0));
+  EXPECT_FALSE(passageEntrySettled(-0.020, -0.12, 0.15, 4.0, 0.043, 0.0));
+  EXPECT_FALSE(passageEntrySettled(0.018, 0.0, 0.15, 4.0, 0.043, 0.018));
+  EXPECT_FALSE(passageEntrySettled(0.025, 0.0, 0.15, 4.0, 0.029, 0.0));
+  EXPECT_FALSE(passageEntrySettled(0.0, 0.0, 0.15, 0.0, 0.043, 0.0));
+}
 
 nav_msgs::msg::Path path(std::initializer_list<Eigen::Vector2d> coordinates)
 {

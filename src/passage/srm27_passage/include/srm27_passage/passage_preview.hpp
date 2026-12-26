@@ -175,6 +175,36 @@ inline bool passageNeedsStagingRetreat(double along, double safe_stage)
   return std::isfinite(along) && std::isfinite(safe_stage) && along > safe_stage + 0.04;
 }
 
+// wall_entry 已扣除车身半长及轴向安全余量。仅在墙外给扫角额外留出空间。
+// 返回沿通道轴线需后退的距离，实际速度仍由完整制动扫掠决定。
+inline double passageTurnBackoff(
+  double along, double wall_entry, double half_length, double turn_radius,
+  double lateral_error, double speed, double yaw_rate)
+{
+  const double stage = wall_entry - std::max(0.0, turn_radius - half_length) - 0.10;
+  if (along < wall_entry && passageNeedsStagingRetreat(along, stage) &&
+    std::abs(lateral_error) < 0.14 && passageTurnMayBegin(speed, yaw_rate, 0.45, 0.30))
+  {
+    return along - stage;
+  }
+  return 0.0;
+}
+
+// 侧向惯性不能把已归中的车身带过对侧净空。单侧观测时同时检查原位先验的对侧。
+inline bool passageEntrySettled(
+  double error, double lateral_velocity, double latency, double deceleration,
+  double clearance, double opposite_bias)
+{
+  if (!(deceleration > 0.0) || !(latency >= 0.0)) {
+    return false;
+  }
+  const double limit = std::min(0.030, clearance - 0.006);
+  const double stop = error + lateral_velocity *
+    (latency + 0.5 * std::abs(lateral_velocity) / deceleration);
+  return std::abs(error) < limit && std::abs(stop) < limit &&
+         std::abs(error + opposite_bias) < limit && std::abs(stop + opposite_bias) < limit;
+}
+
 inline int passageStagingDirection(double along, double safe_stage, double tolerance = 0.04)
 {
   if (!std::isfinite(along) || !std::isfinite(safe_stage) ||
