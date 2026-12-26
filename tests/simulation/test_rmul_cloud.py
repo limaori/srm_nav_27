@@ -197,3 +197,28 @@ def test_current_scan_empty_clears_rviz_markers():
     for targets in ([dict(track, age=.05)], []):
         CloudAvoidance.draw(node, Header(frame_id='odom'), targets)
         assert [m.action for m in output[-1].markers] == [Marker.DELETEALL]
+
+
+def test_velocity_after_blind_sector_and_abrupt_reversal():
+    tracker = Tracker()
+    for i in range(10):
+        tracker.update(i*.05, [np.array([.15*i, 1.])])
+    uid = tracker.tracks[0].uid
+    tracker.update(.65, [])
+    tracker.update(.80, [np.array([2.4, 1.])])
+    tr, = tracker.tracks
+    assert tr.uid == uid and tr.velocity[0] > 2.8
+    for i, x in enumerate([2.5, 2.55, 2.55, 2.5, 2.4, 2.25]):
+        tracker.update(.85+.05*i, [np.array([x, 1.])])
+    assert len(tracker.tracks) == 1 and tr.velocity[0] < -2.
+
+
+def test_field_audit_counts_no_occlusion_as_detection():
+    from rmul_avoidance_report import field_audit
+    tr = dict(moving=True, p=[1., 0.], v=[1., 0.], age=0.)
+    obs = dict(t=1., frame='odom', tracks=[tr, dict(tr, age=.05)])
+    rows = {'tf': [[1., 2., 3., np.pi/2]], 'tracks': [[1.04, obs]]}
+    car = np.array([[.9, 2., 3.9], [1., 2., 4.], [1.1, 2., 4.1]])
+    result = field_audit(rows, [car], .5, 1.5)
+    assert result['matched_sources'] == result['visible_sources'] == result['predicted_sources'] == 1
+    assert result['velocity_error_median_mps'] == 0.

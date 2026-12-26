@@ -78,6 +78,7 @@ class Track:
     # of a reversal, when a single velocity estimate is least reliable.
     axis: np.ndarray = None
     cruise: float = 0.
+    innovation: np.ndarray = None
 
     def forecast(self, now):
         # No indefinite extrapolation through occlusions or a reversal.
@@ -87,17 +88,29 @@ class Track:
     def update(self, stamp, measured):
         dt = stamp - self.stamp
         error = measured - self.forecast(stamp)
-        # Alpha-beta filter. Weight new observations more after a turn.
-        self.centre = measured - .18 * error
-        beta = .56 if self.hits < 3 or np.linalg.norm(error) > .12 else .29
         if dt > .24:
-            # The predicted side of a turn is ambiguous across a blind
-            # sector. Reacquire from the measurement without a velocity kick.
+            # Only trust the displacement across a blind sector when the
+            # reacquired center agrees with the previous motion estimate.
+            if dt < .60 and np.linalg.norm(error) <= .34:
+                self.velocity = .35 * self.velocity + .65 * (measured - self.centre) / dt
+            else:
+                self.velocity *= .20
             self.centre = measured
-            self.velocity *= .20
             self.cruise *= .7
         else:
+            # Consecutive innovations in the same direction indicate a turn
+            # or acceleration. Isolated jitter gets a lower velocity gain.
+            self.centre = measured - .18 * error
+            if self.hits < 3:
+                beta = .56
+            elif np.linalg.norm(error) >= .11:
+                beta = .67
+            elif self.innovation is not None and self.innovation @ error >= .0015:
+                beta = .58
+            else:
+                beta = .20
             self.velocity += beta * error / max(.04, dt)
+        self.innovation = error if dt < .10 else None
         self.velocity *= min(1., 3.5 / max(.01, np.linalg.norm(self.velocity)))
         speed = np.linalg.norm(self.velocity)
         self.cruise = max(speed, self.cruise * math.exp(-dt / 1.2))
@@ -165,7 +178,7 @@ def velocity_field(tracks, stamp):
     sources = {}
     for tr in tracks:
         age = stamp - tr.stamp
-        if tr.hits < 3 or not 0. <= age < .55 or np.linalg.norm(tr.velocity) < .28:
+        if tr.hits < 3 or not 0. <= age < .55 or np.linalg.norm(tr.velocity) < .40:
             continue
         # The fitted arc was observed roughly half a sweep before the end stamp.
         sources[tr.uid] = MovingFootprint(tr.forecast(stamp + .035), tr.velocity.copy(),
