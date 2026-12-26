@@ -905,6 +905,9 @@ def _check_rmul_recovery(module, scene, bundle):
         controller = params["controller_server"]["ros__parameters"]
         guard = controller["FollowPath"].get("localization_guard", {})
         enabled = initial_only == "false"
+        assert params["imu_saturation_guard"]["ros__parameters"].get(
+            "report_saturation_variance", False) is enabled
+        assert params["zlio"]["ros__parameters"].get("use_guard_accel_variance", False) is enabled
         assert guard.get("replan_on_recovery", False) is enabled
         assert controller["general_goal_checker"].get("require_localization", False) is enabled
         if enabled:

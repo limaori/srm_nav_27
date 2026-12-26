@@ -111,6 +111,8 @@ void OdometryNode::loadParameters() {
     maximum_queue_events_ = count("maximum_queue_events", maximum_queue_events_);
     output_resolution_ = declare_parameter<double>("output_resolution", .10);
     imu_acceleration_scale_ = declare_parameter<double>("imu_acceleration_scale", 1.);
+    use_guard_accel_variance_ = declare_parameter<bool>("use_guard_accel_variance", false) &&
+                                get_parameter("use_sim_time").as_bool();
     if (!std::isfinite(imu_acceleration_scale_) || imu_acceleration_scale_ <= 0)
         throw std::invalid_argument("imu_acceleration_scale must be finite and positive");
     armed_ = !declare_parameter<bool>("wait_for_start", false);
@@ -248,6 +250,11 @@ void OdometryNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
                    imu_acceleration_scale_ * Vec3(message->linear_acceleration.x,
                                                   message->linear_acceleration.y,
                                                   message->linear_acceleration.z)};
+        if (use_guard_accel_variance_) {
+            const auto& cov = message->linear_acceleration_covariance;
+            if (cov[0] > 0. && std::isfinite(cov[0]) && cov[0] == cov[4] && cov[0] == cov[8])
+                sample.accel_variance_floor = cov[0] * imu_acceleration_scale_ * imu_acceleration_scale_;
+        }
         std::optional<Estimate> output;
         {
             std::lock_guard<std::mutex> lock(prediction_mutex_);

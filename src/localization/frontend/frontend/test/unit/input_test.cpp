@@ -47,6 +47,11 @@ TEST(ImuHistory, NonfiniteAppendDoesNotConsumeHistory) {
         auto invalid = sample(time);
         invalid.angular_velocity.z() = std::numeric_limits<double>::infinity();
         EXPECT_THROW(history.push(invalid), std::invalid_argument);
+        invalid = sample(time);
+        invalid.accel_variance_floor = -1.;
+        EXPECT_THROW(history.push(invalid), std::invalid_argument);
+        invalid.accel_variance_floor = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_THROW(history.push(invalid), std::invalid_argument);
     }
     ASSERT_EQ(history.samples().size(), 1U);
     EXPECT_DOUBLE_EQ(history.at(100).acceleration.x(), 1);

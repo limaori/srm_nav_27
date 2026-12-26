@@ -662,6 +662,11 @@ class SimPlannerSmootherParams(RewrittenYaml):
             bridge["sim_disturbance_auto"] = os.environ.get("SRM27_SIM_DISTURBANCE_AUTO") == "1"
 
         if _as_bool(settings.get("rmul_recovery_enabled", "false")):
+            guard = _find_node_section(config, "imu_saturation_guard")
+            zlio = _find_node_section(config, "zlio")
+            if guard is not None and zlio is not None:
+                guard["report_saturation_variance"] = True
+                zlio["use_guard_accel_variance"] = True
             if not _as_bool(context.launch_configurations.get("localization_guard", "false")):
                 follow.setdefault("localization_guard", {})["replan_on_recovery"] = True
             checker = config["controller_server"]["ros__parameters"]["general_goal_checker"]

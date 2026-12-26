@@ -818,8 +818,32 @@ def test_sim_disturbance_one_shot_cooldown_and_stale_state():
     assert d.trigger(None, SimpleNamespace()).success and d.last['sequence'] == 2
 
 
+def test_imu_guard_marks_only_replaced_samples_when_enabled():
+    from imu_saturation_guard import ImuSaturationGuard
+    from sensor_msgs.msg import Imu
+    for enabled in (False, True):
+        samples = []
+        scope = SimpleNamespace(
+            samples=0, saturated=0, worst=0., replaced=0, last_good=None, last_good_time=None,
+            report_variance=enabled, max_acceleration=30., max_hold_sec=.5,
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1000000)),
+            _warn_throttle=lambda *args: None, publisher=SimpleNamespace(publish=samples.append))
+        for force in (9.81, 200., 1000., 10.):
+            msg = Imu()
+            msg.linear_acceleration.z = force
+            msg.angular_velocity.z = -2.617
+            ImuSaturationGuard._on_imu(scope, msg)
+        assert [m.linear_acceleration.z for m in samples] == [9.81, 9.81, 9.81, 10.]
+        assert all(m.angular_velocity.z == -2.617 for m in samples)
+        expected = [0., 10000., 90000., 0.] if enabled else [0.] * 4
+        for i in range(9):
+            assert [m.linear_acceleration_covariance[i] for m in samples] == (
+                expected if i in (0, 4, 8) else [0.] * 4)
+
+
 def main():
     tests = [
+        test_imu_guard_marks_only_replaced_samples_when_enabled,
         test_sim_disturbance_is_a_common_rigid_step_around_the_sensor,
         test_sim_disturbance_one_shot_cooldown_and_stale_state,
         test_first_frame_pose_is_identity,

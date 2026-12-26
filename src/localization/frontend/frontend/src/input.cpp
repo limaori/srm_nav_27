@@ -63,8 +63,9 @@ void ImuHistory::trim() {
 
 /// 验证有限测量并忽略重复时间戳，回退或断流时保留原历史并报告输入中断。
 bool ImuHistory::push(const Imu& sample) {
-    if (!sample.acceleration.allFinite() || !sample.angular_velocity.allFinite())
-        throw std::invalid_argument("IMU measurements must be finite");
+    if (!sample.acceleration.allFinite() || !sample.angular_velocity.allFinite() ||
+        !std::isfinite(sample.accel_variance_floor) || sample.accel_variance_floor < 0.)
+        throw std::invalid_argument("IMU measurements must be finite and variance nonnegative");
     if (!samples_.empty()) {
         const Time previous = samples_.back().time;
         if (sample.time == previous)
