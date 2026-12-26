@@ -352,10 +352,13 @@ class LaunchModelTests(unittest.TestCase):
             self.assertIn('--no-chassis', server.build_command(dict(config, start_chassis=False)))
             self.assertIn('--no-chassis', server.build_command(dict(config, task='mapping')))
 
-    def test_default_rviz_top_view_has_map_x_to_screen_right(self):
+    def test_default_rviz_orbit_view(self):
         config = (server.ROOT / 'src/bringup/srm27_nav_bringup/rviz/nav2_default_view.rviz')
-        text = config.read_text(encoding='utf-8')
-        self.assertIn('Yaw: 0.0', text)
+        view = server.yaml.safe_load(config.read_text(encoding='utf-8'))['Visualization Manager']['Views']['Current']
+        self.assertEqual(view['Class'], 'rviz_default_plugins/Orbit')
+        self.assertEqual(view['Target Frame'], '<Fixed Frame>')
+        self.assertAlmostEqual(view['Yaw'], math.pi / 2)
+        self.assertAlmostEqual(view['Pitch'], 1.4)
 
     def test_launch_form_defaults(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
@@ -535,17 +538,29 @@ class MappingSaveTests(unittest.TestCase):
         self.assertEqual(step.call_count, 3)
         self.assertFalse(list(server.BUNDLE_DIR.iterdir()))
 
+    def test_zlio_mapping_can_save_a_prior_like_point_lio(self):
+        (self.session / 'scans.pcd').write_bytes(self.pcd)
+        config = dict(mode='sim', robot_model='legacy', mapping_frontend='zlio')
+        with patch.object(server, 'last_config', config), patch.object(
+                server, 'build_mapping_prior', return_value={'keyframes': 2}) as build:
+            result = server.save_mapping(dict(self.req, prior=True))
+        self.assertIsNone(result['warning'])
+        self.assertEqual(result['keyframes'], 2)
+        self.assertEqual(build.call_args.args[0]['mapping_frontend'], 'zlio')
+        self.assertEqual(server.point_lio_sources()[self.req['name']]['mapping_frontend'], 'zlio')
+
     def test_prior_rejects_wrong_frontend_partial_save_and_bad_paths(self):
-        with patch.object(server, 'last_config', dict(mode='sim', mapping_frontend='zlio')), \
+        with patch.object(server, 'last_config', dict(mode='sim', mapping_frontend='unsupported')), \
                 patch.object(server, 'stop') as stop:
-            with self.assertRaisesRegex(ValueError, 'Point-LIO'):
+            with self.assertRaisesRegex(ValueError, '生成先验包'):
                 server.save_mapping(dict(self.req, prior=True))
             stop.assert_not_called()
         req = dict(mode='sim', name=self.req['name'], robot_model='legacy')
         with patch.object(server, 'last_config', req), self.assertRaises(ValueError):
             server.save_mapping(dict(self.req, prior=True, map=False))
-        (self.session / 'scans.pcd').write_bytes(self.pcd)
-        server.save_mapping(self.req)
+        (self.session / 'scans.pcd').write_bytes(self.pcd[:-1])
+        result = server.save_mapping(self.req)
+        self.assertIn('PCD 未保存', result['warning'])
         self.assertFalse(server.point_lio_sources())
         with patch.object(server, '_prior_step') as step:
             for changes in [{}, dict(name='../test'), dict(output='/tmp/x'), dict(output='..'),
