@@ -541,6 +541,122 @@ def test_passage_profile_rejects_uncalibrated_or_mismatched_map():
         else:
             raise AssertionError("map_name 与加载地图不一致时必须被拒绝")
 
+def test_dongshao_scanned_map_reaches_minco_and_both_terrain_nodes():
+    """将 RMUL 图绕原点转 90° 再平移，核对标注工具及两层导航参数。"""
+    import math
+    import runpy
+    from tempfile import TemporaryDirectory
+
+    import yaml
+    from srm27_robot_description import load_geometry
+
+    root = PACKAGE_ROOT.parents[2]
+    tool = runpy.run_path(str(root / "scripts/mapping/calibrate_rmul_passages.py"))
+    module = _load_launch_module()
+    stack = runpy.run_path(str(PACKAGE_ROOT / "launch/nav2_stack_launch.py"))
+    folded = load_geometry(model="dongshao", dongshao_mode="passage", real=True)["collision"]
+    with TemporaryDirectory() as tmp:
+        field = root / "maps/rmul_2027"
+        meta = yaml.safe_load((field / "rmul_2027.yaml").read_text())
+        meta.update(origin=[11.5, -1.5, math.pi / 2], image=str(field / meta["image"]))
+        map_file = Path(tmp) / "new_scan.yaml"
+        map_file.write_text(yaml.safe_dump(meta))
+        holes = [(3.24, 2.8, 90), (10.16, 7.8, 90)]
+        data = tool["build_profile"](map_file, holes, confirmed=True)
+        assert data["passage_model"][0][:4] == [3.24, 1.55, 3.24, 4.05]
+        assert data["passage_model"][1][:4] == [10.16, 6.55, 10.16, 9.05]
+        profile = Path(tmp) / "passage_profile.yaml"
+        profile.write_text(yaml.safe_dump(data))
+        for mode in ("normal", "passage"):
+            _, context, includes, _, _ = _make_context(module, {
+                "map": str(map_file), "params_file": str(FAKEYAW_PARAMS),
+                "passage_profile": str(profile), "robot_model": "dongshao",
+                "dongshao_mode": mode, "use_zlocalization_backend": "False",
+            })
+            for action in module._resolve_passage_rotation(context):
+                action.execute(context)
+            args = _include_arguments(includes, context, "nav2_stack_launch.py")
+            context.launch_configurations.update(args)
+            params = stack["MincoPlannerParams"](
+                source_file=module.SpeedLimitParams(args["params_file"], args["speed_limits_file"]),
+                param_rewrites={}).perform(context)
+            config = yaml.safe_load(Path(params).read_text())
+            follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+            passage = follow["passage"]
+            assert passage["lower_gimbal"] is (mode == "normal")
+            assert passage["turn_radius"] == 0.495
+            assert passage["half_size"] == [v / 2 for v in folded["passage_size_xy"]]
+            assert passage["lateral_offset"] == folded["passage_lateral_offset"]
+            assert passage["forward_yaw"] == math.pi
+            assert passage["model"] == sum(data["passage_model"], [])
+            assert follow["trajectory_source"] == "topic"
+            assert follow["safety"]["braking_deceleration"] == 7.0
+            assert follow["safety"]["reaction_latency"] == 0.1
+            if mode == "normal":
+                assert follow["safety"]["robot_radius"] == 0.35
+                assert follow["safety"]["clearance_margin"] == 0.0146
+            planner = config["planner_server"]["ros__parameters"]
+            assert planner["passage_model"] == passage["model"]
+            assert planner["GridBased"]["plugin"] == "srm27_minco_planner::MincoPlanner"
+            assert planner["yastar"]["goal_recovery_radius"] > 0
+            for name in ("local_costmap", "global_costmap"):
+                costmap = config[name][name]["ros__parameters"]
+                assert costmap["resolution"] == 0.02
+                assert costmap["passage_layer"]["model"] == passage["model"]
+                if mode == "normal":
+                    assert costmap["robot_radius"] == 0.40
+            for name in ("terrain_analysis", "terrain_analysis_ext"):
+                terrain = config[name]["ros__parameters"]
+                assert terrain["vehicleHeight"] == (0.361 if mode == "normal" else 0.246)
+                assert terrain.get("passage_vehicle_height", terrain["vehicleHeight"]) == 0.246
+                assert terrain["passage_surfaces"] == [0.0, 0.250, 0.0] * 2
+
+
+def test_passage_annotation_preserves_unknown_cells_in_old_dashboard_maps():
+    import runpy
+    from tempfile import TemporaryDirectory
+    from unittest import TestCase
+
+    import yaml
+    from PIL import Image
+
+    tool = runpy.run_path(str(PACKAGE_ROOT.parents[2] / "scripts/mapping/calibrate_rmul_passages.py"))
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "scan.yaml"
+        path.write_text(yaml.safe_dump(dict(image="scan.pgm", resolution=0.05,
+                                            origin=[0, 0, 0], negate=0, free_thresh=0.25)))
+        grid = Image.new("L", (80, 40), color=254)
+        for gray in (205, 0):
+            grid.putpixel((40, 19), gray)
+            grid.save(path.with_suffix(".pgm"))
+            with TestCase().assertRaisesRegex(ValueError, "未知格或占用格"):
+                tool["build_profile"](path, [(2.0, 1.0, 0.0)], confirmed=True)
+
+
+def test_dongshao_profile_rejects_insufficient_height_wrong_robot_and_bad_resolution():
+    from tempfile import TemporaryDirectory
+    from unittest import TestCase
+
+    import yaml
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+    data = yaml.safe_load(scene.read_text())
+    data.update(calibrated=True, map_name="test", robot_model="dongshao")
+    with TemporaryDirectory() as tmp:
+        profile = Path(tmp) / "passage_profile.yaml"
+        for override, reason in [
+            ({"passage_surfaces": [[0.0, 0.250], [0.0, 0.246]]}, "梁下净高"),
+            ({"robot_model": "cos"}, "车型"),
+            ({"terrain_vehicle_height": 0.245}, "校验高度"),
+            ({"passage_costmap_resolution": 0.1}, "分辨率"),
+        ]:
+            profile.write_text(yaml.safe_dump(dict(data, **override)))
+            with TestCase().assertRaisesRegex(ValueError, reason):
+                module.configure_real_passages(yaml.safe_load(FAKEYAW_PARAMS.read_text()),
+                                               profile, "test.yaml", "dongshao", "normal")
+
+
 def _run_all():
     failures = 0
     for name, function in sorted(globals().items()):

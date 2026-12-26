@@ -97,6 +97,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
 from srm_passage import (  # noqa: E402
     configure_passage_goal_recovery,
     configure_passages,
+    passage_geometry,
     passage_spin_guard_node,
 )
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
@@ -111,12 +112,6 @@ def _as_bool(value):
     return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _passage_geometry(scene, geometry):
-    if scene.get("passage_model") and geometry.get("dongshao", {}).get("mode") == "normal":
-        return load_geometry(model="dongshao", dongshao_mode="passage")
-    return geometry
-
-
 def _scene_for_robot(scene, geometry):
     """场地净高不能截短车体；低通道按整组停用，不加载降高控制和通行放宽层。"""
     config = dict(scene)
@@ -126,7 +121,7 @@ def _scene_for_robot(scene, geometry):
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
     if 0 < config.get("terrain_vehicle_height", height) < collision["overall_height"]:
         config["terrain_vehicle_height"] = height
-    folded = _passage_geometry(scene, geometry)["collision"]
+    folded = passage_geometry(scene, geometry)["collision"]
     height = folded.get("terrain_vehicle_height", folded["overall_height"])
     surfaces = config.get("passage_surfaces", [])
     if any(len(row) >= 2 and row[1] <= height for row in surfaces):
@@ -612,27 +607,17 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if passages := scene_config.get("passage_model"):
             if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
-            resolution = scene_config.get("passage_costmap_resolution")
-            if resolution is not None:
-                resolution = float(resolution)
-                if not math.isfinite(resolution) or not 0.01 <= resolution <= 0.05:
-                    raise ValueError("通道代价地图分辨率必须在 0.01–0.05 m")
-                for name in ("local_costmap", "global_costmap"):
-                    config[name][name]["ros__parameters"]["resolution"] = resolution
             # 通道配置会按外接圆抬高膨胀半径。仿真保留 YAML 膨胀层，车体包络仍用于碰撞检查。
             layers = [config[name][name]["ros__parameters"]["inflation_layer"]
                       for name in ("local_costmap", "global_costmap")
                       if "inflation_layer" in config[name][name]["ros__parameters"]]
             radii = [layer.get("inflation_radius") for layer in layers]
-            passage_geometry = _passage_geometry(scene_config, geometry)
-            configure_passages(config, passages, passage_geometry, scene_config.get("passage_surfaces", []),
-                               float(scene_config.get("passage_static_half_width", 0.0)))
-            if passage_geometry is not geometry:
-                follow["passage"]["lower_gimbal"] = True
-                for name in ("terrain_analysis", "terrain_analysis_ext"):
-                    if name in config:
-                        terrain = config[name]["ros__parameters"]
-                        terrain["passage_vehicle_height"] = terrain["vehicleHeight"]
+            configure_passages(
+                config, passages, passage_geometry(scene_config, geometry),
+                scene_config.get("passage_surfaces", []),
+                float(scene_config.get("passage_static_half_width", 0.0)),
+                resolution=scene_config.get("passage_costmap_resolution"), active_geometry=geometry,
+            )
             for layer, configured_radius in zip(layers, radii):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius

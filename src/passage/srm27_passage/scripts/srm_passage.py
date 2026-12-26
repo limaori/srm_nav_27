@@ -4,14 +4,61 @@
 """为实车和仿真装配同一通道几何、独立 srm27_passage 插件与自转门控链。"""
 
 import math
+from pathlib import Path
 
+import yaml
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterValue
+from srm27_robot_description import load_geometry
 
 
-def configure_passages(config, passages, geometry, surfaces, static_half_width=0.0):
+def passage_geometry(profile, geometry, *, real=False):
+    """常态洞哨只在过洞时使用同一车模文件里的折叠截面。"""
+    dongshao = geometry.get("dongshao", {})
+    if profile.get("passage_model") and dongshao.get("mode") == "normal":
+        return load_geometry(dongshao["geometry_file"], dongshao_mode="passage", real=real)
+    return geometry
+
+
+def configure_real_passages(config, profile_file, map_file, model, mode, geometry_file=None):
+    """启动脚本预检和 launch 共用校验，避免硬件启动后才发现地图或车型不符。"""
+    profile = yaml.safe_load(Path(profile_file).read_text(encoding="utf-8"))
+    if not isinstance(profile, dict) or profile.get("calibrated") is not True:
+        raise ValueError("实车通道配置必须显式标记 calibrated: true，禁止未标定启用过洞")
+    expected_map = profile.get("map_name")
+    if expected_map and Path(map_file).stem != str(expected_map):
+        raise ValueError(f"实车通道配置绑定地图 {expected_map}，与当前加载地图 {Path(map_file).stem} 不一致")
+    if model == "dongshao" and not expected_map:
+        raise ValueError("洞哨通道配置必须用 map_name 绑定实车地图")
+    if profile.get("robot_model", model) != model:
+        raise ValueError(f"通道配置绑定车型 {profile['robot_model']}，与当前车型 {model} 不一致")
+    active = load_geometry(geometry_file, model=model, real=True, dongshao_mode=mode)
+    if model == "dongshao" and "dongshao" not in active:
+        raise ValueError("洞哨过洞必须使用洞哨车体几何")
+    folded = passage_geometry(profile, active, real=True)
+    collision = folded["collision"]
+    height = collision.get("terrain_vehicle_height", collision["overall_height"])
+    calibrated_height = profile.get("terrain_vehicle_height", 0.0)
+    if (not profile.get("passage_model") or isinstance(calibrated_height, bool)
+            or not isinstance(calibrated_height, (int, float))
+            or not height <= calibrated_height < 2.0):
+        raise ValueError("实车通道配置缺少门洞记录或车体超过场地校验高度")
+    configure_passages(config, profile["passage_model"], folded, profile.get("passage_surfaces", []),
+                       float(profile.get("passage_static_half_width", 0.0)),
+                       resolution=profile.get("passage_costmap_resolution"),
+                       active_geometry=active, real=True)
+
+
+def configure_passages(config, passages, geometry, surfaces, static_half_width=0.0, *,
+                       resolution=None, active_geometry=None, real=False):
     if not passages:
         return
+    if not math.isfinite(static_half_width) or static_half_width < 0.0:
+        raise ValueError("通道静态半宽必须为非负有限数值")
+    if resolution is not None:
+        resolution = float(resolution)
+        if not math.isfinite(resolution) or not 0.01 <= resolution <= 0.05:
+            raise ValueError("通道代价地图分辨率必须在 0.01–0.05 m")
     model = []
     for row in passages:
         if len(row) != 9 or not all(
@@ -59,6 +106,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
     if follow["plugin"] != "srm27_minco_controller::MincoMpcController":
         raise ValueError("过洞需要 MINCO FollowPath 作为执行器")
+    lowering = active_geometry is not None and active_geometry is not geometry
     follow["passage"] = {
         "model": model,
         "half_size": half_size,
@@ -67,7 +115,7 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         "corner_cut": corner_cut,
         "turn_radius": float(collision.get("passage_turn_radius", 0.0)),
         "static_half_width": static_half_width,
-        "lower_gimbal": "dongshao" not in geometry,
+        "lower_gimbal": lowering or "dongshao" not in geometry,
     }
     config["controller_server"]["ros__parameters"]["general_goal_checker"].setdefault(
         "passage_xy_tolerance", 0.14,
@@ -100,10 +148,12 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
         "dongshao" in geometry and geometry.get("dongshao", {}).get("mode") == "passage"
     )
     if dongshao_passage:
-        passage_half_width = min(half_size)
-        safety["robot_radius"] = min(
-            float(safety.get("robot_radius", passage_half_width)), passage_half_width - 0.1015)
-        safety["clearance_margin"] = 0.0
+        # 实车保留实测半径和制动配置，不能把仿真专用的圆形净空缩减扩散到全场。
+        if not real:
+            passage_half_width = min(half_size)
+            safety["robot_radius"] = min(
+                float(safety.get("robot_radius", passage_half_width)), passage_half_width - 0.1015)
+            safety["clearance_margin"] = 0.0
         # The generic open-space optimizer margin (0.15 m in fakeyaw) makes
         # the passage objective infeasible even when the hard swept footprint
         # has valid clearance. Keep a small numerical cushion here. The hard
@@ -123,6 +173,8 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     obstacle_intensity = 0.03
     for name in ("local_costmap", "global_costmap"):
         costmap = config[name][name]["ros__parameters"]
+        if resolution is not None:
+            costmap["resolution"] = resolution
         if name == "local_costmap" and "update_rate" in geometry.get("lidar", {}):
             costmap["update_frequency"] = max(
                 costmap["update_frequency"], float(geometry["lidar"]["update_rate"]))
@@ -153,6 +205,10 @@ def configure_passages(config, passages, geometry, surfaces, static_half_width=0
     for name in ("terrain_analysis", "terrain_analysis_ext"):
         terrain = config[name]["ros__parameters"]
         terrain["vehicleHeight"] = height
+        if lowering:
+            active = active_geometry["collision"]
+            terrain["vehicleHeight"] = active.get("terrain_vehicle_height", active["overall_height"])
+            terrain["passage_vehicle_height"] = height
         terrain["passage_model"] = list(model)
         terrain["passage_surfaces"] = list(surface_model)
         terrain["passage_obstacle_intensity"] = obstacle_intensity

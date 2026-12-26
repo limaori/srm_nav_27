@@ -986,8 +986,9 @@ def _export_grid(name, directory, config):
     # OccupancyGrid 从左下角开始，PGM 从左上角开始；未知区域为灰色。
     shades = bytes(254 if v <= 25 else 0 if 65 <= v <= 100 else 205 for v in range(256))
     pixels = data.translate(shades)
+    # 重新加载 PGM 时灰度 205 对应占用率 50/255。阈值需低于它，才能保留未知格。
     meta = {"image": f"{name}.pgm", "mode": "trinary", "resolution": res,
-            "origin": origin, "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.25}
+            "origin": origin, "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.196}
     # 同一文件系统先写好两个文件，再一次性发布目录。
     with tempfile.TemporaryDirectory(dir=MAP_ROOT) as tmp:
         pgm, config_path = Path(tmp) / f"{name}.pgm", Path(tmp) / f"{name}.yaml"

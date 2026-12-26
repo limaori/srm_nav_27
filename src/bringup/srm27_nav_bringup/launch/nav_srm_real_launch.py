@@ -67,7 +67,6 @@
 import os
 import sys
 
-from pathlib import Path
 import yaml
 
 from ament_index_python.packages import (
@@ -90,7 +89,7 @@ from launch.utilities import normalize_to_list_of_substitutions, perform_substit
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
-from srm27_robot_description import get_geometry_file, load_geometry, model_launch_actions
+from srm27_robot_description import model_launch_actions
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -106,7 +105,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
 
 from srm_passage import (  # noqa: E402
     configure_passage_goal_recovery,
-    configure_passages,
+    configure_real_passages,
     passage_spin_guard_node,
 )
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
@@ -322,33 +321,13 @@ class RealPlannerParams(RewrittenYaml):
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
         if profile:
-            geometry_file = (
-                LaunchConfiguration("passage_geometry", default="").perform(context)
-                or get_geometry_file(context.launch_configurations.get("robot_model"))
-            )
-            with open(profile, encoding="utf-8") as stream:
-                profile_data = yaml.safe_load(stream) or {}
-            if profile_data.get("calibrated") is not True:
-                raise ValueError("实车通道配置必须显式标记 calibrated: true，禁止未标定启用过洞")
-            expected_map = profile_data.get("map_name")
-            map_yaml = LaunchConfiguration("map", default="").perform(context)
-            if expected_map and map_yaml and Path(map_yaml).stem != str(expected_map):
-                raise ValueError(
-                    f"实车通道配置绑定地图 {expected_map}，与当前加载地图 {Path(map_yaml).stem} 不一致"
-                )
-            geometry = load_geometry(geometry_file, dongshao_mode=
-                                     context.launch_configurations.get("dongshao_mode", "normal"))
-            height = geometry["collision"].get(
-                "terrain_vehicle_height", geometry["collision"]["overall_height"])
-            if not profile_data.get("passage_model") or height > profile_data.get("terrain_vehicle_height", 0.0):
-                raise ValueError("实车通道配置缺少门洞记录或车体超过场地校验高度")
-            configure_passages(
-                config, profile_data["passage_model"], geometry,
-                profile_data.get("passage_surfaces", []),
-                float(profile_data.get("passage_static_half_width", 0.0)),
+            settings = context.launch_configurations
+            configure_real_passages(
+                config, profile, settings.get("map", ""), settings.get("robot_model"),
+                settings.get("dongshao_mode", "normal"), settings.get("passage_geometry"),
             )
 
-        if use_yastar:
+        if use_yastar or profile:
             planner = config.get("planner_server", {}).get("ros__parameters", {})
             if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
                 raise RuntimeError("YAstar 需要单一 GridBased 规划器")

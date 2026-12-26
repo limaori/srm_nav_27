@@ -67,6 +67,7 @@
 - [2026-12-15 控制器编译、Gazebo 闭环与整栈性能验收](records/2026-12-15-nav-acceptance.md) —— 无通道静态场地、断流停车与续行、两种轨迹来源和 50/100 Hz 对照。
 - [2026-12-19 老哨兵仿真：Gazebo 车动、RViz 几乎不动](records/2026-12-19-legacy-zlio-voxel.md) —— ZLIO 沿墙位移低估，导航默认根体素从 0.2 m 调至 0.5 m，用户复测确认恢复。
 - [2026-12-19 实车启动定位偏离](records/2026-12-19-zloc-startup.md) —— ul_wzxt 首次重定位疑似误匹配，绕桩任务中止。
+- [2026-12-26 洞哨 RMUL2027 过洞调优与实车接入](records/2026-12-26-dongshao-passage.md) —— 四向计时、转向与归中、实车新图标定和反馈排查。
 - [MINCO 迁移实施记录](records/minco迁移实施记录%28ai%29.md)
 - [MINCO 实车迁移实施记录与上电验收清单](records/minco实车迁移实施记录%28ai%29.md)
 - [MINCO 脱困机制迁移实施记录](records/minco脱困机制迁移实施记录%28ai%29.md)

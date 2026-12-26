@@ -896,6 +896,8 @@ while [ $# -gt 0 ]; do
     --rviz-config)    RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
     --gui|--no-gui)   shift ;;                                              # Gazebo 专用，忽略
     --run|--no-run)   shift ;;                                              # Gazebo 专用，忽略
+    --dynamic-obstacles) echo "[错误] --dynamic-obstacles 仅供 Gazebo 仿真使用。" >&2; exit 2 ;;
+    --ul-passage)     echo "[错误] --ul-passage 会选择仿真地图和预折叠姿态。实车请用 -m <实测地图名> --robot-model dongshao --dongshao-mode normal 及已标定的 passage_profile.yaml。" >&2; exit 2 ;;
     --verify-spin)    VERIFY_SPIN=1; shift ;;
     --zlio-config)    ZLIO_CONFIG="${2:?--zlio-config 需要路径}"; shift 2 ;;
     --speed-limits)   SPEED_LIMITS_FILE="${2:?--speed-limits 需要路径}"; shift 2 ;;
@@ -1825,7 +1827,8 @@ fi
 if [ "$NO_PASSAGE" = "1" ]; then
   PASSAGE_SOURCE="disabled"
 else
-  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ] && [ "$SRM27_ROBOT_MODEL" = cos ]; then
+  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ] &&
+     [[ "$SRM27_ROBOT_MODEL" == cos || "$SRM27_ROBOT_MODEL" == dongshao ]]; then
     _auto_passage_profile="$(dirname "$MAP_YAML")/passage_profile.yaml"
     if [ -f "$_auto_passage_profile" ]; then
       if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
@@ -1852,6 +1855,10 @@ else
       echo "[错误] 过洞模式需要 MINCO 迁移链（当前控制器: $CONTROLLER）。" >&2
       exit 2
     fi
+    if [ "$USE_CHASSIS_MUX" != "1" ]; then
+      echo "[错误] 实车过洞需要底盘 mux 和独立自转话题。" >&2
+      exit 2
+    fi
     PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
     if [ -n "$PASSAGE_GEOMETRY" ]; then
       if [ ! -f "$PASSAGE_GEOMETRY" ]; then
@@ -1859,6 +1866,36 @@ else
         exit 2
       fi
       PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+    fi
+    # 启动雷达、串口前用 launch 的同一函数验证。--check 也只读取文件，不连硬件。
+    if [ "$DRY_RUN" != "1" ]; then
+      require_pkg_from_ws srm27_passage
+      require_pkg_from_ws srm27_robot_description
+    fi
+    python3 - "$PARAMS_FILE" "$PASSAGE_PROFILE" "$MAP_YAML" "$SRM27_ROBOT_MODEL" \
+        "$SRM27_DONGSHAO_MODE" "$PASSAGE_GEOMETRY" <<'PY' || exit 2
+import sys
+from pathlib import Path
+
+import yaml
+from ament_index_python.packages import get_package_prefix
+
+sys.path.insert(0, str(Path(get_package_prefix("srm27_passage")) / "lib/srm27_passage"))
+from srm_passage import configure_real_passages
+
+try:
+    config = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    configure_real_passages(config, *sys.argv[2:])
+    passage = config["controller_server"]["ros__parameters"]["FollowPath"]["passage"]
+    terrain = config["terrain_analysis"]["ros__parameters"]
+    height = terrain.get("passage_vehicle_height", terrain["vehicleHeight"])
+    print(f"[过洞] 已校验 {len(passage['model']) // 9} 个洞，通行车高 {height * 1000:.1f} mm，"
+          f"自动压头 {passage['lower_gimbal']}，转向半径 {passage['turn_radius']:.3f} m")
+except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+    sys.exit(f"[错误] 实车过洞预检失败，{error}")
+PY
+    if [ "$USE_CHASSIS" != "1" ]; then
+      echo "[提示] --no-chassis 未启动串口，过洞需要外部提供真实底盘航向与压头反馈。" >&2
     fi
   fi
 fi
@@ -2235,12 +2272,15 @@ echo "  速度链路    : $VEL_CHAIN"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   if [ -n "$PASSAGE_PROFILE" ]; then
     echo "  过洞模式    : 开 ($PASSAGE_PROFILE [${PASSAGE_SOURCE}], 车模: ${PASSAGE_GEOMETRY:-默认 srm27_robot_description})"
-    echo "  wz 归属     : 决策 rotation_cmd → passage_rotation → srm_cmd_mux   航向策略: $YAW_DESC"
+    echo "  wz 归属     : 决策 rotation_cmd → passage_spin_guard → srm_cmd_mux   航向策略: $YAW_DESC"
   elif [ "$PASSAGE_SOURCE" = "disabled" ]; then
     echo "  过洞模式    : 关 (--no-passage 强制禁用)"
     echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
   else
     echo "  过洞模式    : 关 (地图目录无 passage_profile.yaml)"
+    if [ "$SRM27_ROBOT_MODEL" = dongshao ]; then
+      echo "  [提示] 新地图按 map 坐标标定洞位，见 scripts/mapping/calibrate_rmul_passages.py --help"
+    fi
     echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
   fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
@@ -2345,7 +2385,14 @@ STEP_CMDS=()
 add_step() {
   STEP_TITLES+=("$1")
   STEP_PATTERNS+=("$2")
-  STEP_CMDS+=("$3")
+  local cmd="$3"
+  # 与仿真共用地形点云 UDP 缓冲，避免大帧丢包触发过洞点云超时。
+  # 只在已使用 UDPv4 的过洞环境生效，保留现场自定义传输和 DDS 配置。
+  if [ -n "$PASSAGE_PROFILE" ] && [ "${FASTDDS_BUILTIN_TRANSPORTS:-}" = UDPv4 ] &&
+     [ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ] && [ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]; then
+    cmd="export FASTRTPS_DEFAULT_PROFILES_FILE=$(q "$SCRIPT_DIR/config/fastdds_sensor_udp.xml") && ${cmd}"
+  fi
+  STEP_CMDS+=("$cmd")
 }
 
 add_step "SRM27 雷达驱动 (Livox MID360)" "$LIVOX_PATTERN" "$DRIVER_CMD"
