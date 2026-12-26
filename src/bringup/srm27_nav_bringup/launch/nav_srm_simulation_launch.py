@@ -650,7 +650,18 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius
 
-        if _as_bool(context.launch_configurations.get("rmul_recovery_enabled", "false")):
+        # 调试台每次启动单独命名，普通 launch 和实车均不创建扰动服务。
+        session = os.environ.get("SRM27_SIM_DISTURBANCE_SESSION", "")
+        settings = context.launch_configurations
+        if (session and bridge is not None and _as_bool(settings.get("use_sim_time", "false"))
+                and _as_bool(settings.get("use_zlocalization_backend", "false"))
+                and _as_bool(settings.get("zlocalization_prior_enabled", "false"))
+                and not _as_bool(settings.get("zlocalization_prior_initialization_only", "false"))
+                and not _as_bool(settings.get("slam", "false"))):
+            bridge["sim_disturbance_session"] = session
+            bridge["sim_disturbance_auto"] = os.environ.get("SRM27_SIM_DISTURBANCE_AUTO") == "1"
+
+        if _as_bool(settings.get("rmul_recovery_enabled", "false")):
             if not _as_bool(context.launch_configurations.get("localization_guard", "false")):
                 follow.setdefault("localization_guard", {})["replan_on_recovery"] = True
             checker = config["controller_server"]["ros__parameters"]["general_goal_checker"]

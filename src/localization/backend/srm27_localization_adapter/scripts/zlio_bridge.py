@@ -573,6 +573,8 @@ class ZlioBridge(Node):
         # backend 的 reset 事务。四个定位模式仍互斥：backend 模式不能同时起静态
         # map->odom / small_gicp / slam_toolbox（冲突检查在 localization_launch.py）。
         self.declare_parameter("backend_enabled", False)
+        self.declare_parameter("sim_disturbance_session", "")
+        self.declare_parameter("sim_disturbance_auto", False)
         # backend 订阅的话题；相对名随 namespace 解析（与 backend.yaml 一致）。
         self.declare_parameter("backend_frame_topic", "frontend/frame")
         self.declare_parameter("backend_prediction_topic", "frontend/odometry")
@@ -802,6 +804,12 @@ class ZlioBridge(Node):
                 "静态 TF / small_gicp / slam_toolbox 必须关闭（launch 已做冲突检查）"
             )
 
+        session = self.get_parameter("sim_disturbance_session").value
+        if session:
+            from sim_disturbance import SimDisturbance
+            self.sim_disturbance = SimDisturbance(
+                self, session, self.get_parameter("sim_disturbance_auto").value)
+
         self.get_logger().info(
             f"ZLIO 桥接已启动: 订阅 {frame_topic} / {session_topic}, 用 "
             f"T({self.base_frame}←{self.lidar_frame}) 把位姿改写到 {self.odom_frame} 系; "
@@ -896,6 +904,15 @@ class ZlioBridge(Node):
             self.get_logger().info(
                 f"ZLIO 会话换代: epoch {self.epoch} -> {msg.epoch} (等待该代次的首帧)"
             )
+
+    def perturb_odometry(self, dx, dy, yaw_deg):
+        # 在当前传感器位置绕竖直轴旋转，避免远离 odom 原点时意外放大平移。
+        # 同一 T_off 作用于预测、后端帧、里程计和注册点云，换代后仍连续。
+        # 不更改原始帧、地图或仿真真值，偏差由后端自己估计及纠正。
+        x, y, z = (self.t_off * self.last_raw).t
+        step = (_Rigid(t=(x + dx, y + dy, z)) * _yaw_motion(math.radians(yaw_deg))
+                * _Rigid(t=(-x, -y, -z)))
+        self.t_off = step * self.t_off
 
     def _backend_pose_provider(self, raw_pose):
         """给 backend 适配层提供当帧 `(T_off, 适配位姿, 随体偏置)`。

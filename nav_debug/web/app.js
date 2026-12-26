@@ -250,6 +250,7 @@ function updateViewChrome() {
   if ($('session')) $('session').hidden = page === 'perf';
   updateRecordChrome();
   updateRecordingBar();
+  renderDisturbance();
 }
 function stopLivePolling() {
   if (liveState.timer) {
@@ -487,6 +488,7 @@ async function pollLive() {
   try {
     const payload = await apiJson('/api/live');
     teleop.feedback(payload);
+    updateDisturbance(payload);
     if (document.hidden || view !== 'live') return;
     liveState.error = payload.error || null;
     if (payload.active) {
@@ -505,6 +507,7 @@ async function pollLive() {
     }
   } catch (e) {
     teleop.feedback(null);
+    updateDisturbance(null);
     if (document.hidden || view !== 'live') return;
     liveState.active = false;
     liveState.error = e.message;
@@ -1643,8 +1646,73 @@ function launchDetailText(j, connected) {
   return '已连接本机启动服务，当前没有运行中的任务。';
 }
 
+const disturbance = { info: null, busy: false, error: '' };
+
+function updateDisturbance(payload) {
+  const row = payload?.disturbance?.at(-1);
+  const age = row && payload.end - row[0] + (payload.snapshot_age_ms || 0);
+  disturbance.info = row && payload?.active && age >= 0 && age < 1500 ? row[1] : null;
+  renderDisturbance();
+}
+
+function renderDisturbance() {
+  const session = launchApi.status?.disturbance_session;
+  const bar = $('disturbanceBar');
+  bar.hidden = !session || view !== 'live' || page === 'perf';
+  if (bar.hidden) return;
+  const info = disturbance.info?.session === session ? disturbance.info : null;
+  const last = info?.last;
+  const button = $('disturbLocalization');
+  button.disabled = !info || disturbance.busy || !!info.blocked || info.automatic;
+  const parts = [info?.status || '等待仿真定位数据'];
+  if (last) {
+    const signed = (v, n) => (v >= 0 ? '+' : '') + v.toFixed(n);
+    parts.push((last.automatic ? '启动扰动' : '手动扰动') + ' #' + last.sequence,
+      'Δx ' + signed(last.dx, 3) + ' m　Δy ' + signed(last.dy, 3) + ' m　Δyaw ' + signed(last.yaw_deg, 1) + '°');
+    if (last.lost_s != null) parts.push('经历 LOST');
+    if (last.trusted_s != null) parts.push(last.trusted_s.toFixed(2) + ' s 后恢复可信');
+    else if (last.frozen_s != null) parts.push(info.status === 'NORMAL' ? '正在复核定位' : '已冻结，等待恢复');
+    else parts.push(info.sim_s - last.sim_s > 8 ? '未观测到冻结' : '观察中');
+  } else if (info) {
+    parts.push(info.automatic ? '定位稳定后将自动扰动一次' : '手动测试 · 车体留在原处');
+  }
+  if (disturbance.busy) parts.push('正在请求扰动…');
+  else if (info?.blocked && (info.status === 'NORMAL' || !last)) parts.push(info.blocked);
+  if (disturbance.error) parts.push(disturbance.error);
+  bar.classList.toggle('saved', !!info && !disturbance.error && info.status === 'NORMAL'
+    && (!last || last.trusted_s != null));
+  $('disturbanceStatus').textContent = parts.join('　·　');
+}
+
+$('disturbLocalization').onclick = async () => {
+  const session = launchApi.status?.disturbance_session;
+  if (!session || $('disturbLocalization').disabled || disturbance.busy) return;
+  disturbance.busy = true;
+  disturbance.error = '';
+  renderDisturbance();
+  try {
+    const last = await apiJson('/api/launch/disturb-localization', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session }),
+    });
+    if (disturbance.info?.session === session) {
+      disturbance.info = { ...disturbance.info, last, blocked: '等待实时回执' };
+    }
+  } catch (e) {
+    if (session === launchApi.status?.disturbance_session) disturbance.error = e.message;
+  } finally {
+    disturbance.busy = false;
+    renderDisturbance();
+  }
+};
+
 function renderLaunchStatus(j, connected) {
+  if (launchApi.status?.disturbance_session !== j?.disturbance_session) {
+    disturbance.info = null;
+    disturbance.error = '';
+  }
   launchApi.status = j;
+  renderDisturbance();
   $('saveMapping').hidden = !connected || !j?.mapping_session || j.state === 'stopping';
   teleop.setAllowed(connected && j?.state === 'running' && j.config?.mode === 'sim' && j.config?.task === 'mapping');
   launchApi.connected = connected;
@@ -1780,6 +1848,7 @@ function launchConfig() {
         checked(val('launchTask') === 'navigation' ? 'navChassis' : 'startChassis'),
       rviz: checked('rviz'),
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
+      disturb_localization_on_start: !form.elements.disturbOnStart.disabled && checked('disturbOnStart'),
       dynamic_obstacles: !form.elements.dynamicObstacles.disabled && checked('dynamicObstacles'),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
@@ -1866,6 +1935,14 @@ function launchConfig() {
     $('backendSwitchRow').hidden = !lio;
     $('priorPcdRow').hidden = !(nav && backend === 'small_gicp');
     const zlocPrior = nav && backend === 'zloc_backend' && ['prior', 'prior_loop'].includes(optimization);
+    const canDisturb = sim && zlocPrior;
+    $('disturbanceHint').textContent = dongshao && val('map') === 'rmul_2027'
+      && ['', 'rmul_2027'].includes(val('world'))
+      ? '定位可信后预热 8 秒，偏移 0.42–0.64 m 和 ±3–6°。实时页可手动触发。'
+      : '定位可信后预热 8 秒，偏移 0.42–0.64 m 和 ±3–6°。此场景未默认启用 RMUL 自动恢复，可能持续冻结。';
+    $('disturbanceRow').hidden = !canDisturb;
+    form.elements.disturbOnStart.disabled = !canDisturb;
+    if (!canDisturb) form.elements.disturbOnStart.checked = false;
     $('zlocPriorMapRow').hidden = !zlocPrior;
     if ($('pcdDefaultHint')) $('pcdDefaultHint').hidden = !(nav && (backend === 'small_gicp' || zlocPrior));
     $('backendOptimizationRow').hidden = !(nav && backend === 'zloc_backend');
@@ -1981,6 +2058,7 @@ function launchConfig() {
       });
       renderLaunchStatus(j, true);
       setLaunchManual(`已启动：${launchShortState(j)}${j.pid ? ' · PID ' + j.pid : ''}`);
+      form.elements.disturbOnStart.checked = false;
       $('launchConfig').close();
       if (view !== 'live') switchView('live');
       terminalApi.logs = [];

@@ -35,8 +35,31 @@ def aligned(rows):
                             px, py, gx, gy))
 
 
+def odometry_step(rows):
+    """Measure an input jump independent of backend TF. Remove actual motion using GT."""
+    start, dx, dy, yaw = rows['inject'][0]
+    truth = np.asarray(sorted(rows['gt']))
+    odom = np.asarray(sorted(v for v in rows['odom'] if start-.35 <= v[0] <= start+.35
+                             and truth[0, 0] <= v[0] <= truth[-1, 0]))
+    if len(odom) < 3:
+        raise ValueError('Missing pre/post-injection odometry')
+    t, x, y, angle = odom.T
+    gx, gy, heading = (np.interp(t, truth[:, 0], v) for v in
+                       (truth[:, 1], truth[:, 2], np.unwrap(truth[:, 3])))
+    rotation = (angle - heading)[:-1]
+    u = np.diff(x) - np.cos(rotation)*np.diff(gx) + np.sin(rotation)*np.diff(gy)
+    v = np.diff(y) - np.sin(rotation)*np.diff(gx) - np.cos(rotation)*np.diff(gy)
+    i = int(np.argmax(np.hypot(u, v)))
+    turn = degrees(remainder(np.diff(angle-heading)[i], tau))
+    applied = (hypot(u[i]-dx, v[i]-dy) <= .075 and abs(remainder(turn-yaw, 360.)) <= 2.
+               and 0 < t[i+1]-t[i] < .15 and abs(t[i+1]-start) <= .20)
+    return start, hypot(u[i], v[i]), turn, bool(applied)
+
+
 def disturbance(rows):
     """Measure the actual step while compensating for ongoing velocity and yaw rate."""
+    if rows.get('console'):
+        return odometry_step(rows)
     start, dx, dy, yaw = rows['inject'][0]
     if not (dx or dy or yaw):
         return start, 0., 0., True
@@ -140,6 +163,7 @@ def evaluate(rows):
                     and command < t <= (result_time or float('inf')) and speed > .25), None)
     recovered = bool(applied and resolved and good_tail and reset_ok and safe_hold)
     return dict(passed=bool(recovered and arrived and plan_ok), recovered=recovered,
+                disturbance_source='odometry' if rows.get('console') else 'model',
                 requested_delta=rows['inject'][0][1:],
                 turn_within_tolerance=abs(remainder(turned-rows['inject'][0][3], 360.)) <= 2.,
                 measured_step_m=round(moved, 3), measured_turn_deg=round(turned, 2),

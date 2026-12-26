@@ -756,8 +756,72 @@ def test_floor_clip_config_matches_between_mapping_and_nav():
     _assert(nav[2] > 0.0, "floor_clip_margin 应 > 0，否则会切到真实地面/墙脚")
 
 
+def test_sim_disturbance_is_a_common_rigid_step_around_the_sensor():
+    from random import Random
+    from sim_disturbance import random_delta
+
+    rng = Random(23)
+    for _ in range(50):
+        dx, dy, yaw = random_delta(rng)
+        assert .42 <= math.hypot(dx, dy) <= .64 and 3. <= abs(yaw) <= 6.
+        node = SimpleNamespace(t_off=_Rigid(t=(27., -17., 0.)) * R0, last_raw=MOUNT)
+        old = node.t_off * node.last_raw
+        ZlioBridge.perturb_odometry(node, dx, dy, yaw)
+        new = node.t_off * node.last_raw
+        assert math.dist(new.t, (old.t[0]+dx, old.t[1]+dy, old.t[2])) < 1.e-10
+        assert abs(angle_between(old, new) - math.radians(abs(yaw))) < 1.e-10
+        assert node.last_raw is MOUNT
+        anchored = _epoch_anchor(node.t_off, MOUNT, R0) * R0
+        assert math.dist(new.t, anchored.t) < 1.e-10
+
+
+def test_sim_disturbance_one_shot_cooldown_and_stale_state():
+    from unittest.mock import Mock
+    from sim_disturbance import SimDisturbance
+
+    node = Mock(backend_enabled=True, epoch=0, _session_epoch=0)
+    node.get_parameter.return_value.value = False
+    session = "sim_0123456789abcdef"
+    try:
+        SimDisturbance(node, session, True)
+        raise AssertionError('wall-clock service must not be created')
+    except ValueError:
+        node.create_service.assert_not_called()
+    node.get_parameter.return_value.value = True
+    d = SimDisturbance(node, session, True)
+
+    def feed(t, status="NORMAL"):
+        node.get_clock.return_value.now.return_value.nanoseconds = round(t*1.e9)
+        node.last_stamp.nanoseconds = round((t-.03)*1.e9)
+        d.on_state(SimpleNamespace(data=f'status={status};epoch=0;stamp_ns={node.last_stamp.nanoseconds};'
+                                       'tf_published=true;tf_frozen=false;pose_trusted=true'))
+        d.tick()
+
+    for i in range(80):
+        feed(1. + i/10.)
+    node.perturb_odometry.assert_not_called()
+    feed(9.)
+    node.perturb_odometry.assert_called_once()
+    assert d.last['automatic'] and not d.automatic
+    assert not d.trigger(None, SimpleNamespace()).success
+    feed(9.1, 'LOST')
+    for i in range(85):
+        feed(9.2 + i/10.)
+    node.perturb_odometry.assert_called_once()
+    assert 'lost_s' in d.last and 'trusted_s' in d.last
+    node._session_epoch = 1
+    assert not d.trigger(None, SimpleNamespace()).success
+    node._session_epoch = 0
+    d.wall -= 2.
+    assert not d.trigger(None, SimpleNamespace()).success
+    feed(17.7)
+    assert d.trigger(None, SimpleNamespace()).success and d.last['sequence'] == 2
+
+
 def main():
     tests = [
+        test_sim_disturbance_is_a_common_rigid_step_around_the_sensor,
+        test_sim_disturbance_one_shot_cooldown_and_stale_state,
         test_first_frame_pose_is_identity,
         test_old_formula_leaves_a_30_degree_tilt,
         test_relative_motion_is_unaffected,

@@ -889,8 +889,20 @@ def _check_rmul_recovery(module, scene, bundle):
             action.execute(context)
         profile = yaml.safe_load(Path(context.launch_configurations[
             "zlocalization_backend_config"]).read_text())
-        path = _nav2_include_arguments(includes, context)["params_file"]
-        controller = yaml.safe_load(Path(path).read_text())["controller_server"]["ros__parameters"]
+        from unittest.mock import patch
+        session = "sim_0123456789abcdef"
+        env = {"SRM27_SIM_DISTURBANCE_SESSION": session if cars == "true" else "",
+               "SRM27_SIM_DISTURBANCE_AUTO": "1"}
+        with patch.dict(module.os.environ, env):
+            path = _nav2_include_arguments(includes, context)["params_file"]
+        params = yaml.safe_load(Path(path).read_text())
+        bridge = params["zlio_bridge"]["ros__parameters"]
+        if cars == "true" and initial_only == "false":
+            assert bridge["sim_disturbance_session"] == session
+            assert bridge["sim_disturbance_auto"] is True
+        else:
+            assert "sim_disturbance_session" not in bridge
+        controller = params["controller_server"]["ros__parameters"]
         guard = controller["FollowPath"].get("localization_guard", {})
         enabled = initial_only == "false"
         assert guard.get("replan_on_recovery", False) is enabled

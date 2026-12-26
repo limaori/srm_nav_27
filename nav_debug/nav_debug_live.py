@@ -59,6 +59,7 @@ ROUTES = {
     "chassis_odometry_gt": ("truth", {"nav_msgs/msg/Odometry"}, "odometry", "sensor"),
     "lidar_odometry": ("lidar", {"nav_msgs/msg/Odometry"}, "odometry", "sensor"),
     "backend_node/localization_state": ("loc", {"std_msgs/msg/String"}, "loc", "reliable"),
+    "zlio_bridge/sim_disturbance": ("disturbance", {"std_msgs/msg/String"}, "disturbance", "reliable"),
     "zlio_bridge/matches": ("matches", {"std_msgs/msg/UInt32"}, "u32", "sensor"),
     "navigate_to_pose/_action/status": ("nav", {"action_msgs/msg/GoalStatusArray"}, "nav", "reliable"),
     "map": ("grid", {"nav_msgs/msg/OccupancyGrid"}, "map", "map"),
@@ -77,7 +78,7 @@ LIMITS = {"odom": 1200, "odomVel": 300, "truth": 300, "truthVel": 300,
           "terrain": 50, "registered": 50, "imu": 100, "joint": 100, "offset": 100,
           "fake": 200, "body": 200, "controller": 200, "chassis": 200, "sim": 200, "feedback": 200,
           "rotation": 200, "gimbalCommand": 200, "gimbalRate": 200,
-          "correction": 100}
+          "correction": 100, "disturbance": 2}
 ACTIONS = ["未知", "已接收", "执行中", "取消中", "成功", "已取消", "中止"]
 KV_KEY = re.compile(r"^[A-Za-z][\w.]{0,80}$")
 TYPE_CACHE = {}
@@ -619,6 +620,16 @@ class LiveCollector(Node):
                 self.handle_nav(key, msg)
             elif category == "loc":
                 self.handle_loc(msg)
+            elif category == "disturbance":
+                info = json.loads(msg.data)
+                previous = self.samples.get("disturbance")
+                old = previous[-1][1] if previous else {}
+                last = info.get("last") or {}
+                if last and (old.get("session") != info["session"]
+                             or (old.get("last") or {}).get("sequence") != last["sequence"]):
+                    self.add_event("随机定位扰动", f"Δx {last['dx']:+.3f} m，Δy {last['dy']:+.3f} m，"
+                                   f"Δyaw {last['yaw_deg']:+.1f}°", "warn")
+                self.add_sample("disturbance", [info])
             elif category == "u32":
                 if self.throttle("matches", 5):
                     self.add_sample("matches", [int(msg.data), None, None])

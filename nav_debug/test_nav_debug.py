@@ -213,6 +213,39 @@ class LaunchModelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.validate(dict(config, **changes))
 
+    def test_random_disturbance_is_only_for_continuous_prior_sim_navigation(self):
+        config = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
+                      robot_model='dongshao', backend_optimization='prior',
+                      disturb_localization_on_start=True)
+        self.assertTrue(server.supports_disturbance(config))
+        self.assertTrue(server.supports_disturbance(dict(config, backend_optimization='prior_loop')))
+        for changes in (dict(mode='real', world=''), dict(task='mapping'),
+                        dict(backend_enabled=False), dict(localization_mode='ground_truth'),
+                        dict(backend_optimization='none'), dict(zloc_prior_initialization_only=True),
+                        dict(localization_frontend='point_lio'), dict(localization_backend='small_gicp'),
+                        dict(disturb_localization_on_start='false')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, '定位扰动'):
+                server.validate(dict(config, **changes))
+
+    def test_disturbance_rejects_stale_requests_and_unmanaged_stacks(self):
+        session = 'sim_0123456789abcdef'
+        config = dict(mode='sim', task='navigation', backend_optimization='prior')
+        current = dict(state='running', config=config, disturbance_session=session)
+        with patch.object(server, 'status', return_value=current), patch.object(server.subprocess, 'run') as run:
+            for request in ({}, {'session': 'old'}, {'session': session, 'dx': 1.}):
+                with self.assertRaises(ValueError):
+                    server.disturb_localization(request)
+            for state, mode in [('stopped', 'sim'), ('stopping', 'sim'), ('running', 'real')]:
+                current['state'], config['mode'] = state, mode
+                with self.assertRaises(ValueError):
+                    server.disturb_localization(dict(session=session))
+            run.assert_not_called()
+            config['mode'] = 'sim'
+            run.return_value = SimpleNamespace(returncode=0, stdout='{"success":false,"message":"冷却中"}')
+            with self.assertRaisesRegex(ValueError, '冷却中'):
+                server.disturb_localization(dict(session=session))
+            self.assertEqual(run.call_args.args[0][-1], session)
+
     def test_map_dynamic_obstacles_are_optional_and_simulation_only(self):
         config = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
                       robot_model='dongshao', dynamic_obstacles=True,

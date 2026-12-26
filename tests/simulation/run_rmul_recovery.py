@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inject a physical displacement into one already running RMUL simulation."""
+"""Displace the RMUL model or observe a debug-console localization disturbance."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -13,6 +13,7 @@ from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from rmul_recovery_report import evaluate, read
@@ -69,6 +70,19 @@ class Recovery(Circuit):
                                  qos_profile_sensor_data)
         self.speed = None
         self.reset = self.create_client(Trigger, 'localization_reset')
+
+    def watch_console(self, seconds):
+        def observe(msg):
+            event = json.loads(msg.data).get('last')
+            if event and self.speed is not None and 'inject' not in self.received:
+                if not -.1 <= self.now() - event['sim_s'] <= .65:
+                    return
+                self.save('console', event['sim_s'], event)
+                self.save('inject', event['sim_s'], event['dx'], event['dy'], event['yaw_deg'])
+        self.create_subscription(String, 'zlio_bridge/sim_disturbance', observe, 10)
+        if not self.wait(65., lambda: 'console' in self.received):
+            raise RuntimeError('No new debug-console disturbance')
+        self.elapse(seconds)
 
     def ground_truth(self, msg):
         super().ground_truth(msg)
@@ -149,11 +163,15 @@ def main():
     parser.add_argument('--delta', type=float, nargs=3, default=(0., 0., 0.),
                         metavar=('DX', 'DY', 'YAW_DEG'))
     parser.add_argument('--reset', action='store_true')
+    parser.add_argument('--watch-console', action='store_true',
+                        help='Observe one new automatic or manual console injection for up to 65 s')
     parser.add_argument('--goal', type=float, nargs=2, metavar=('X', 'Y'))
     parser.add_argument('--observe', type=float, default=10.)
     args = parser.parse_args()
-    if not any(args.delta) and not args.reset:
-        parser.error('Specify --delta DX DY YAW_DEG or --reset')
+    if args.watch_console and (args.goal or args.reset or any(args.delta)):
+        parser.error('--watch-console is observation-only')
+    if not any(args.delta) and not args.reset and not args.watch_console:
+        parser.error('Specify --delta DX DY YAW_DEG, --reset or --watch-console')
     if args.reset and args.goal:
         parser.error('Use a physical displacement for tests in motion')
     if args.goal and not all(math.isfinite(x) for x in args.goal):
@@ -167,10 +185,13 @@ def main():
     with (args.output / 'obs.jsonl').open('w', buffering=1) as stream:
         node = Recovery(stream)
         try:
-            if not node.wait(30., lambda: node.ready() and node.state and node.state[0] == 'NORMAL'):
-                raise RuntimeError('Robot not spinning with trusted localization')
-            node.elapse(.8)
-            node.run(args)
+            if args.watch_console:
+                node.watch_console(args.observe)
+            else:
+                if not node.wait(30., lambda: node.ready() and node.state and node.state[0] == 'NORMAL'):
+                    raise RuntimeError('Robot not spinning with trusted localization')
+                node.elapse(.8)
+                node.run(args)
         finally:
             node.destroy_node()
             rclpy.shutdown()

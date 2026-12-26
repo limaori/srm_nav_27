@@ -70,6 +70,7 @@ proc_exit_code = None
 last_config = None
 last_command = []
 last_result = ""
+disturbance_session = None
 
 waypoint_lock = threading.Lock()
 waypoint_proc = None
@@ -709,6 +710,15 @@ def selected_backend(c):
     return clean(c.get("localization_backend"), "zloc_backend" if zlio else "none")
 
 
+def supports_disturbance(c):
+    return (c.get("mode") == "sim" and c.get("task") == "navigation"
+            and c.get("localization_mode", "lio") == "lio"
+            and c.get("localization_frontend", "zlio") == "zlio"
+            and selected_backend(c) == "zloc_backend"
+            and c.get("backend_optimization") in ("prior", "prior_loop")
+            and not c.get("zloc_prior_initialization_only"))
+
+
 def validate(c):
     if not isinstance(c, dict): raise ValueError("配置必须是 JSON 对象")
     if c.get("robot_model", "legacy") not in ROBOT_MODELS: raise ValueError("机器人模型不支持")
@@ -723,6 +733,11 @@ def validate(c):
     if world and world not in available_worlds():
         raise ValueError(f"仿真世界不在允许列表: {world}")
     map_name = clean(c.get("map"))
+    disturb = c.get("disturb_localization_on_start", False)
+    if not isinstance(disturb, bool):
+        raise ValueError("启动随机定位扰动必须是布尔值")
+    if disturb and not supports_disturbance(c):
+        raise ValueError("随机定位扰动仅支持仿真导航和 ZLIO + Z-Localization 持续先验定位")
     dynamic_obstacles = c.get("dynamic_obstacles", False)
     if not isinstance(dynamic_obstacles, bool):
         raise ValueError("随机障碍开关必须是布尔值")
@@ -948,6 +963,7 @@ def status():
             error = f"启动失败（退出码 {proc_exit_code}），请查看终端日志" if proc_exit_code is not None else "启动失败，请查看终端日志"
         return {"state": state, "pid": proc.pid if alive else None,
                 "started_at": proc_started if alive else None, "command": shell_display(last_command),
+                "disturbance_session": disturbance_session if state == "running" else None,
                 "config": last_config, "log_tail": _tail_text(LOG), "error": error,
                 "exit_code": proc_exit_code, "mapping_session": mapping_dir.name if mapping_dir else None,
                 "mapping_cloud": bool(mapping_dir and (alive or (mapping_dir / "scans.pcd").is_file()))}
@@ -1308,7 +1324,7 @@ def basic_test(c):
 
 @_launch_operation
 def start(c, dry_run=False):
-    global mapping_dir, mapping_ended
+    global mapping_dir, mapping_ended, disturbance_session
     global proc, proc_started, proc_exit_code, last_config, last_command, last_result
     argv = build_command(c)
     c = dict(c, robot_model=c.get("robot_model", "legacy"),
@@ -1341,6 +1357,13 @@ def start(c, dry_run=False):
         stop_waypoint_mission()
         LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy(); env.update({"OPEN_MODE": "direct", "DRY_RUN": "0", "PREKILL": "1", "PYTHONUNBUFFERED": "1"})
+        disturbance_session = None
+        env.pop("SRM27_SIM_DISTURBANCE_SESSION", None)
+        env.pop("SRM27_SIM_DISTURBANCE_AUTO", None)
+        if supports_disturbance(c):
+            disturbance_session = "sim_" + os.urandom(8).hex()
+            env["SRM27_SIM_DISTURBANCE_SESSION"] = disturbance_session
+            env["SRM27_SIM_DISTURBANCE_AUTO"] = "1" if c.get("disturb_localization_on_start") else "0"
         if c["task"] == "mapping":
             mapping_dir = Path(tempfile.mkdtemp(prefix="mapping-", dir=live_dir))
             env["SRM27_SIM_MAPPING_DIR"] = str(mapping_dir)
@@ -1363,6 +1386,32 @@ def start(c, dry_run=False):
     # 开始启栈时同时准备实时采集器，这样进入“实时”视图时能接上运行中的栈。
     ensure_live_collector()
     return status()
+
+@_launch_operation
+def disturb_localization(request):
+    current = status()
+    session = current["disturbance_session"]
+    if (current["state"] != "running" or not session
+            or not supports_disturbance(current["config"] or {})):
+        raise ValueError("请先在调试台启动仿真导航与 ZLIO + Z-Localization 持续先验定位")
+    if request != {"session": session}:
+        raise ValueError("仿真已切换或参数无效，请刷新实时数据")
+    # 只有服务端生成的本次会话名能送到 ROS，不接受用户指定偏移或服务路径。
+    try:
+        result = subprocess.run([sys.executable, str(APP_DIR / "disturbance_client.py"), session],
+                                cwd=ROOT, timeout=7, capture_output=True, text=True)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("定位扰动请求超时，请先检查实时状态再重试") from exc
+    if result.returncode:
+        raise ValueError("无法连接仿真扰动服务，请检查 ROS 工作区和桥接节点")
+    reply = json.loads(result.stdout)
+    if not reply["success"]:
+        raise ValueError(reply["message"])
+    delta = json.loads(reply["message"])
+    with LOG.open("a") as out:
+        out.write(f"[{time.strftime('%F %T')}] SIM localization disturbance {delta}\n")
+    return delta
+
 
 def _run_stop_script(name, args=(), timeout=60):
     target = SCRIPT / name
@@ -2166,6 +2215,13 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         try:
             n=int(self.headers.get("Content-Length", "0")); c=json.loads(self.rfile.read(n) or b"{}")
+            if path == "/api/launch/disturb-localization":
+                host = self.headers.get("Host", "")
+                if (self.client_address[0] != "127.0.0.1"
+                        or host not in (f"localhost:{PORT}", f"127.0.0.1:{PORT}")
+                        or self.headers.get("Origin") != "http://" + host):
+                    raise ValueError("定位扰动仅支持本机调试台")
+                return self.send_json(disturb_localization(c))
             if path == "/api/basic":
                 host = self.headers.get("Host", "")
                 if (self.client_address[0] != "127.0.0.1" or

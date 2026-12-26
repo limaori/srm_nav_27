@@ -92,3 +92,21 @@ def test_normal_tracking_does_not_count_as_recovery():
     for v in rows['state']:
         v[1:6] = ['NORMAL', 0, 0, 'true', 'false']
     assert not evaluate(rows)['passed']
+
+
+def test_console_disturbance_is_measured_in_odometry_not_truth():
+    rows = recording()
+    rows['console'] = [[1., {'sequence': 1}]]
+    for i, (gt, odom, tf) in enumerate(zip(rows['gt'], rows['odom'], rows['tf'])):
+        gt[1:4] = [1., 2., odom[3]]
+        if i >= 22:
+            odom[1:4] = [.5, -.4, math.remainder(odom[3]+math.radians(8.), math.tau)]
+        if i >= 42:
+            tf[3] = -math.radians(8.)
+            tf[1] = 1. - .5*math.cos(tf[3]) - .4*math.sin(tf[3])
+            tf[2] = 2. - .5*math.sin(tf[3]) + .4*math.cos(tf[3])
+    report = evaluate(rows)
+    assert report['passed'] and report['disturbance_source'] == 'odometry'
+    assert report['measured_step_m'] == .64 and report['measured_turn_deg'] == 8.
+    rows['inject'][0][1] = -.5
+    assert not evaluate(rows)['injected']
