@@ -20,6 +20,7 @@ using srm27_passage::PassagePreview;
 using srm27_passage::PassageProgress;
 using srm27_passage::increasingSeparation;
 using srm27_passage::intersectsCell;
+using srm27_passage::nearPassageEntry;
 using srm27_passage::parsePassages;
 using srm27_passage::passageHeading;
 using srm27_passage::passageNeedsStagingRetreat;
@@ -55,6 +56,25 @@ TEST(PassagePreview, InclinedAndReverse)
   ASSERT_TRUE(west);
   EXPECT_EQ(west->direction, -1);
   EXPECT_NEAR(west->distance, 0.9, 0.03);
+}
+
+TEST(PassagePreview, BothEntrancesRequireLocalApproachBeforeTakingOverSpin)
+{
+  const auto lanes = parsePassages({2.55, 7.76, 5.05, 7.76, 0.35, 0.38856, 2.11144, 1.075, 1.425});
+  const auto & lane = lanes.front();
+  for (const int dir : {-1, 1}) {
+    const double entry = dir > 0 ? lane.wall_begin : lane.wall_end;
+    const auto far = lane.point(entry - dir * 2.0);
+    const auto near = lane.point(entry - dir * 1.30, 0.10);
+    const auto preview = previewPassage(path({far, lane.point(entry + dir * 3.0)}), lanes, far);
+    ASSERT_TRUE(preview);
+    EXPECT_EQ(preview->direction, dir);
+    EXPECT_TRUE(nearPassageEntry(lane, dir, far, 0.0));
+    EXPECT_FALSE(nearPassageEntry(lane, dir, far, 1.35));
+    EXPECT_FALSE(nearPassageEntry(lane, dir, lane.point(entry - dir * 1.30, 0.5), 1.35));
+    EXPECT_TRUE(nearPassageEntry(lane, dir, near, 1.35));
+    EXPECT_FALSE(nearPassageEntry(lane, -dir, near, 1.35));
+  }
 }
 
 TEST(PassagePreview, SkipsPassingByAndTurningBeforeTheFarPortal)

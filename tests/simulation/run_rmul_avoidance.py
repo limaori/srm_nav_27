@@ -18,7 +18,8 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, JointState
+from srm27_minco_interfaces.msg import PassageState
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
@@ -76,6 +77,8 @@ class Circuit(Node):
         recording = QoSProfile(depth=300, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(TFMessage, 'tf', self.tf, recording)
         self.create_subscription(Odometry, 'chassis_odometry_gt', self.ground_truth, recording)
+        self.create_subscription(JointState, 'joint_states', self.joints, recording)
+        self.create_subscription(PassageState, 'passage/state', self.passage, recording)
         self.create_subscription(String, 'dynamic_tracks',
                                  lambda m: self.save('tracks', self.now(), json.loads(m.data)),
                                  recording)
@@ -96,6 +99,16 @@ class Circuit(Node):
 
     def rate(self, msg):
         self.gimbal = msg.twist.angular.z
+
+    def joints(self, msg):
+        joints = dict(zip(msg.name, msg.position))
+        if 'big_pitch_joint' in joints and 'small_pitch_joint' in joints:
+            self.save('pitch', sec(msg.header.stamp), joints['big_pitch_joint'],
+                      joints['small_pitch_joint'])
+
+    def passage(self, msg):
+        self.save('passage', sec(msg.stamp), msg.phase, msg.lane_index, msg.direction,
+                  msg.lower_gimbal_requested, msg.committed, msg.under_beam)
 
     def tf(self, msg):
         for tf in msg.transforms:

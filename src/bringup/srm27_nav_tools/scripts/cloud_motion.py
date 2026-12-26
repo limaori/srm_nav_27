@@ -154,8 +154,7 @@ class Tracker:
 # Short, acceleration-limited rollouts. Steering a translational velocity is
 # independent of the chassis/gimbal yaw on the omni drive.
 _TIMES = np.arange(.05, .81, .05)
-_ANGLES = np.radians([0, 15, -15, 30, -30, 45, -45, 60, -60, 75, -75,
-                      90, -90, 105, -105, 120, -120, 145, -145, 180])
+_ANGLES = np.radians(np.arange(0, 360, 7.5))
 _AXES = np.column_stack((np.cos(_ANGLES), np.sin(_ANGLES)))
 
 
@@ -190,15 +189,10 @@ def turn_risk(paths, nearby, measured, now):
 
 
 def protect(command, position, tracks, field, now, velocity, previous):
-    """Check time-aligned predicted separations and choose a feasible local velocity."""
+    """Steer on a constant-speed circle. MINCO owns the speed profile."""
     speed = np.linalg.norm(command)
     if speed < .03:
         return command
-    # A tilted, rotating scanner leaves a temporary blind sector. Bound
-    # stopping distance even if the last track just expired.
-    if speed > 1.70:
-        command = command * (1.70 / speed)
-        speed = 1.70
     nearby = [tr for tr in tracks if np.linalg.norm(tr.centre - position) < 4.8]
     if not nearby:
         return command
@@ -213,32 +207,25 @@ def protect(command, position, tracks, field, now, velocity, previous):
     lead = np.minimum(_TIMES[:, None], .14 + .58 * confidence)
     future = centres + velocities * lead[:, :, None]
     nominal = rollout(command[None, :], velocity)[0]
-    # A tilted scanner can lose sight of a moving chassis for nearly a
-    # second. Bound closing speed when driving into the unobserved sector.
+    # Score blind sectors as uncertain occupancy, without changing speed.
     unseen = np.array([tr.hits >= 3 and now - tr.stamp > .16 for tr in nearby])
-    if np.any(unseen):
-        blind = np.minimum(np.linalg.norm(nominal[:, None, :] - centres[unseen], axis=-1),
-                           np.linalg.norm(nominal[:, None, :] - measured[unseen], axis=-1))
-        if blind.min() < 1.6 and speed > .80:
-            speed = .80
-            command = direction * speed
-            nominal = rollout(command[None, :], velocity)[0]
-    if (not any(tr.cruise > 1.5 and np.linalg.norm(p) < 3.6 + 2.*(now - tr.stamp)
-                for tr, p in zip(nearby, measured)) and
-            np.linalg.norm(nominal[:, None, :] - future, axis=-1).min() > 1.60 and
-            np.linalg.norm(nominal[:, None, :] - measured, axis=-1).min() > 1.45 and
-            np.linalg.norm(centres, axis=1).min() > 1.65):
+    # A vehicle alongside or moving away should not perturb the MPC's
+    # cornering line. Check the measured and predicted footprints and
+    # possible reversals before asking for a diversion.
+    if (np.linalg.norm(nominal[:, None, :] - future, axis=-1).min() > 1.28 and
+            np.linalg.norm(nominal[:, None, :] - measured, axis=-1).min() > 1.14 and
+            turn_risk(nominal[None, :], nearby, measured, now)[0] == 0.):
         return command
 
-    axes = _AXES @ np.array([[direction[0], direction[1]], [-direction[1], direction[0]]])
-    candidates = np.vstack([axes * min(speed, 1.55), axes * min(speed, 1.0),
-                            axes * min(speed, .50), [0., 0.]])
+    # A rotation preserves the incoming norm, including arrival ramps and
+    # the configured 3 m/s maximum. No braking or stop samples.
+    candidates = _AXES @ np.array([[command[0], command[1]], [-command[1], command[0]]])
     paths = rollout(candidates, velocity)
     # Limit the static check to the distance needed to stop from each
     # trial velocity. A safe lateral sidestep need not continue into a wall.
-    duration = .23 + np.linalg.norm(candidates, axis=1) / (2 * 4.9)
+    duration = .23 + speed / (2 * 4.9)
     wall = field.clearance(position + paths)
-    wall = np.where(_TIMES <= duration[:, None] + .10, wall, np.inf).min(axis=1)
+    wall = wall[:, _TIMES <= duration + .10].min(axis=1)
     separation = np.linalg.norm(paths[:, :, None, :] - future, axis=-1)
     margin = .96 + .25 * (1. - confidence) + .21 * _TIMES[:, None]
     # Keep recent observations hard. Decay speculative overlap after the
@@ -248,12 +235,12 @@ def protect(command, position, tracks, field, now, velocity, previous):
     deficit = np.maximum(0., margin - separation) * weight
     worst = deficit.max(axis=(1, 2))
     # Use both minimum and sustained exposure: once the closest approach is
-    # unavoidable, still favour opening the gap instead of freezing in place.
+    # unavoidable, still favour opening the gap.
     cost = (16. * worst + 24. * deficit.max(axis=2).mean(axis=1)
             + 2. * np.maximum(0., .53 - wall)
-            + .14 * np.linalg.norm(candidates - previous, axis=1)
-            + .42 * np.linalg.norm(candidates - command, axis=1)
-            - .70 * (candidates @ direction))
+            + .26 * np.linalg.norm(candidates - previous, axis=1)
+            + .55 * np.linalg.norm(candidates - command, axis=1)
+            - .90 * (candidates @ direction))
     # Always check the latest measured footprint independently of velocity.
     distance = np.linalg.norm(paths[:, :, None, :] - measured, axis=-1)
     hard = np.minimum(.74, np.linalg.norm(measured, axis=1) - .015)
@@ -262,16 +249,17 @@ def protect(command, position, tracks, field, now, velocity, previous):
     # room to stop and prefer an offset over following in its wheel tracks.
     shadow = np.maximum(0., 1.07 - distance) * weight
     cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
-    cost += turn_risk(paths, nearby, measured, now)
+    cost += 1.4 * turn_risk(paths, nearby, measured, now)
     if np.any(unseen):
         # Expanding occupancy prevents committing to one extrapolation
         # after the target brakes out of sight.
         gap = np.minimum(distance[:, :, unseen], separation[:, :, unseen])
         cost += 4. * (np.maximum(0., 1.18 - gap) * weight[unseen]).max(axis=(1, 2))
-    # Prefer a sidestep or braking to committing to the wrong side of an
-    # oncoming car. Reward separation at the moment of closest approach.
+    # Prefer a sidestep that creates room before closest approach.
     cost += 35. * (np.maximum(0., .90 - separation[:, :11]) * weight).max(axis=(1, 2))
     cost[wall < min(.395, field.clearance(position) - .005)] = np.inf
     if not np.isfinite(cost).any():
-        return np.zeros(2)
+        # No statically feasible diversion. Leave the MPC's own swept-path
+        # and stopping-distance checks in charge instead of forcing a turn.
+        return command
     return candidates[cost.argmin()]

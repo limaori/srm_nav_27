@@ -24,6 +24,15 @@ struct PassagePreview
   double entry_along{0.0};
 };
 
+// 远处路径预判仍用于出口重规划。只有车体接近本次行驶方向的侧壁入口时才接管姿态。
+// 半径为零保留原有长坡预告距离。已进入保护区的车体由执行器单独保持机械锁。
+inline bool nearPassageEntry(
+  const Passage & lane, int direction, const Eigen::Vector2d & position, double radius)
+{
+  const double entry = direction > 0 ? lane.wall_begin : lane.wall_end;
+  return radius == 0.0 || (lane.point(entry) - position).squaredNorm() <= radius * radius;
+}
+
 struct PassageEgress
 {
   PassagePreview completed;

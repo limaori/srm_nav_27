@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+import yaml
 
 
 def positions(table, times):
@@ -69,12 +70,49 @@ def encounters(ego, vehicle, matches, results):
                                               not contact and distances[k] >= .65))
 
 
+def motion_audit(rows, ego):
+    """Check speed preservation and actual pitch independently of encounter scoring."""
+    audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
+    raw, safe = (np.asarray(rows[k]) for k in ('raw', 'safe'))
+    # Twist has no header. Only compare complete, ordered streams with
+    # close receipt times. Never shift pairs to hide dropped messages.
+    if len(raw) and len(raw) == len(safe) and np.max(abs(raw[:, 0] - safe[:, 0])) <= .045:
+        before, after = (np.linalg.norm(a[:, 1:3], axis=1) for a in (raw, safe))
+        changed = np.linalg.norm(raw[:, 1:3] - safe[:, 1:3], axis=1) > .01
+        moving = after > 1e-6
+        audit.update(command_pairs=len(raw), peak_command_mps=round(float(after.max()), 3),
+                     steering_commands=int(np.sum(changed & moving)),
+                     speed_changes=int(np.sum(moving & (abs(before - after) > 1e-6))),
+                     zeroed_commands=int(np.sum(~moving & (before > 1e-6))))
+    if not rows['pitch'] or not rows['passage']:
+        return audit
+    scene = Path(__file__).resolve().parents[2] / 'maps/rmul_2027/simulation/sim.yaml'
+    mouths = []
+    for lane in yaml.safe_load(scene.read_text())['passage_model']:
+        origin = np.array(lane[:2])
+        axis = np.array(lane[2:4]) - origin
+        mouths.extend(origin + axis / np.linalg.norm(axis) * s for s in lane[5:7])
+    pitch = np.array(sorted(rows['pitch']))
+    pitch = pitch[(pitch[:, 0] >= ego[0, 0]) & (pitch[:, 0] <= ego[-1, 0])]
+    if not len(pitch):
+        return audit
+    # Gazebo bakes the normal pose into the joint origin. A movement of
+    # 0.025 rad is well above the pitch servo's idle noise.
+    down = np.max(abs(pitch[:, 1:3]), axis=1) > .025
+    starts = pitch[down & ~np.r_[False, down[:-1]], 0]
+    xy = positions(ego, starts)
+    gaps = np.linalg.norm(xy[:, None, :] - mouths, axis=-1).min(axis=1)
+    audit['pitch_start_to_mouth_m'] = gaps.round(3).tolist()
+    audit['passage_requests'] = sum(1 for r in rows['passage'] if r[4])
+    return audit
+
+
 def evaluate(directory):
     rows = defaultdict(list)
     with (directory / 'obs.jsonl').open() as stream:
         for line in stream:
             key, *values = json.loads(line)
-            if key in ('goal', 'result', 'gt', 'tf', 'tracks'):
+            if key in ('goal', 'result', 'gt', 'tf', 'tracks', 'raw', 'safe', 'pitch', 'passage'):
                 rows[key].append(values)
     goals, results = rows['goal'], rows['result']
     if not goals or len(goals) != len(results):
@@ -109,7 +147,7 @@ def evaluate(directory):
                 tunnels=tunnels, measured=total, matched=good,
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
-                events=events)
+                motion=motion_audit(rows, ego), events=events)
 
 
 def main():

@@ -138,6 +138,7 @@ private:
   double corner_cut_{0.0};
   double lateral_offset_{0.0};
   double forward_yaw_{0.0};
+  double approach_radius_{0.0};
   bool lower_gimbal_enabled_{true};
 
   uint64_t heading_id_{0};

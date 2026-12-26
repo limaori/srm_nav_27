@@ -630,6 +630,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 float(scene_config.get("passage_static_half_width", 0.0)),
                 resolution=scene_config.get("passage_costmap_resolution"), active_geometry=geometry,
             )
+            if (context.launch_configurations.get("world") == "rmul_2027" and
+                    geometry.get("dongshao", {}).get("mode") == "normal"):
+                # 以通道近端侧壁入口中心为准，留出 3 m/s 接近时的停旋和对齐距离。
+                follow["passage"]["approach_radius"] = 1.50
             for layer, configured_radius in zip(layers, radii):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius

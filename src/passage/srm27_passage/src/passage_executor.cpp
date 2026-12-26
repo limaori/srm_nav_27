@@ -217,6 +217,12 @@ void PassageExecutor::configure(
   const auto gimbal = plugin_name + ".passage.lower_gimbal";
   nav2_util::declare_parameter_if_not_declared(node, gimbal, rclcpp::ParameterValue(true));
   lower_gimbal_enabled_ = node->get_parameter(gimbal).as_bool();
+  const auto approach = plugin_name + ".passage.approach_radius";
+  nav2_util::declare_parameter_if_not_declared(node, approach, rclcpp::ParameterValue(0.0));
+  approach_radius_ = node->get_parameter(approach).as_double();
+  if (!std::isfinite(approach_radius_) || approach_radius_ < 0.0) {
+    throw std::invalid_argument("通道姿态接管半径必须为有限非负数");
+  }
 
   heading_pub_ = node->create_publisher<HeadingRequest>("passage/heading_request", 1);
   heading_sub_ = node->create_subscription<HeadingFeedback>(
@@ -543,6 +549,13 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     }
     egress_.reset();
 
+    // 远处预告不可发送航向请求或 PHASE_PREVIEW，二者都会中断正常自转。
+    // 仅在未锁存且未占用梁区时撤销，防止穿行中途抬头。
+    if (candidate && !under_any_beam && !nearPassageEntry(
+        lanes_[candidate->lane], candidate->direction, position, approach_radius_)) {
+      candidate.reset();
+    }
+
     // 决策在洞外显式取消准备时立刻撤回预告并交还普通导航。
     if (!candidate || (decision_action == PassageCommandMsg::ACTION_ABORT_OUTSIDE && !under_any_beam)) {
       if (preview_ || !under_any_beam) {
@@ -669,7 +682,8 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   if (
     !locked_ &&
     !shouldLatchPassage(
-      along, sl.y(), latch_entry, lane.half_width, std::max(1.10, brake_distance + 0.40))) {
+      along, sl.y(), latch_entry, lane.half_width,
+      std::max({1.10, brake_distance + 0.40, approach_radius_}))) {
     publishHeading(stamp, heading_, true, lower_gimbal_req);
     rotation_authorized_ = true;
     publishState(
@@ -1198,7 +1212,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     // align_entry 已包含纵向安全余量。转弯时用整圈半径替换车身半长，
     // 保持旋转边界；最后一段按剩余转角分配行程，避免转完前速度衰减到零。
     const bool pivoting = turning && std::abs(steering_error) < 0.065;
-    const double alignment_room = yaw_ready ? 0.0 : turn_radius - half_size_.x();
+    // 近场才从自转切到对齐时，在侧壁前保留归中距离，避免斜入的车身贴住入口角。
+    const double staging = approach_radius_ > 0.0 && std::abs(steering_error) > 0.065 ? 0.15 : 0.0;
+    const double alignment_room = (yaw_ready ? 0.0 : turn_radius - half_size_.x()) + staging;
     const double buffer = pivoting ? 0.0 : kAxialSafetyMargin;
     const double room = std::max(0.0, align_entry - along - buffer - alignment_room);
     expected_longitudinal = std::min(traverse_speed, speedForRoom(room));

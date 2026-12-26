@@ -54,6 +54,35 @@ def test_guard():
     np.testing.assert_array_equal(protect(v*0, p, front, grid, 0., v, v), v*0)
 
 
+def test_preserve_speed_including_blind_sector_and_full_speed_turns():
+    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    p = np.zeros(2)
+    front = Track(1, 0., np.array([1.75, .08]), np.zeros(2), hits=6)
+    for speed in (.02, .5, 1.7, 2.8, 3.):
+        v = np.array([speed, 0.])
+        np.testing.assert_array_equal(protect(v, p, [], grid, 0., v, v), v)
+        for now in (0., .32):
+            safe = protect(v, p, [front], grid, now, v, v)
+            np.testing.assert_allclose(np.linalg.norm(safe), speed, atol=1e-10)
+            if speed == 3.:
+                assert abs(safe[1]) > .5
+
+
+def test_motion_audit_separates_guard_stops_from_speed_changes():
+    from rmul_avoidance_report import motion_audit
+    rows = dict(raw=[[0., 3., 0.], [.1, 1., 0.], [.2, 2., 0.]],
+                safe=[[0., 0., 3.], [.1, 0., 0.], [.2, 1.5, 0.]],
+                pitch=[[0., 0., 0.], [.1, .1, -.1], [.2, .2, -.2]],
+                passage=[[.1, 2, 0, 1, True, True, False]])
+    ego = np.array([[0., 1.83856, 7.76, 0., 2.9], [.2, 2.03856, 7.76, 0., 2.8]])
+    audit = motion_audit(rows, ego)
+    assert audit['pitch_start_to_mouth_m'] == [1.]
+    assert audit['command_pairs'] == 3
+    assert audit['zeroed_commands'] == audit['speed_changes'] == 1
+    rows['safe'].pop()
+    assert 'command_pairs' not in motion_audit(rows, ego)
+
+
 def test_tracking_permutation_occlusion_and_expiry():
     tracker = Tracker()
     for i in range(10):
