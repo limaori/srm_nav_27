@@ -83,6 +83,7 @@ int planarVoxelEdge[kPlanarVoxelNum] = {0};
 int planarVoxelDyObs[kPlanarVoxelNum] = {0};
 int planarPointCount[kPlanarVoxelNum] = {0};
 
+builtin_interfaces::msg::Time scanStamp;
 double laserCloudTime = 0;
 bool newlaserCloud = false;
 
@@ -140,7 +141,8 @@ void odometryHandler(const nav_msgs::msg::Odometry::ConstSharedPtr odom)
 // registered laser scan callback function
 void laserCloudHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr laserCloud2)
 {
-  laserCloudTime = rclcpp::Time(laserCloud2->header.stamp).seconds();
+  scanStamp = laserCloud2->header.stamp;
+  laserCloudTime = rclcpp::Time(scanStamp).seconds();
   if (!systemInited) {
     systemInitTime = laserCloudTime;
     systemInited = true;
@@ -370,6 +372,16 @@ int main(int argc, char ** argv)
         terrainVoxelCenY = terrainVoxelSize * terrainVoxelShiftY;
       }
 
+      // Zero decay means one acquisition. Clear before insertion, including
+      // unobserved cells and the noDecayDis region. Ground support is separate.
+      const bool single_scan = decayTime == 0.0;
+      if (single_scan) {
+        for (int ind = 0; ind < kTerrainVoxelNum; ++ind) {
+          terrainVoxelCloud[ind]->clear();
+          terrainVoxelUpdateNum[ind] = 0;
+        }
+      }
+
       // 滚动体素保留回波的原始高程与观测时刻。
       pcl::PointXYZI point;
       int laserCloudCropSize = laserCloudCrop->points.size();
@@ -393,8 +405,9 @@ int main(int argc, char ** argv)
       }
 
       for (int ind = 0; ind < kTerrainVoxelNum; ind++) {
+        if (single_scan && terrainVoxelUpdateNum[ind] == 0) {continue;}
         if (
-          terrainVoxelUpdateNum[ind] >= voxelPointUpdateThre ||
+          single_scan || terrainVoxelUpdateNum[ind] >= voxelPointUpdateThre ||
           laserCloudTime - systemInitTime - terrainVoxelUpdateTime[ind] >= voxelTimeUpdateThre ||
           clearingCloud)
         {
@@ -413,7 +426,8 @@ int main(int argc, char ** argv)
             if (
               point.z - vehicleZ > minRelZ - disRatioZ * dis &&
               point.z - vehicleZ < maxRelZ + disRatioZ * dis &&
-              (laserCloudTime - systemInitTime - point.intensity < decayTime || dis < noDecayDis) &&
+              (single_scan || laserCloudTime - systemInitTime - point.intensity < decayTime ||
+              dis < noDecayDis) &&
               !(dis < clearingDis && clearingCloud))
             {
               terrainVoxelCloudPtr->push_back(point);
@@ -669,7 +683,7 @@ int main(int argc, char ** argv)
       // publish points with elevation
       sensor_msgs::msg::PointCloud2 terrainCloud2;
       pcl::toROSMsg(*terrainCloudElev, terrainCloud2);
-      terrainCloud2.header.stamp = rclcpp::Time(static_cast<uint64_t>(laserCloudTime * 1e9));
+      terrainCloud2.header.stamp = scanStamp;
       terrainCloud2.header.frame_id = "odom";
       pubLaserCloud->publish(terrainCloud2);
     }

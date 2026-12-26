@@ -46,6 +46,43 @@ def observations(rows, vehicles, start, end):
     return matches, good, total
 
 
+def field_audit(rows, vehicles, start, end):
+    """Match only visible velocity sources. Do not score predicted positions as detections."""
+    tf = np.asarray(sorted(rows['tf']))
+    seen = set()
+    errors = []
+    total = predicted = 0
+    for received, obs in rows['tracks']:
+        stamp = obs['t']
+        if not start <= stamp <= end or stamp in seen or obs['frame'] != 'odom':
+            continue
+        seen.add(stamp)
+        sources = [tr for tr in obs['tracks'] if tr.get('moving')]
+        measured = [tr for tr in sources if tr['age'] == 0.]
+        total += len(measured)
+        predicted += len(sources) - len(measured)
+        if not measured:
+            continue
+        t, x, y, yaw = tf[np.abs(tf[:, 0] - stamp).argmin()]
+        if abs(t - stamp) > .15 or not -.05 <= received - stamp <= .25:
+            continue
+        c, s = np.cos(yaw), np.sin(yaw)
+        rotation = np.array([[c, s], [-s, c]])
+        centres = np.array([tr['p'] for tr in measured]) @ rotation + [x, y]
+        samples = np.array([positions(v, [stamp-.05, stamp, stamp+.05]) for v in vehicles])
+        dist = np.linalg.norm(centres[:, None, :] - samples[:, 1, :], axis=-1)
+        dist[dist > .4] = 1.e3
+        for i, j in zip(*linear_sum_assignment(dist)):
+            if dist[i, j] <= .4:
+                velocity = (samples[j, 2] - samples[j, 0]) / .1
+                errors.append(np.linalg.norm(measured[i]['v'] @ rotation - velocity))
+    result = dict(visible_sources=total, matched_sources=len(errors), predicted_sources=predicted)
+    if errors:
+        result.update(velocity_error_median_mps=round(float(np.median(errors)), 3),
+                      velocity_error_p95_mps=round(float(np.percentile(errors, 95)), 3))
+    return result
+
+
 def encounters(ego, vehicle, matches, results):
     """Merge brief exits. Include every contact even if poses are misaligned."""
     times = ego[:, 0]
@@ -147,7 +184,8 @@ def evaluate(directory):
                 tunnels=tunnels, measured=total, matched=good,
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
-                motion=motion_audit(rows, ego), events=events)
+                motion=motion_audit(rows, ego), field=field_audit(rows, vehicles, start, end),
+                events=events)
 
 
 def main():

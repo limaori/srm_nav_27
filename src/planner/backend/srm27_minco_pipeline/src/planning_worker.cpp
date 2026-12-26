@@ -323,6 +323,7 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
   }
   // 距离场以 shared_ptr<const Esdf2D> 传入，工作线程与优化器只读它。
   optimizer.setEsdf(_request.esdf);
+  optimizer.setVelocityField(_request.velocity_field);
   if (_request.use_warm_start) {
     optimizer.setWarmStart(_request.warm_inner_points, _request.warm_durations);
   }

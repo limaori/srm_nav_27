@@ -829,6 +829,31 @@ def test_ulwzxt2_parameters_use_configured_radius_and_publish_inflation_gradient
     assert "origin_x" in config["local_costmap"]["local_costmap"]["ros__parameters"]
 
 
+def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
+    import yaml
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+    _, context, includes, _ = _make_context(module, {
+        "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+        "world": "rmul_2027", "cloud_avoidance": "true", "robot_model": "dongshao",
+        "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
+    })
+    path = _nav2_include_arguments(includes, context)["params_file"]
+    config = yaml.safe_load(Path(path).read_text())
+    for name in ("terrain_analysis", "terrain_analysis_ext"):
+        terrain = config[name]["ros__parameters"]
+        assert terrain["decayTime"] == terrain["noDecayDis"] == terrain["voxelTimeUpdateThre"] == 0.
+    for name, source in (("local_costmap", "terrain_map"), ("global_costmap", "terrain_map_ext")):
+        costmap = config[name][name]["ros__parameters"]
+        assert "static_layer" in costmap["plugins"]
+        layer = costmap["intensity_voxel_layer"]
+        assert layer["enabled"] and layer["observation_sources"] == source
+        assert layer["hold_time"] == layer[source]["observation_persistence"] == 0.
+    planner = config["planner_server"]["ros__parameters"]["MincoPlanner"]
+    assert planner["velocity_field_topic"] == "dynamic_velocity_field"
+
+
 def _run_all():
     failures = 0
     for name, function in sorted(globals().items()):

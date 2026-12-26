@@ -141,6 +141,7 @@ void MincoPlanner::loadParameters()
   declare("follow_path_topic", std::string(""));
   declare("smooth_path_topic", smoothed_topic_);
   declare("odom_topic", odom_topic_);
+  declare("velocity_field_topic", velocity_field_topic_);
   declare("trajectory_topic", trajectory_topic_);
   declare("path_topic", path_topic_);
   declare("diagnostics_topic", diagnostics_topic_);
@@ -212,6 +213,7 @@ void MincoPlanner::loadParameters()
   get("follow_path_topic", follow_path_topic_);
   get("smooth_path_topic", smoothed_topic_);
   get("odom_topic", odom_topic_);
+  get("velocity_field_topic", velocity_field_topic_);
   get("trajectory_topic", trajectory_topic_);
   get("path_topic", path_topic_);
   get("diagnostics_topic", diagnostics_topic_);
@@ -399,6 +401,22 @@ void MincoPlanner::activate()
       has_odom_ = true;
     });
 
+  if (!velocity_field_topic_.empty()) {
+    field_sub_ = node->create_subscription<Field>(
+      velocity_field_topic_, 1, [this](Field::ConstSharedPtr field) {
+        if (field->header.frame_id != output_frame_) {return;}
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (field_ && field->epoch == field_->epoch &&
+          rclcpp::Time(field->header.stamp) <= rclcpp::Time(field_->header.stamp))
+        {
+          return;
+        }
+        if (field_ && field_->epoch != field->epoch) {
+          has_warm_start_ = false;
+        }
+        field_ = std::move(field);
+      });
+  }
   yastar_.activate();
   active_.store(true);
   running_.store(true);
@@ -425,7 +443,9 @@ void MincoPlanner::deactivate()
   smoothed_sub_.reset();
   follow_path_sub_.reset();
   odom_sub_.reset();
+  field_sub_.reset();
   std::lock_guard<std::mutex> lock(mutex_);
+  field_.reset();
   follow_path_request_.reset();
   plan_pending_ = false;
   esdf_.reset();
@@ -834,8 +854,10 @@ void MincoPlanner::tick()
   request.terminal_reached_radius = terminal_reached_radius_;
   request.esdf = esdf_;
   request.replan_type = 0;
+  Field::ConstSharedPtr field;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    field = field_;
     if (use_warm_start_ && has_warm_start_) {
       request.use_warm_start = true;
       request.warm_inner_points = warm_inner_points_;
@@ -843,9 +865,35 @@ void MincoPlanner::tick()
     }
   }
 
+  // Use exactly the map correction used for ego state. Translation applies
+  // only to centers. A missed scan can contribute soft risk, never lethal cells.
+  double field_age = -1.0;
+  if (field) {
+    field_age = state.sample_stamp - rclcpp::Time(field->header.stamp).seconds();
+    if (field_age >= -0.05 && field_age <= 0.25) {
+      for (const auto & target : field->obstacles) {
+        const Eigen::Vector2d center(target.x, target.y);
+        const Eigen::Vector2d velocity(target.vx, target.vy);
+        if (!center.allFinite() || !velocity.allFinite() || velocity.norm() > 3.51 ||
+          !(target.confidence > 0.0 && target.confidence <= 1.0) ||
+          !(target.age >= 0.0 && target.age + field_age <= 0.55) ||
+          !(target.radius > 0.0 && target.radius <= 1.0))
+        {
+          continue;
+        }
+        request.velocity_field.targets.push_back({
+          map_from_odom * (center + velocity * field_age), map_from_odom.linear() * velocity,
+          target.radius, target.confidence});
+      }
+    }
+  }
+
   const auto result = srm27_minco_pipeline::PlanningWorker::runOnce(request);
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (field && field_ && field->epoch != field_->epoch) {return;}
+    last_field_age_ = field_age;
+    last_moving_targets_ = request.velocity_field.targets.size();
     if (follow_path) {
       if (!follow_path_request_ || follow_path_request_->path_version != versions.path_version ||
         follow_path_request_->goal_epoch != versions.goal_epoch ||
@@ -925,6 +973,8 @@ void MincoPlanner::publishDiagnostics()
     add_text("planning_result", last_result_.status);
     add_text("terminal_reason", last_result_.terminal_reason);
     add_number("planning_time_ms", last_result_.total_time_ms);
+    add_number("velocity_field_targets", static_cast<double>(last_moving_targets_));
+    add_number("velocity_field_age_s", last_field_age_);
     add_number("costmap_snapshot_ms", last_snapshot_ms_);
     add_number("esdf_build_ms", last_esdf_ms_);
     add_text("esdf_reused", last_esdf_reused_ ? "true" : "false");

@@ -353,6 +353,7 @@ double MincoOptimizer::evaluate(
   Eigen::Matrix<double, 2, Eigen::Dynamic> sample_jerk(2, samples);
   std::vector<double> sample_value(static_cast<std::size_t>(samples), 0.0);
   std::vector<double> sample_fraction(static_cast<std::size_t>(samples), 0.0);
+  double piece_start = 0.0;
 
   for (int i = 0; i < pieces; ++i) {
     const double duration = problem_.durations(i);
@@ -439,6 +440,20 @@ double MincoOptimizer::evaluate(
         }
       }
 
+      // Space-time cost at the absolute trajectory time. A duration change
+      // shifts every later piece, in addition to this sample's local time.
+      if (!velocity_field_.targets.empty()) {
+        const auto risk = velocity_field_.query(position, piece_start + tau, config_.robot_radius);
+        const double weight = 0.5 * config_.w_obstacle;
+        integrand += weight * risk.cost;
+        grad_position += weight * risk.gradient;
+        if (_need_gradient) {
+          const double dt = weight * duration * quadrature_weight * risk.time_derivative;
+          grad_by_times.head(i).array() += dt;
+          grad_by_times(i) += fraction * dt;
+        }
+      }
+
       // 7.2 速度软约束。
       if (config_.w_velocity > 0.0) {
         const double speed_sq = velocity.squaredNorm();
@@ -475,6 +490,7 @@ double MincoOptimizer::evaluate(
 
       cost += duration * quadrature_weight * integrand;
     }
+    piece_start += duration;
 
     if (!_need_gradient) {
       continue;

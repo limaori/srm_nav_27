@@ -159,3 +159,41 @@ def test_one_measurement_cannot_validate_two_cars_or_repeated_timestamp():
     matches, good, total = observations(rows, cars, .5, 2.)
     assert matches == [[(1., 1.04)], []]
     assert good == total == 1
+
+
+def test_velocity_field_excludes_stationary_and_expired_associations():
+    from cloud_motion import velocity_field
+    tracker = Tracker()
+    for i in range(10):
+        tracker.update(i*.05, [np.array([.15*i, 1.]), np.array([3., 1.])])
+    moving, wall = tracker.tracks
+    sources = velocity_field(tracker.tracks, .45)
+    assert set(sources) == {moving.uid}
+    assert wall.uid not in sources
+    np.testing.assert_allclose(sources[moving.uid].velocity, [3., 0.], atol=.1)
+    tracker.update(.65, [])
+    hidden = velocity_field(tracker.tracks, .65)[moving.uid]
+    assert hidden.centre[0] > sources[moving.uid].centre[0] + .5
+    assert 0 < hidden.confidence < sources[moving.uid].confidence
+    tracker.update(1.05, [])
+    assert tracker.tracks and not velocity_field(tracker.tracks, 1.05)
+    # Expired ID association must not block an empty corridor.
+    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    v = np.array([3., 0.])
+    np.testing.assert_array_equal(protect(v, np.array([0., 1.]), tracker.tracks,
+                                          grid, 1.05, v, v, scan_stamp=1.05), v)
+
+
+def test_current_scan_empty_clears_rviz_markers():
+    from types import SimpleNamespace
+    from std_msgs.msg import Header
+    from visualization_msgs.msg import Marker
+    from cloud_avoidance import CloudAvoidance
+    output = []
+    node = SimpleNamespace(markers=SimpleNamespace(publish=output.append))
+    track = dict(id=42, p=[1., 2.], v=[1., 0.], confidence=1., age=0., moving=True)
+    CloudAvoidance.draw(node, Header(frame_id='odom'), [track])
+    assert [m.action for m in output[-1].markers] == [Marker.DELETEALL, Marker.ADD, Marker.ADD]
+    for targets in ([dict(track, age=.05)], []):
+        CloudAvoidance.draw(node, Header(frame_id='odom'), targets)
+        assert [m.action for m in output[-1].markers] == [Marker.DELETEALL]

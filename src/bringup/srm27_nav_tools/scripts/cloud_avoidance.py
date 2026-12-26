@@ -10,12 +10,12 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
-from srm27_minco_interfaces.msg import PassageState
+from srm27_minco_interfaces.msg import MovingObstacle, PassageState, VelocityField
 from std_msgs.msg import String, UInt64
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_msgs.msg import TFMessage
 
-from cloud_motion import FloorMap, Tracker, detect, protect
+from cloud_motion import FloorMap, Tracker, detect, protect, velocity_field
 
 
 def seconds(stamp):
@@ -29,6 +29,7 @@ class CloudAvoidance(Node):
         self.position = None
         self.transform = None
         self.tracker = Tracker()
+        self.sources = {}
         self.epoch = 0
         self.trusted = True
         self.velocity = np.zeros(2)
@@ -37,6 +38,7 @@ class CloudAvoidance(Node):
         self.committed = False
         self.output = self.create_publisher(Twist, 'output', 1)
         self.report = self.create_publisher(String, 'dynamic_tracks', 1)
+        self.motion = self.create_publisher(VelocityField, 'dynamic_velocity_field', 1)
         self.markers = self.create_publisher(MarkerArray, 'dynamic_track_markers', 1)
         self.create_subscription(UInt64, 'zlio_bridge/epoch', self.on_epoch, 1)
         self.create_subscription(String, 'backend_node/localization_state', self.on_state,
@@ -53,6 +55,7 @@ class CloudAvoidance(Node):
 
     def reset(self):
         self.tracker = Tracker()
+        self.sources = {}
         self.position = None
         self.scan_stamp = self.pose_stamp = -math.inf
         self.previous = np.zeros(2)
@@ -114,8 +117,17 @@ class CloudAvoidance(Node):
         measured = detect(xyz, self.position, self.field)
         self.tracker.update(stamp, measured)
         self.scan_stamp = stamp
+        self.sources = velocity_field(self.tracker.tracks, stamp)
+        snapshot = VelocityField(header=msg.header, epoch=self.epoch)
+        for uid, source in self.sources.items():
+            snapshot.obstacles.append(MovingObstacle(
+                id=uid, x=float(source.centre[0]), y=float(source.centre[1]),
+                vx=float(source.velocity[0]), vy=float(source.velocity[1]),
+                radius=source.radius, confidence=source.confidence, age=source.age))
+        self.motion.publish(snapshot)
         tracks = [{'id': tr.uid, 'p': tr.forecast(stamp).tolist(), 'v': tr.velocity.tolist(),
-                   'age': stamp - tr.stamp, 'confidence': tr.confidence(stamp)}
+                   'age': stamp - tr.stamp, 'confidence': tr.confidence(stamp),
+                   'moving': tr.uid in self.sources}
                   for tr in self.tracker.tracks]
         self.report.publish(String(data=json.dumps({
             't': stamp, 'frame': 'odom', 'epoch': self.epoch, 'tracks': tracks,
@@ -124,22 +136,25 @@ class CloudAvoidance(Node):
             self.draw(msg.header, tracks)
 
     def draw(self, header, tracks):
-        markers = MarkerArray()
+        # Replace the whole display even for an empty scan or a stopped
+        # target. Never draw an occluded extrapolation as an observation.
+        markers = MarkerArray(markers=[Marker(header=header, action=Marker.DELETEALL)])
         for tr in tracks:
+            if tr['age'] != 0.:
+                continue
             x, y = tr['p']
             vx, vy = tr['v']
             centre = Point(x=x, y=y, z=.22)
             for kind in (Marker.CYLINDER, Marker.ARROW):
                 m = Marker(header=header, ns=str(kind), id=tr['id'], type=kind)
                 m.pose.orientation.w = 1.
-                m.lifetime.nanosec = 160000000
                 m.color.r, m.color.g = 1., .55
                 m.color.a = .28 + .45 * tr['confidence']
                 if kind == Marker.CYLINDER:
                     m.pose.position = centre
                     m.scale.x = m.scale.y = .55
                     m.scale.z = .10
-                elif math.hypot(vx, vy) > .28 and tr['confidence'] > .45:
+                elif tr['moving']:
                     m.points = [centre, Point(x=x+.42*vx, y=y+.42*vy, z=.22)]
                     m.scale.x, m.scale.y, m.scale.z = .055, .14, .14
                     m.color.g = .12
@@ -160,7 +175,8 @@ class CloudAvoidance(Node):
             command = np.array([msg.linear.x, msg.linear.y])
             position = self.position + self.velocity * max(0., now - self.pose_stamp)
             safe = protect(command, position, self.tracker.tracks, self.field, now,
-                           self.velocity, self.previous)
+                           self.velocity, self.previous, scan_stamp=self.scan_stamp,
+                           sources=self.sources)
             self.previous = safe
             msg.linear.x, msg.linear.y = map(float, safe)
         else:

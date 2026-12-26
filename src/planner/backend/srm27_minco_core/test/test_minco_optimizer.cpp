@@ -500,6 +500,33 @@ TEST(MincoOptimizerGradient, MatchesCentralDifferenceWithoutEsdf)
   RecordProperty("max_time_relative_error", formatMetric(check.max_time_error));
 }
 
+TEST(MincoOptimizerGradient, MovingFieldIncludesTimeShiftOfLaterPieces)
+{
+  MincoOptimizer optimizer;
+  auto config = makeGradientConfig();
+  config.w_obstacle = 500.0;
+  ASSERT_TRUE(optimizer.configure(config));
+  srm27_minco_core::VelocityField field;
+  field.targets.push_back({{1.25, 2.4}, {0.0, -2.7}, 0.275, 0.95});
+  const Eigen::Vector2d crossing(1.25, 0.2);
+  EXPECT_EQ(field.query(crossing, 0.0, config.robot_radius).cost, 0.0);
+  EXPECT_GT(field.query(crossing, 0.8, config.robot_radius).cost, 0.0);
+  EXPECT_EQ(field.query(crossing, 1.0, config.robot_radius).cost, 0.0);
+  const auto guess = makeGradientGuess();
+  const auto limits = makeGradientLimits();
+  Eigen::VectorXd gradient;
+  double plain = 0.0;
+  double predicted = 0.0;
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, plain, gradient));
+  optimizer.setVelocityField(field);
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, predicted, gradient));
+  EXPECT_GT(predicted, plain);
+  const auto check = runGradientCheck(
+    optimizer, guess, limits, config.min_piece_duration, kPositionEpsilon, kTimeEpsilon);
+  EXPECT_LT(check.max_point_error, 1.0e-6);
+  EXPECT_LT(check.max_time_error, 1.0e-4);
+}
+
 TEST(MincoOptimizerGradient, MatchesCentralDifferenceAtLowDynamicsLimits)
 {
   MincoOptimizer optimizer;

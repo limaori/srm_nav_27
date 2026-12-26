@@ -672,7 +672,7 @@ Visualization Manager:
       Name: Controller
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
-      Name: LiDAR tracks (0.42 s)
+      Name: LiDAR current detections and velocity
       Namespaces:
         {}
       Topic:

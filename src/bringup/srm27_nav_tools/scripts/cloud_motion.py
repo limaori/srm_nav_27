@@ -151,6 +151,28 @@ class Tracker:
                 self.tracks.append(Track(self.uid, stamp, centre, np.zeros(2)))
 
 
+@dataclass(frozen=True)
+class MovingFootprint:
+    centre: np.ndarray
+    velocity: np.ndarray
+    confidence: float
+    age: float
+    radius: float = .275
+
+
+def velocity_field(tracks, stamp):
+    """Velocity sources at one odom acquisition, shared by MINCO and the guard."""
+    sources = {}
+    for tr in tracks:
+        age = stamp - tr.stamp
+        if tr.hits < 3 or not 0. <= age < .55 or np.linalg.norm(tr.velocity) < .28:
+            continue
+        # The fitted arc was observed roughly half a sweep before the end stamp.
+        sources[tr.uid] = MovingFootprint(tr.forecast(stamp + .035), tr.velocity.copy(),
+                                          tr.confidence(stamp), age)
+    return sources
+
+
 # Short, acceleration-limited rollouts. Steering a translational velocity is
 # independent of the chassis/gimbal yaw on the omni drive.
 _TIMES = np.arange(.05, .81, .05)
@@ -188,24 +210,34 @@ def turn_risk(paths, nearby, measured, now):
     return risk
 
 
-def protect(command, position, tracks, field, now, velocity, previous):
+def protect(command, position, tracks, field, now, velocity, previous, *,
+            scan_stamp=None, sources=None):
     """Steer on a constant-speed circle. MINCO owns the speed profile."""
     speed = np.linalg.norm(command)
     if speed < .03:
         return command
-    nearby = [tr for tr in tracks if np.linalg.norm(tr.centre - position) < 4.8]
+    if scan_stamp is None:
+        scan_stamp = max((tr.stamp for tr in tracks), default=now)
+    if sources is None:
+        sources = velocity_field(tracks, scan_stamp)
+    # A track may outlive its field source solely for later ID association.
+    nearby = [tr for tr in tracks if (tr.stamp == scan_stamp or tr.uid in sources)
+              and np.linalg.norm(tr.centre - position) < 4.8]
     if not nearby:
         return command
     direction = command / speed
-    measured = np.array([tr.centre - position for tr in nearby])
-    # sensor_scan is stamped at end of scan. A moving cluster represents
-    # an earlier instant within the sweep, even before transport latency.
-    centres = np.array([tr.forecast(now + .035) - position for tr in nearby])
+    observed = np.array([tr.stamp == scan_stamp for tr in nearby])
+    # The field is evaluated at control time + each trajectory sample. Never
+    # accumulate a track's successive footprints along its route in the map.
+    centres = np.array([sources[tr.uid].centre if tr.uid in sources else tr.centre
+                        for tr in nearby]) - position
+    velocities = np.array([sources[tr.uid].velocity if tr.uid in sources else np.zeros(2)
+                           for tr in nearby])
+    centres += velocities * max(0., now - scan_stamp)
+    measured = np.where(observed[:, None], np.array([tr.centre for tr in nearby]) - position,
+                        centres)
     confidence = np.array([tr.confidence(now) for tr in nearby])
-    velocities = np.array([tr.velocity for tr in nearby])
-    # Unconfirmed/old observations retain hard occupancy and have a shorter lead.
-    lead = np.minimum(_TIMES[:, None], .14 + .58 * confidence)
-    future = centres + velocities * lead[:, :, None]
+    future = centres + velocities * _TIMES[:, None, None]
     nominal = rollout(command[None, :], velocity)[0]
     # Score blind sectors as uncertain occupancy, without changing speed.
     unseen = np.array([tr.hits >= 3 and now - tr.stamp > .16 for tr in nearby])
@@ -228,10 +260,9 @@ def protect(command, position, tracks, field, now, velocity, previous):
     wall = wall[:, _TIMES <= duration + .10].min(axis=1)
     separation = np.linalg.norm(paths[:, :, None, :] - future, axis=-1)
     margin = .96 + .25 * (1. - confidence) + .21 * _TIMES[:, None]
-    # Keep recent observations hard. Decay speculative overlap after the
-    # first few missed scans so two uncertain tracks cannot lock a corridor.
-    age = np.array([now - tr.stamp for tr in nearby])
-    weight = np.clip(1. - (age - .22) / .82, .08, 1.)
+    # Only current returns have hard footprint constraints. Predictions
+    # through a brief occlusion contribute confidence-weighted soft risk.
+    weight = np.where(observed, 1., confidence)
     deficit = np.maximum(0., margin - separation) * weight
     worst = deficit.max(axis=(1, 2))
     # Use both minimum and sustained exposure: once the closest approach is
@@ -243,7 +274,7 @@ def protect(command, position, tracks, field, now, velocity, previous):
             - .90 * (candidates @ direction))
     # Always check the latest measured footprint independently of velocity.
     distance = np.linalg.norm(paths[:, :, None, :] - measured, axis=-1)
-    hard = np.minimum(.74, np.linalg.norm(measured, axis=1) - .015)
+    hard = np.where(observed, np.minimum(.74, np.linalg.norm(measured, axis=1) - .015), 0.)
     cost += 32. * np.maximum(0., hard - distance[:, :6]).max(axis=(1, 2))
     # A receding car may brake, turn, or pass through a blind sector. Keep
     # room to stop and prefer an offset over following in its wheel tracks.

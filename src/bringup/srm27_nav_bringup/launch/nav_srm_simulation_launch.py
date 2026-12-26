@@ -639,17 +639,25 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     layer["inflation_radius"] = configured_radius
 
         if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
-            # The static layer still protects ledges and walls. Avoid painting
-            # several metres of lethal history behind a moving vehicle.
+            # One terrain acquisition per costmap. Ext already includes its
+            # same-stamp near field, so do not merge two asynchronous buffers.
             for name in ("local_costmap", "global_costmap"):
                 costmap = config[name][name]["ros__parameters"]
                 costmap["inflation_layer"]["inflation_radius"] = max(
                     costmap["inflation_layer"]["inflation_radius"], costmap["robot_radius"] + .02)
                 layer = costmap["intensity_voxel_layer"]
-                layer["hold_time"] = 0.12
+                layer["hold_time"] = 0.0
+                source = "terrain_map" if name == "local_costmap" else "terrain_map_ext"
+                layer["observation_sources"] = source
+                layer[source]["observation_persistence"] = 0.0
+                # Publish fresh frames to RViz without changing the speed tier.
+                costmap["update_frequency"] = 20.0
+                costmap["publish_frequency"] = 10.0
             for name in ("terrain_analysis", "terrain_analysis_ext"):
                 terrain = config[name]["ros__parameters"]
-                terrain.update(decayTime=0.14, voxelTimeUpdateThre=0.10)
+                terrain.update(decayTime=0.0, noDecayDis=0.0, voxelTimeUpdateThre=0.0)
+            planner = config["planner_server"]["ros__parameters"]
+            planner.setdefault("MincoPlanner", {})["velocity_field_topic"] = "dynamic_velocity_field"
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))

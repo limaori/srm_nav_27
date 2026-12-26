@@ -42,6 +42,7 @@
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_interfaces/msg/velocity_field.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
 #include "srm27_minco_pipeline/local_path.hpp"
@@ -129,6 +130,12 @@ private:
   std::string follow_path_topic_;
   std::string smoothed_topic_{"plan_smoothed"};
   std::string odom_topic_{"odometry"};
+  std::string velocity_field_topic_;
+  using Field = srm27_minco_interfaces::msg::VelocityField;
+  Field::ConstSharedPtr field_;
+  rclcpp::Subscription<Field>::SharedPtr field_sub_;
+  std::size_t last_moving_targets_{0};
+  double last_field_age_{-1.0};
   std::string trajectory_topic_{"planning/minco_trajectory"};
   std::string path_topic_{"planning/minco_path"};
   std::string diagnostics_topic_{"planning/diagnostics"};

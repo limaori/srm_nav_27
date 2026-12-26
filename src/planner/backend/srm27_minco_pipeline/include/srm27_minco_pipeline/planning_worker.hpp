@@ -79,6 +79,7 @@ struct PlanningRequest
   double terminal_reached_radius{0.20};
   /// \brief 地图/距离场快照（由控制线程在锁内复制后建立，工作线程只读）。
   std::shared_ptr<const srm27_map_core::Esdf2D> esdf{};
+  srm27_minco_core::VelocityField velocity_field{};
   /// \brief 是否使用热启动初值。
   bool use_warm_start{false};
   /// \brief 热启动内部路标点（不含首末点）。
