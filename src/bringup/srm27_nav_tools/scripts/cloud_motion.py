@@ -256,18 +256,21 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     velocities = np.array([sources[tr.uid].velocity if tr.uid in sources else np.zeros(2)
                            for tr in nearby])
     centres += velocities * max(0., now - scan_stamp)
-    measured = np.where(observed[:, None], np.array([tr.centre for tr in nearby]) - position,
-                        centres)
+    # The filtered state at loss of sight is also a possible braking point.
+    # Only sources observed in this scan can impose a hard constraint.
+    measured = np.array([tr.centre for tr in nearby]) - position
     confidence = np.array([tr.confidence(now) for tr in nearby])
     future = centres + velocities * _TIMES[:, None, None]
     nominal = rollout(command[None, :], velocity)[0]
     # Score blind sectors as uncertain occupancy, without changing speed.
-    unseen = np.array([tr.hits >= 3 and now - tr.stamp > .16 for tr in nearby])
+    unseen = ~observed
     # A vehicle alongside or moving away should not perturb the MPC's
     # cornering line. Check the measured and predicted footprints and
     # possible reversals before asking for a diversion.
-    if (np.linalg.norm(nominal[:, None, :] - future, axis=-1).min() > 1.28 and
-            np.linalg.norm(nominal[:, None, :] - measured, axis=-1).min() > 1.14 and
+    check_radius = np.where(unseen, 1.44, 1.14)
+    if (np.all(np.linalg.norm(nominal[:, None, :] - future, axis=-1) >
+               np.maximum(1.28, check_radius)) and
+            np.all(np.linalg.norm(nominal[:, None, :] - measured, axis=-1) > check_radius) and
             turn_risk(nominal[None, :], nearby, measured, now)[0] == 0.):
         return command
 
@@ -312,10 +315,18 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
     cost += 1.4 * turn_risk(paths, nearby, measured, now)
     if np.any(unseen):
-        # Expanding occupancy prevents committing to one extrapolation
-        # after the target brakes out of sight.
+        # A car can reverse while occluded. Bound the soft uncertainty
+        # around the stopping and coasting hypotheses, then fade it with
+        # the source confidence. No predicted point enters the costmap.
         gap = np.minimum(distance[:, :, unseen], separation[:, :, unseen])
-        cost += 4. * (np.maximum(0., 1.18 - gap) * weight[unseen]).max(axis=(1, 2))
+        age = np.array([now - tr.stamp for tr in nearby])[unseen]
+        spread = np.minimum(.42, (age + .35 * _TIMES[:, None]) *
+                            np.linalg.norm(velocities[unseen], axis=1))
+        exposure = np.maximum(0., 1.02 + spread - gap) * np.sqrt(weight[unseen])
+        # At high speed the chassis may already be unable to turn clear by
+        # the time the next sweep sees the car. Scale with stopping distance.
+        urgency = min(1., (velocity @ velocity) / 2.5**2)
+        cost += (12. + 20. * urgency) * exposure.max(axis=(1, 2))
     # Prefer a sidestep that creates room before closest approach.
     cost += 35. * (np.maximum(0., .90 - separation[:, :11]) * weight).max(axis=(1, 2))
     cost[wall < min(.395, field.clearance(position) - .005)] = np.inf

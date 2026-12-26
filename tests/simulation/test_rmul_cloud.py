@@ -259,3 +259,25 @@ def test_receding_fast_car_leaves_a_gap_but_reversal_still_matters():
     braking = risk()
     car.velocity[0] = -3.
     assert receding < braking <= risk()
+
+
+def test_blind_reversal_is_soft_and_expires_without_stale_occupancy():
+    from cloud_motion import rollout
+    # West corridor, approaching the last visible location of a receding
+    # vehicle. It can brake and reverse during a gap in the rotating scan.
+    grid = field()
+    position = np.array([1.89, 4.66])
+    velocity = np.array([1.7, 2.2])
+    command = np.array([1., 2.7])
+    car = Track(7, 0., np.array([1.48, 6.68]), np.array([0., 1.36]), hits=8)
+
+    def steer(t):
+        return protect(command, position, [car], grid, t, velocity, command, scan_stamp=t)
+
+    np.testing.assert_array_equal(steer(0.), command)
+    safe = steer(.24)
+    np.testing.assert_allclose(np.linalg.norm(safe), np.linalg.norm(command), atol=1.e-10)
+    paths = rollout(np.stack([safe, command]), velocity) + position
+    gap = np.linalg.norm(paths - car.centre, axis=-1).min(axis=1)
+    assert gap[0] > gap[1] + .15
+    np.testing.assert_array_equal(steer(.56), command)
