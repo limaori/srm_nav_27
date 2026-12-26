@@ -1873,14 +1873,18 @@ function launchConfig() {
       const o = launchApi.options;
       if (!o) return;
       const currentMap = val('map');
-      const mapChanged = launchPcdMapKey !== currentMap;
-      launchPcdMapKey = currentMap;
+      const key = [currentMap, currentMode, val('robotModel')].join('/');
+      const mapChanged = launchPcdMapKey !== key;
+      launchPcdMapKey = key;
       const pcdSelect = form.elements.priorPcd;
       if (pcdSelect && (mapChanged || !pcdSelect.value))
         pcdSelect.value = (o.pcd_defaults || {})[currentMap] || '';
       const zlocSelect = form.elements.zlocPriorMap;
-      if (zlocSelect && (mapChanged || !zlocSelect.value))
-        zlocSelect.value = (o.zloc_defaults || {})[currentMap] || '';
+      if (zlocSelect && (mapChanged || !zlocSelect.value)) {
+        const dongPrior = 'maps/pcd/map_bundles/rmul_2027_dongshao';
+        zlocSelect.value = sim && dongshao && currentMap === 'rmul_2027' && o.zloc_maps?.includes(dongPrior)
+          ? dongPrior : (o.zloc_defaults || {})[currentMap] || '';
+      }
     };
     syncPcdDefaults();
     const priorHint = $('pcdDefaultHint');
@@ -1899,6 +1903,12 @@ function launchConfig() {
     const behavior = form.elements.behavior;
     const behaviorTree = form.elements.behaviorTree;
     const trees = launchApi.options?.behavior_trees;
+    const avoidance = behaviorTree.querySelector('option[value="test_rmul_avoidance"]');
+    if (avoidance) {
+      avoidance.disabled = !(sim && dongshao && val('map') === 'rmul_2027');
+      avoidance.hidden = avoidance.disabled;
+      if (avoidance.selected && avoidance.disabled) behaviorTree.value = '';
+    }
     if (Array.isArray(trees) && trees.length) {
       const currentMap = val('map');
       const mapChanged = launchBehaviorMapKey !== currentMap;

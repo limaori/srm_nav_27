@@ -28,6 +28,7 @@
 """
 
 import math
+import xml.etree.ElementTree as ET
 import os
 
 from ament_index_python.packages import get_package_share_directory
@@ -146,6 +147,15 @@ def _launch_setup(context):
         max_drive_acceleration=velocity.get("max_drive_acceleration"),
         passage_alignment=bool(config.get("passage_model")),
     )
+    if LaunchConfiguration("gimbal_world_rate").perform(context).lower() == "true":
+        if geometry.get("dongshao", {}).get("mode") != "normal":
+            raise ValueError("云台对地转速测试需要常态洞哨")
+        sdf = ET.fromstring(robot_sdf)
+        driver = sdf.find("model/plugin[gimbal_joint]")
+        ET.SubElement(driver, "gimbal_world_rate").text = "true"
+        # 8 rad/s + 150°/s requires 10.618 rad/s relative joint motion.
+        sdf.find("model/joint[@name='gimbal_yaw_joint']/axis/limit/velocity").text = "12"
+        robot_sdf = ET.tostring(sdf, encoding="unicode")
     # 云台系导航：TF 树反过来（gimbal_yaw 当根、base_link 挂末端），关节轴取反，
     # 因为 Gazebo /joint_states 的云台角是"云台相对底盘"。机器人参考系变成云台后，
     # odom -> gimbal_yaw 才不经过关节角。
@@ -299,6 +309,8 @@ def generate_launch_description():
                 default_value="",
                 description="仿真入口配置（世界、初始位姿与速度参数）",
             ),
+            DeclareLaunchArgument("gimbal_world_rate", default_value="false",
+                                  description="洞哨仿真按对地角速度驱动大 yaw"),
             DeclareLaunchArgument(
                 "gimbal_driver",
                 default_value="system",
@@ -349,7 +361,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "dynamic_obstacles", default_value="false",
-                description="启动地图对应的四辆随机快慢老哨障碍车",
+                description="启动地图对应的五辆随机快慢老哨障碍车",
             ),
             DeclareLaunchArgument(
                 "world_sdf",

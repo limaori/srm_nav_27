@@ -7,6 +7,7 @@ find_package(ament_cmake_test REQUIRED)
 install(PROGRAMS
   scripts/gimbal_joint_state_relay.py
   scripts/gimbal_spin_gate.py
+  scripts/cloud_avoidance.py
   scripts/simulation_ground_truth_odometry.py
   scripts/srm_minco_real_preflight.py
   scripts/srm_regression_metadata.py
@@ -17,6 +18,7 @@ install(PROGRAMS
 
 install(FILES
   scripts/srm_gimbal_command.py
+  scripts/cloud_motion.py
   scripts/srm_nav_pose_math.py
   scripts/srm_robot_description.py
   scripts/srm_speed_limits.py

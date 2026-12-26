@@ -129,4 +129,18 @@
     </KeepRunningUntilFailure>
   </BehaviorTree>
 
+  <!-- Virtual RMUL stress test. The simulator separately regulates world gimbal yaw. -->
+  <BehaviorTree ID="test_rmul_avoidance">
+    <KeepRunningUntilFailure>
+      <ReactiveSequence>
+        <Script code="@motion_allowed := true; @decision_mode := 'test'; @decision_reason := 'dynamic_avoidance'"/>
+        <Fallback>
+          <SubTree ID="Sub_DevPassageCoordinate" _autoremap="true"/>
+          <PublishRotationCmd _successIf="@dry_run" spin_speed="8.0"
+                              spin_mode="TEST_CONSTANT_SPIN" topic_name="rotation_cmd"/>
+        </Fallback>
+      </ReactiveSequence>
+    </KeepRunningUntilFailure>
+  </BehaviorTree>
+
 </root>

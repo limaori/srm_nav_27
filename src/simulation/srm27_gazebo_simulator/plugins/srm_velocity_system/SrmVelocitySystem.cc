@@ -249,6 +249,8 @@ class SrmVelocitySystemPrivate
   /// 小陀螺（--yaw-mode spin）时给正/负值即可让云台连同其上的雷达匀速转，
   /// 点云因此真的在转，Point-LIO 天然"感知到"这个自转。
   public: double gimbalSpinRate{0.0};
+  public: bool gimbalWorldRate{false};
+  public: double spinTrim{0.0};
 
   /// \brief 是否已经打过一次"云台自转已启用"的日志。
   public: bool gimbalSpinLogged{false};
@@ -416,6 +418,7 @@ void SrmVelocitySystem::Configure(
   if (_sdf && _sdf->HasElement("gimbal_spin_rate"))
   {
     this->dataPtr->gimbalSpinRate = _sdf->Get<double>("gimbal_spin_rate");
+    this->dataPtr->gimbalWorldRate = _sdf->Get<bool>("gimbal_world_rate", false).first;
   }
   // 只要模型里给了 <gimbal_joint> 就解析（**包括转速为 0 的情形**）：
   // 转速 0 也必须持续写 JointVelocityCmd(0)，等价于把云台锁在"相对底盘不转"，
@@ -778,8 +781,18 @@ void SrmVelocitySystem::PreUpdate(
       acceleration *= limit / norm;
     }
     // 平移和 yaw 都通过力/力矩由物理引擎积分，保留接触和 IMU 动态响应。
+    auto & drive = *this->dataPtr;
+    const double yawError = effectiveWz - angularVel.Z();
+    // Compensate steady wheel friction in the counter-rotation experiment.
+    // No windup during the initial ramp, stop or passage heading servo.
+    if (!drive.gimbalWorldRate || headingWz || std::abs(effectiveWz) < 0.1) {
+      drive.spinTrim = 0.0;
+    } else if (std::abs(yawError) < 0.9) {
+      drive.spinTrim = std::clamp(drive.spinTrim +
+        9.0 * yawError * std::chrono::duration<double>(_info.dt).count(), -0.9, 0.9);
+    }
     const double yawAcceleration = std::clamp(
-        (effectiveWz - angularVel.Z()) / this->dataPtr->yawResponseTime,
+        (yawError + drive.spinTrim) / this->dataPtr->yawResponseTime,
         -this->dataPtr->maxYawAcceleration, this->dataPtr->maxYawAcceleration);
     const auto rotation = wpComp->Data().Rot();
     chassisLink.AddWorldWrench(_ecm,
@@ -847,6 +860,11 @@ void SrmVelocitySystem::PreUpdate(
       }
     }
     if (!applyGimbal) {gimbalRate = 0.0;}
+    // In world-rate mode the motor compensates measured chassis yaw, including
+    // the spin-up ramp. The passage servo above always has priority.
+    if (applyGimbal && drive.gimbalWorldRate) {
+      gimbalRate = std::clamp(gimbalRate - angularVel.Z(), -12.0, 12.0);
+    }
     auto *jointVelCmd =
         _ecm.Component<ignition::gazebo::components::JointVelocityCmd>(
             this->dataPtr->gimbalJoint);
@@ -882,7 +900,7 @@ void SrmVelocitySystem::PostUpdate(
 {
   // 云台自检（只做一次）：命令了转速但关节实际不动，说明"模型里关节/驱动力路径"有问题，
   // 而不是参数没传到。这样下次一跑就能凭日志区分是"模型没建对"还是"命令没生效"。
-  if (!this->dataPtr->gimbalSpinChecked &&
+  if (!this->dataPtr->gimbalSpinChecked && !this->dataPtr->gimbalExternalDriver &&
       this->dataPtr->gimbalJoint != ignition::gazebo::kNullEntity &&
       this->dataPtr->gimbalSpinRate != 0.0 &&
       _info.simTime > std::chrono::seconds(2))

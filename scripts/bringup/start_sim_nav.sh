@@ -470,6 +470,21 @@ case "$YAW_MODE" in
   *) echo "[错误] --yaw-mode 只支持 auto / xy_only / spin / se2" >&2; exit 2 ;;
 esac
 
+# RMUL 动态避障测试树单独接管底盘，云台按对地角速度反转。
+GIMBAL_WORLD_RATE=false
+if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
+  if [ "$ROBOT_MODEL" != "dongshao" ] || [ "$DONGSHAO_MODE" != "normal" ]; then
+    echo "[错误] 动态避障测试树需要常态洞哨" >&2
+    exit 2
+  fi
+  GIMBAL_WORLD_RATE=true
+  GIMBAL_SPIN_WZ="-2.617993878"
+  GIMBAL_SPIN_GIVEN=1
+fi
+if [ "$DYNAMIC_OBSTACLES" = true ]; then
+  export SRM27_OBSTACLE_LOG_DIR="${SRM27_OBSTACLE_LOG_DIR:-$WS_DIR/.sim_run/obstacles}"
+fi
+
 # ---------- 底盘 / 云台自转 ----------
 # 默认全链的云台转速在定位模式解析后设置。
 # 显式给参数但不带数值时用各自的默认转速：
@@ -658,6 +673,10 @@ while IFS='=' read -r key value; do
   SCENE_FIELDS["$key"]="$value"
 done <<< "$SCENE_SELECTION"
 WORLD="${SCENE_FIELDS[world]}"
+if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ] && [ "$WORLD" != "rmul_2027" ]; then
+  echo "[错误] 动态避障测试树仅支持 RMUL 2027 仿真" >&2
+  exit 2
+fi
 GZ_WORLD="${SCENE_FIELDS[config_world]}"
 SIM_CONFIG_OVERRIDE="${SCENE_FIELDS[config]}"
 MAP_FILE="${SCENE_FIELDS[map]}"
@@ -1243,7 +1262,7 @@ prekill_leftovers
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} dynamic_obstacles:=${DYNAMIC_OBSTACLES} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} dynamic_obstacles:=${DYNAMIC_OBSTACLES} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} gimbal_world_rate:=${GIMBAL_WORLD_RATE} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
@@ -1317,7 +1336,7 @@ fi
 
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
-NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER}"
+NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER} cloud_avoidance:=${DYNAMIC_OBSTACLES}"
 if [ -n "$TRAJECTORY_SOURCE" ]; then
   NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
 fi

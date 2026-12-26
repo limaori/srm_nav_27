@@ -754,27 +754,27 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 20
+      Distance: 21
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
         Swap Stereo Eyes: false
         Value: false
       Focal Point:
-        X: 5
-        Y: 3.5
+        X: 6.3
+        Y: 4.3
         Z: 0
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 1.4
+      Pitch: 1.56
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz_default_plugins)
       # 顶视地图采用 ROS 常规方向：+X 向屏幕右侧，+Y 向屏幕上方。
       # 原先 yaw=+90° 会让 +X（常见前进方向）显示到屏幕左侧。
-      Yaw: -0.529308027795
+      Yaw: -1.570796327
     Saved: ~
 Window Geometry:
   Displays:
@@ -791,6 +791,6 @@ Window Geometry:
     collapsed: false
   Views:
     collapsed: false
-  Width: 1063
+  Width: 1440
   X: 70
   Y: 142

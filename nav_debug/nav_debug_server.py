@@ -782,6 +782,10 @@ def validate(c):
         raise ValueError("实车 PID Pursuit（Omni 旧链）不支持 YAstar，请把规划前端改为 Theta*")
     if c.get("behavior", False):
         tree = clean(c.get("behavior_tree"), map_name)
+        if tree == "test_rmul_avoidance" and (
+                mode != "sim" or map_name != "rmul_2027" or c.get("robot_model") != "dongshao"
+                or c.get("dongshao_mode", "normal") != "normal"):
+            raise ValueError("test_rmul_avoidance 仅适用于 RMUL 2027 常态洞哨仿真")
         if tree not in behavior_trees():
             raise ValueError("请选择一个可用的决策行为树")
     return c

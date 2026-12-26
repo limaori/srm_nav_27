@@ -8,15 +8,15 @@ import xml.etree.ElementTree as ET
 from srm27_robot_description import load_geometry
 from srm27_robot_description.model_builder import build_sdf
 
+# (spawn, lower, upper, cruise m/s). Each rectangle is entirely on the floor,
+# including clearance for the legacy chassis. The midline is x=6.30 m.
 PROFILES = {
     'rmul_2027': [
-        # 避开洞哨出生点 (1.275, 4.425)。旧路线在 x=1.3 上穿过出生点，
-        # 障碍车会在仿真开始时直接把自车顶离出生位姿，导致 waypoint2 的
-        # 初始轨迹和过洞诊断失真。改到左侧第二条通道后仍保留慢速随机车。
-        ((2.15, 1.4), (2.15, 5.8), 0.25, 0.65),
-        ((5.5, 3.0), (5.5, 6.2), 0.35, 1.20),
-        ((10.9, 2.0), (10.9, 7.3), 0.45, 1.50),
-        ((2.5, 1.5), (6.2, 1.5), 0.30, 1.05),
+        ((1.80, 6.20), (1.03, 5.30), (2.26, 6.95), 1.0),   # home west
+        ((3.70, 1.65), (1.05, 1.05), (5.93, 2.55), 3.0),   # home south
+        ((6.80, 3.70), (6.42, 1.90), (7.08, 5.56), 3.0),   # away centre
+        ((8.65, 6.85), (6.43, 6.34), (11.50, 7.52), 3.0),  # away north
+        ((11.10, 3.45), (10.42, 1.90), (11.58, 5.45), 1.0),  # away east
     ],
 }
 
@@ -48,7 +48,11 @@ def world_with_obstacles(world_sdf, profile):
     )
     plugin_filename = str(plugin_dir / 'libsrm_random_obstacle_system.so') if plugin_dir else \
         'libsrm_random_obstacle_system.so'
-    for i, (start, end, slow, fast) in enumerate(PROFILES[profile]):
+    seed = int(os.getenv('SRM27_OBSTACLE_SEED', '2700'))
+    telemetry = os.getenv('SRM27_OBSTACLE_LOG_DIR')
+    if telemetry:
+        Path(telemetry).mkdir(parents=True, exist_ok=True)
+    for i, (start, lower, upper, speed) in enumerate(PROFILES[profile]):
         model = deepcopy(template)
         model_name = f'random_obstacle_legacy_{i + 1}'
         model.set('name', model_name)
@@ -58,11 +62,12 @@ def world_with_obstacles(world_sdf, profile):
             'name': 'srm27::gazebo::systems::RandomObstacleSystem',
         })
         ET.SubElement(plugin, 'model').text = model_name
-        ET.SubElement(plugin, 'seed').text = str(2700 + i)
-        ET.SubElement(plugin, 'min_speed').text = str(slow)
-        ET.SubElement(plugin, 'max_speed').text = str(fast)
-        for point in (start, end):
-            ET.SubElement(plugin, 'point').text = f'{point[0]} {point[1]}'
+        ET.SubElement(plugin, 'seed').text = str(seed + i)
+        ET.SubElement(plugin, 'speed').text = str(speed)
+        for key, point in (('lower', lower), ('upper', upper)):
+            ET.SubElement(plugin, key).text = f'{point[0]} {point[1]}'
+        if telemetry:
+            ET.SubElement(plugin, 'telemetry').text = str(Path(telemetry) / f'{model_name}.csv')
         world.append(model)
     descriptor, path = tempfile.mkstemp(prefix=f'{profile}_obstacles_', suffix='.sdf')
     os.close(descriptor)

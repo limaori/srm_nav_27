@@ -271,6 +271,15 @@ def _resolve_simulation_scene(context):
                     "scan_context": {"lidar_height": scan_context_height(geometry)},
                 },
             }
+            if _as_bool(settings.get("cloud_avoidance", "false")) and selected.world == "rmul_2027":
+                # Simulated scans are instantaneous even at the 150 deg/s test rate.
+                profile["tracking"] = {"max_body_angular_rate_deg": 180.0}
+                # Scan-to-map errors share a common component (0.07 m voxels,
+                # rapid rotation). Do not treat thousands of points as independent.
+                profile["registration"] = {
+                    "measurement_translation_std_floor": 0.035,
+                    "measurement_rotation_std_floor_deg": 1.20,
+                }
             if automatic:
                 profile["recovery"] = {"automatic_when_lost": True}
             # 场地标定的出生点只给首次几何配准提供搜索初值。
@@ -623,6 +632,19 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     layer["inflation_radius"] = configured_radius
 
 
+        if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
+            # The static layer still protects ledges and walls. Avoid painting
+            # several metres of lethal history behind a moving vehicle.
+            for name in ("local_costmap", "global_costmap"):
+                costmap = config[name][name]["ros__parameters"]
+                costmap["inflation_layer"]["inflation_radius"] = max(
+                    costmap["inflation_layer"]["inflation_radius"], costmap["robot_radius"] + .02)
+                layer = costmap["intensity_voxel_layer"]
+                layer["hold_time"] = 0.12
+            for name in ("terrain_analysis", "terrain_analysis_ext"):
+                terrain = config[name]["ros__parameters"]
+                terrain.update(decayTime=0.14, voxelTimeUpdateThre=0.10)
+
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
         if (not isinstance(terrain_height, (int, float)) or not 0.0 < terrain_height < 2.0
@@ -918,6 +940,16 @@ def generate_launch_description():
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
 
+    cloud_avoidance = LaunchConfiguration("cloud_avoidance")
+    cloud_guard = Node(
+        condition=IfCondition(cloud_avoidance),
+        package="srm27_nav_tools", executable="cloud_avoidance.py",
+        name="cloud_avoidance", namespace=namespace, output="screen",
+        parameters=[{"use_sim_time": use_sim_time}],
+        remappings=[("output", cmd_vel_nav_topic)],
+        additional_env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+    )
+
     # 4) Nav2 栈：参数与速度出口都指向 SRM 版本
     bringup_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(launch_dir, "nav2_stack_launch.py")),
@@ -942,7 +974,10 @@ def generate_launch_description():
             # 迁移链路：fake_vel_transform 夹在 Nav2 输出与 mux 之间（方案 §4.4）。
             "use_fake_vel_transform": use_fakeyaw_transform,
             "use_velocity_smoother": use_velocity_smoother,
-            "cmd_vel_nav_topic": cmd_vel_nav_topic,
+            "cmd_vel_nav_topic": PythonExpression([
+                "'cmd_vel_before_avoidance' if '", cloud_avoidance,
+                "'.lower() == 'true' else '", cmd_vel_nav_topic, "'",
+            ]),
             "map_to_odom_x": map_to_odom_x,
             "map_to_odom_y": map_to_odom_y,
             "map_to_odom_yaw": map_to_odom_yaw,
@@ -1352,11 +1387,14 @@ def generate_launch_description():
         )
     )
 
+    ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="false",
+                                        description="RMUL 平地动态障碍点云避障"))
     ld.add_action(OpaqueFunction(function=_resolve_simulation_scene))
     ld.add_action(simulation_cmd)
     ld.add_action(start_velodyne_convert_tool)
     ld.add_action(start_simulation_odometry)
     ld.add_action(start_gimbal_spin_gate)
+    ld.add_action(cloud_guard)
     ld.add_action(bringup_cmd)
     ld.add_action(passage_rotation)
     ld.add_action(chassis_control_cmd)

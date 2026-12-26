@@ -921,6 +921,11 @@ if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
   fi
 fi
 
+if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
+  echo "[错误] test_rmul_avoidance 仅用于仿真" >&2
+  exit 2
+fi
+
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ]; then
   echo "[警告] --test-behavior：测试行为树模式（${BEHAVIOR_TREE}）" >&2
