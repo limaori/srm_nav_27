@@ -23,7 +23,7 @@ from srm27_minco_interfaces.msg import PassageState
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
-from rmul_avoidance_report import evaluate
+from rmul_avoidance_report import evaluate, mobility_summary
 
 ROOT = Path(__file__).resolve().parents[2]
 # Sample goals on the floor, retaining both tunnel approaches and a trip
@@ -189,8 +189,10 @@ def main():
             rclpy.shutdown()
     report = evaluate(args.output)
     (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-    events = report.pop('events')
-    print(report, 'passed', sum(e['passed'] for e in events), '/', len(events))
+    events = report['events']
+    print({k: v for k, v in report.items() if k not in ('events', 'mobility')},
+          'passed', sum(e['passed'] for e in events), '/', len(events))
+    print('mobility', mobility_summary([report]))
     if report['arrived'] != len(points) or len(set(report['tunnels'])) != 2:
         raise SystemExit('Incomplete circuit')
 

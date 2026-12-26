@@ -117,8 +117,13 @@ def motion_audit(rows, ego):
         before, after = (np.linalg.norm(a[:, 1:3], axis=1) for a in (raw, safe))
         changed = np.linalg.norm(raw[:, 1:3] - safe[:, 1:3], axis=1) > .01
         moving = after > 1e-6
+        # Include right-angle sidesteps despite floating-point sin/cos noise.
+        dot = (raw[:, 1:3] * safe[:, 1:3]).sum(axis=1)
+        reverse = moving & (before > 1e-6) & (dot <= 1e-8 * before * after)
         audit.update(command_pairs=len(raw), peak_command_mps=round(float(after.max()), 3),
                      steering_commands=int(np.sum(changed & moving)),
+                     moving_commands=int(moving.sum()),
+                     reverse_commands=int(reverse.sum()),
                      speed_changes=int(np.sum(moving & (abs(before - after) > 1e-6))),
                      zeroed_commands=int(np.sum(~moving & (before > 1e-6))))
     if not rows['pitch'] or not rows['passage']:
@@ -142,6 +147,88 @@ def motion_audit(rows, ego):
     audit['pitch_start_to_mouth_m'] = gaps.round(3).tolist()
     audit['passage_requests'] = sum(1 for r in rows['passage'] if r[4])
     return audit
+
+
+def mobility_audit(ego, vehicles, goals, results):
+    """Time-weighted physical motion over the RMUL circuit, including failed actions."""
+    start, end = goals[0][0], results[-1][0]
+    # Split at exact action boundaries. Midpoints avoid crediting inter-goal
+    # dwell to an adjacent action or counting two nearby vehicles twice.
+    actions = np.asarray(goals)
+    finishes = np.asarray(results)
+    edges = np.unique(np.r_[ego[:, 0], actions[:, 0], finishes[:, 0]])
+    edges = edges[(edges >= start) & (edges <= end)]
+    dt = np.diff(edges)
+    t = edges[:-1] + dt / 2
+    index = np.searchsorted(actions[:, 0], t, side='right') - 1
+    active = t < finishes[index, 0]
+    xy = positions(ego, t)
+    speed = np.interp(t, ego[:, 0], ego[:, 4])
+    distance = np.linalg.norm(np.diff(positions(ego, edges), axis=0), axis=1)
+    close = np.zeros(len(t), dtype=bool)
+    for car in vehicles:
+        close |= np.linalg.norm(positions(car, t) - xy, axis=1) <= 1.50
+    # Keep docking and tunnel alignment in the end-to-end score. Report
+    # stalls outside the arrival window separately to explain slow runs.
+    enroute = active & (np.linalg.norm(xy - actions[index, 1:3], axis=1) > .45)
+    planned = np.linalg.norm(np.diff(actions[:, 1:3], axis=0,
+                                     prepend=[[1.275, 4.425]]), axis=1)
+    completed = planned[finishes[:, 1] == 4].sum()
+
+    def stats(mask):
+        slow = mask & (speed < .30)
+        changes = np.flatnonzero(np.diff(np.r_[False, slow, False]))
+        stalls = edges[changes[1::2]] - edges[changes[::2]]
+        return dict(seconds=round(float(dt[mask].sum()), 4),
+                    travel_m=round(float(distance[mask].sum()), 4),
+                    fast_s=round(float(dt[mask & (speed >= 2.)].sum()), 4),
+                    sprint_s=round(float(dt[mask & (speed >= 2.5)].sum()), 4),
+                    slow_s=round(float(dt[slow].sum()), 4),
+                    longest_slow_s=round(float(stalls.max(initial=0.)), 4))
+
+    return dict(planned_m=round(float(planned.sum()), 4),
+                completed_m=round(float(completed), 4),
+                progress_mps=round(float(completed / (end - start)), 4),
+                circuit=stats(np.ones(len(t), dtype=bool)), active=stats(active),
+                enroute=stats(enroute), nearby=stats(close & enroute),
+                legs=[dict(leg=i + 1, start=round(float(goal[0]), 3),
+                           planned_m=round(float(planned[i]), 4),
+                           arrived=bool(finishes[i, 1] == 4), **stats(active & (index == i)))
+                      for i, goal in enumerate(goals)])
+
+
+def mobility_summary(reports):
+    """Pool durations and distances instead of averaging per-run percentages."""
+    runs = [r['mobility'] for r in reports]
+    legs = [leg for r in runs for leg in r['legs']]
+    total_time = sum(r['circuit']['seconds'] for r in runs)
+    completed = sum(r['completed_m'] for r in runs)
+    travel = sum(r['circuit']['travel_m'] for r in runs)
+    # An early cancellation must never count as a fast circuit.
+    finished = [r['mobility']['circuit']['seconds'] for r in reports if
+                r.get('arrived') == 9 and set(r.get('tunnels', ())) == {'north', 'south'}]
+    summary = dict(runs=len(runs), complete_runs=len(finished),
+                   mean_complete_s=round(sum(finished) / len(finished), 2) if finished else None,
+                   progress_mps=round(completed / total_time, 3),
+                   detour_ratio=round(travel / completed, 3) if completed else None,
+                   longest_leg_s=max(leg['seconds'] for leg in legs),
+                   leg_p95_s=round(float(np.percentile([leg['seconds'] for leg in legs], 95)), 2))
+    paired = [r['motion'] for r in reports if 'moving_commands' in r.get('motion', {})]
+    moving = sum(m['moving_commands'] for m in paired)
+    if moving:
+        summary.update(paired_runs=len(paired), reverse_pct=round(
+            100 * sum(m['reverse_commands'] for m in paired) / moving, 2))
+    for key in ('circuit', 'active', 'enroute', 'nearby'):
+        windows = [r[key] for r in runs]
+        duration = sum(w['seconds'] for w in windows)
+        stats = dict(seconds=round(duration, 2), slow_s=round(sum(w['slow_s'] for w in windows), 2),
+                     longest_slow_s=max(w['longest_slow_s'] for w in windows))
+        if duration:
+            stats.update(mean_mps=round(sum(w['travel_m'] for w in windows) / duration, 3),
+                         fast_pct=round(100 * sum(w['fast_s'] for w in windows) / duration, 2),
+                         sprint_pct=round(100 * sum(w['sprint_s'] for w in windows) / duration, 2))
+        summary[key] = stats
+    return summary
 
 
 def evaluate(directory):
@@ -185,6 +272,7 @@ def evaluate(directory):
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
                 motion=motion_audit(rows, ego), field=field_audit(rows, vehicles, start, end),
+                mobility=mobility_audit(ego, vehicles, goals, results),
                 events=events)
 
 
@@ -193,17 +281,21 @@ def main():
     parser.add_argument('runs', type=Path, nargs='+')
     args = parser.parse_args()
     events = []
+    reports = []
     for path in args.runs:
         report = evaluate(path)
         (path / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+        reports.append(report)
         run = report.pop('events')
         events.extend(run)
-        print(report, 'passed', sum(e['passed'] for e in run), '/', len(run))
+        print({k: v for k, v in report.items() if k != 'mobility'},
+              'passed', sum(e['passed'] for e in run), '/', len(run))
         for event in run:
             if not event['passed']:
                 print(' ', event)
     print('encounters', len(events), 'recognized', sum(e['observations'] >= 2 for e in events),
           'contact', sum(e['contact'] for e in events), 'passed', sum(e['passed'] for e in events))
+    print('mobility', mobility_summary(reports))
 
 
 if __name__ == '__main__':

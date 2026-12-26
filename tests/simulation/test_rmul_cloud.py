@@ -222,3 +222,40 @@ def test_field_audit_counts_no_occlusion_as_detection():
     result = field_audit(rows, [car], .5, 1.5)
     assert result['matched_sources'] == result['visible_sources'] == result['predicted_sources'] == 1
     assert result['velocity_error_median_mps'] == 0.
+
+
+def test_mobility_counts_dwell_failures_and_overlapping_encounters_once():
+    from rmul_avoidance_report import mobility_audit, mobility_summary
+    # Unequal sample periods, an inter-goal wait and a failed return leg.
+    t = np.array([0., .1, .4, 1., 1.5, 2., 3.])
+    x = 1.275 + np.minimum(t, 1.) * 3.
+    ego = np.column_stack((t, x, np.full_like(t, 4.425), t*0., [3., 3., 3., 3., 0., 0., 0.]))
+    car = ego[:, :3] + [0., 0., 1.]
+    goals = [[0., 4.275, 4.425], [2., 1.275, 4.425]]
+    m = mobility_audit(ego, [car, car], goals, [[1., 4], [3., 0]])
+    assert m['planned_m'] == 6. and m['completed_m'] == 3. and m['progress_mps'] == 1.
+    assert m['active']['seconds'] == 2. and m['circuit']['seconds'] == 3.
+    assert m['active']['fast_s'] == m['active']['sprint_s'] == 1.
+    assert m['nearby'] == m['enroute']
+    assert m['nearby']['longest_slow_s'] == 1.
+    assert m['legs'][1]['travel_m'] == 0. and not m['legs'][1]['arrived']
+    empty = mobility_audit(ego, [], goals, [[1., 0], [3., 0]])
+    assert mobility_summary([dict(mobility=empty)])['detour_ratio'] is None
+    pooled = mobility_summary([dict(mobility=m), dict(mobility=empty)])
+    assert pooled['progress_mps'] == .5 and pooled['active']['sprint_pct'] == 50.
+    assert pooled['nearby']['slow_s'] == 1.
+
+
+def test_receding_fast_car_leaves_a_gap_but_reversal_still_matters():
+    from cloud_motion import turn_risk, rollout
+    v = np.array([2., 0.])
+    paths = rollout(v[None, :], v)
+    car = Track(1, 0., np.array([3.1, 0.]), np.array([3., 0.]),
+                hits=10, axis=np.array([1., 0.]), cruise=3.)
+    def risk():
+        return turn_risk(paths, [car], [car.centre], 0.)[0]
+    receding = risk()
+    car.velocity[:] = 0.
+    braking = risk()
+    car.velocity[0] = -3.
+    assert receding < braking <= risk()

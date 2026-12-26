@@ -210,13 +210,22 @@ def turn_risk(paths, nearby, measured, now):
     for tr, centre in zip(nearby, measured):
         if tr.axis is None or tr.cruise < 1.5 or np.linalg.norm(centre) > 4.8:
             continue
-        # A long-lived direction is more useful than the instantaneous
-        # velocity near a turnaround. Penalize both ends of the lane.
+        # Measure the distance to the reachable interval along the recent
+        # travel axis. A fast car cannot instantly travel at cruise speed
+        # in reverse. Widen back to both directions if the estimate fades.
         offset = paths - centre
-        along = np.abs(offset @ tr.axis)
+        along = offset @ tr.axis
         lateral = np.abs(offset @ np.array([-tr.axis[1], tr.axis[0]]))
-        extent = tr.cruise * (_TIMES + min(.75, now - tr.stamp)) + .35
-        gap = np.hypot(lateral, np.maximum(0., along - extent))
+        horizon = _TIMES + np.clip(now - tr.stamp, 0., .75)
+        extent = tr.cruise * horizon + .35
+        axial_speed = tr.velocity @ tr.axis
+        # Integrate full braking into a reversal, capped at cruise speed.
+        ramp = np.minimum(horizon, (abs(axial_speed) + tr.cruise) / 12.)
+        recover = ((abs(axial_speed) + tr.cruise) * ramp - 6. * ramp**2)
+        clearance = recover * tr.confidence(now) * min(1., abs(axial_speed) / tr.cruise)
+        outside = np.maximum(np.abs(along) - extent,
+                             clearance - extent - np.sign(axial_speed) * along)
+        gap = np.hypot(lateral, np.maximum(0., outside))
         penalty = np.maximum(0., 1.02 - gap)
         weight = max(.10, 1. - max(0., now - tr.stamp - .16) / .75)
         risk = np.maximum(risk, weight * (4. * penalty.max(axis=1) + 6. * penalty.mean(axis=1)))
@@ -285,13 +294,21 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
             + .26 * np.linalg.norm(candidates - previous, axis=1)
             + .55 * np.linalg.norm(candidates - command, axis=1)
             - .90 * (candidates @ direction))
+    # Score attainable progress, including the time spent reversing the
+    # actual chassis velocity. A fast lateral pass beats a needless U-turn.
+    advance = paths[:, -1] @ direction
+    cost += 1.3 * np.maximum(0., -advance) + .45 * np.linalg.norm(candidates - velocity, axis=1)
     # Always check the latest measured footprint independently of velocity.
     distance = np.linalg.norm(paths[:, :, None, :] - measured, axis=-1)
     hard = np.where(observed, np.minimum(.74, np.linalg.norm(measured, axis=1) - .015), 0.)
     cost += 32. * np.maximum(0., hard - distance[:, :6]).max(axis=(1, 2))
     # A receding car may brake, turn, or pass through a blind sector. Keep
     # room to stop and prefer an offset over following in its wheel tracks.
-    shadow = np.maximum(0., 1.07 - distance) * weight
+    # Beyond the hard check, avoid treating the old centre of a confidently
+    # moving car as occupied for the entire horizon.
+    moving = np.minimum(1., np.linalg.norm(velocities, axis=1) / 1.5) * confidence
+    fade = np.clip((_TIMES - .30) / .50, 0., 1.)
+    shadow = np.maximum(0., 1.07 - distance) * weight * (1. - fade[:, None] * moving)
     cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
     cost += 1.4 * turn_risk(paths, nearby, measured, now)
     if np.any(unseen):
