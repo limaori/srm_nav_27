@@ -1,0 +1,94 @@
+"""Regression tests for time alignment, physical disturbance and closed-loop scoring."""
+from collections import defaultdict
+import math
+
+from rmul_recovery_report import aligned, evaluate
+
+
+def recording():
+    rows = defaultdict(list)
+    rows['inject'] = [[1., .5, -.4, 8.]]
+    for i in range(101):
+        t = i*.05
+        before = i < 22
+        frozen = 27 <= i < 42
+        ox, oy = (.0, .0) if before else (.5, -.4)
+        turn = 0. if before else math.radians(8.)
+        yaw = 1.-math.radians(150.)*t
+        rows['gt'].append([t, 1+ox, 2+oy, math.remainder(yaw+turn, math.tau),
+                           0., -math.radians(150.)])
+        rows['odom'].append([t, 0., 0., math.remainder(yaw, math.tau)])
+        rows['tf'].append([t, 1.+(ox if i >= 42 else 0.), 2.+(oy if i >= 42 else 0.),
+                           turn if i >= 42 else 0.])
+        rows['state'].append([t, 'LOST' if frozen else 'NORMAL', int(i >= 31), 0,
+                              str(not frozen).lower(), str(frozen).lower(), t])
+    return rows
+
+
+def test_yaw_wrap_and_recovery():
+    rows = recording()
+    assert aligned(rows)[-1, 2] < 1.e-9
+    report = evaluate(rows)
+    assert report['passed'] and report['measured_turn_deg'] == 8.
+    assert report['first_lost_s'] == .25 and report['first_trusted_s'] == 1.
+
+
+def test_reject_false_normal_and_wrong_navigation_success():
+    rows = recording()
+    rows['gt'][-5][1] += 1.
+    assert not evaluate(rows)['passed']
+    rows = recording()
+    rows['goal'] = [[.5, 3., 4.]]
+    rows['result'] = [[4., 4]]
+    assert not evaluate(rows)['passed']
+
+
+def test_require_applied_disturbance_stopped_output_and_fresh_tf():
+    rows = recording()
+    rows['inject'][0][1] = 1.5
+    assert not evaluate(rows)['passed']
+    rows = recording()
+    rows['safe'] = [[1.6, .8, .6]]
+    assert not evaluate(rows)['passed']
+    rows = recording()
+    del rows['tf'][-10:]
+    assert not evaluate(rows)['passed']
+
+
+def test_moving_action_requires_replanned_version_before_motion_and_trusted_arrival():
+    rows = recording()
+    rows['goal'] = [[.2, 1.5, 1.6]]
+    rows['result'] = [[4., 4]]
+    rows['request'] = [[1., 1, 100], [2.15, 1, 101]]
+    rows['control'] = [[1.36, {'planning_result': 'localization_hold'}]]
+    rows['traj'] = [[2.20, 1, 101, 2.19]]
+    rows['safe'] = [[2.21, 1., 0.]]
+    report = evaluate(rows)
+    assert report['passed'] and report['goal_error_m'] == 0.
+    rows['safe'][0][0] = 2.18
+    assert not evaluate(rows)['passed']
+    rows['safe'][0][0] = 2.25
+    rows['traj'][0][2] = 100
+    assert not evaluate(rows)['passed']
+    rows['traj'][0][2] = 101
+    rows['result'][0][0] = 1.85
+    assert not evaluate(rows)['passed']
+
+
+def test_detection_uses_observed_step_and_scores_every_freeze():
+    rows = recording()
+    rows['inject'][0][3] = 3.
+    result = evaluate(rows)
+    assert result['injected'] and not result['turn_within_tolerance']
+    assert result['measured_turn_deg'] == 8.
+    rows['state'][45][1:6] = ['LOST', 1, 1, 'false', 'true']
+    rows['state'][46][1:6] = ['LOST', 1, 1, 'false', 'true']
+    rows['safe'] = [[2.34, .6, .3]]
+    assert not evaluate(rows)['safe_hold']
+
+
+def test_normal_tracking_does_not_count_as_recovery():
+    rows = recording()
+    for v in rows['state']:
+        v[1:6] = ['NORMAL', 0, 0, 'true', 'false']
+    assert not evaluate(rows)['passed']

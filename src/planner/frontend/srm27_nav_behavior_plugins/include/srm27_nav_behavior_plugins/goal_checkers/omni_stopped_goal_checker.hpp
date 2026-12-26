@@ -24,6 +24,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 #include "std_msgs/msg/header.hpp"
+#include "std_msgs/msg/string.hpp"
 
 namespace srm27_nav_plugins
 {
@@ -80,6 +81,10 @@ private:
   std::atomic<Clock::time_point> passage_active_until_{Clock::time_point{}};
   std::atomic<Clock::time_point> passage_approach_until_{Clock::time_point{}};
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr passage_commit_;
+  std::atomic<bool> invalidate_capture_{false};
+  std::atomic<std::int64_t> first_trusted_stamp_{0};
+  std::atomic<Clock::time_point> trusted_until_{Clock::time_point{}};
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr localization_state_;
   std::weak_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
   rclcpp::Clock::SharedPtr clock_;
   bool stateful_{false};

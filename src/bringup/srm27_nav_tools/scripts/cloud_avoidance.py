@@ -63,7 +63,15 @@ class CloudAvoidance(Node):
     def on_state(self, msg):
         # Only the backend publishes this latched status. If disabled, use
         # the regular scan and pose freshness checks.
-        self.trusted = 'pose_trusted=true' in msg.data.split(';')
+        fields = msg.data.split(';')
+        trusted = 'pose_trusted=true' in fields and 'tf_frozen=false' in fields
+        if trusted != self.trusted:
+            # A corrected map transform invalidates old object associations even
+            # when the frontend epoch has not changed.
+            self.reset()
+            self.transform = None
+            self.output.publish(Twist())
+        self.trusted = trusted
 
     def on_epoch(self, msg):
         if msg.data != self.epoch:
@@ -102,7 +110,7 @@ class CloudAvoidance(Node):
             self.velocity = np.array([c*v.x - s*v.y, s*v.x + c*v.y])
 
     def on_cloud(self, msg):
-        if self.field is None or self.position is None or self.transform is None:
+        if not self.trusted or self.field is None or self.position is None or self.transform is None:
             return
         if (msg.header.frame_id != 'odom' or msg.is_bigendian or
                 [(f.name, f.offset, f.datatype) for f in msg.fields[:3]] !=

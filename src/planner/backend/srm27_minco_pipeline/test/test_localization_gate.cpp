@@ -31,6 +31,44 @@ Gate::Decision ready(Gate & gate, int start = 1000, int epoch = 1)
   return gate.tick(t, t, t, 0, t);
 }
 
+TEST(LocalizationGate, WaypointGapsWithFreshProjectionsDoNotBlockEscape)
+{
+  Gate gate;
+  gate.observe(state(1000), 1., 1., "a");
+  gate.observe(state(1050), 1.05, 1.05, "a");
+  const auto initial = gate.tickForReplan(1.05, 1.05, false);
+  ASSERT_EQ(initial.phase, Gate::Phase::Running);
+  for (int ms = 1100; ms <= 2100; ms += 100) {
+    gate.observe(state(ms), ms * .001, ms * .001, "a");
+  }
+  const auto next = gate.tickForReplan(2.1, 2.1, false);
+  EXPECT_EQ(next.phase, Gate::Phase::Running);
+  EXPECT_EQ(next.execution_epoch, initial.execution_epoch);
+  EXPECT_FALSE(gate.tickForReplan(2.11, 2.11, true).canPlan());
+  EXPECT_NE(gate.current(2.11, 2.11).execution_epoch, next.execution_epoch);
+}
+
+TEST(LocalizationGate, PassageReplanRejectsStaleSolverEvenIfLossFitsBetweenTicks)
+{
+  Gate gate;
+  gate.observe(state(1000), 1., 1., "a");
+  EXPECT_FALSE(gate.tickForReplan(1., 1., false).canPlan());
+  gate.observe(state(1050), 1.05, 1.05, "a");
+  const auto first = gate.tickForReplan(1.05, 1.05, false);
+  ASSERT_TRUE(first.canPlan());
+  ASSERT_TRUE(gate.permit(first.execution_epoch, 1.05, 1.05, true));
+  gate.observe(state(1100, "LOST"), 1.10, 1.10, "a");
+  gate.observe(state(1150, "NORMAL", 2), 1.15, 1.15, "a");
+  EXPECT_FALSE(gate.tickForReplan(1.15, 1.15, false).canPlan());
+  gate.observe(state(1200, "NORMAL", 2), 1.20, 1.20, "a");
+  const auto fresh = gate.tickForReplan(1.20, 1.20, false);
+  EXPECT_NE(first.execution_epoch, fresh.execution_epoch);
+  EXPECT_FALSE(gate.permit(first.execution_epoch, 1.20, 1.20, true));
+  EXPECT_FALSE(gate.permit(fresh.execution_epoch, 1.20, 1.20, false));
+  EXPECT_TRUE(gate.permit(fresh.execution_epoch, 1.20, 1.20, true));
+  EXPECT_FALSE(gate.tickForReplan(1.51, 1.51, false).canPlan());
+}
+
 TEST(LocalizationGate, RequiresStopFreshRouteAndValidatedResult)
 {
   Gate gate;

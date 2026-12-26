@@ -10,13 +10,14 @@ import time
 from urllib.request import urlopen
 
 import rclpy
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import Twist, TwistStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Imu, JointState
 from srm27_minco_interfaces.msg import PassageState
@@ -72,6 +73,11 @@ class Circuit(Node):
         self.action = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self.wz = self.gimbal = 0.
         self.received = set()
+        self.state = None
+        self.create_subscription(String, 'backend_node/localization_state', self.status,
+                                 QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(DiagnosticArray, 'FollowPath/diagnostics', self.diagnostic,
+                                 qos_profile_sensor_data)
         self.create_subscription(Imu, 'chassis_imu', self.imu, qos_profile_sensor_data)
         self.create_subscription(TwistStamped, 'gimbal_yaw_rate', self.rate, qos_profile_sensor_data)
         recording = QoSProfile(depth=300, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -86,6 +92,23 @@ class Circuit(Node):
             self.create_subscription(Twist, topic,
                                      lambda m, k=label: self.save(k, self.now(), m.linear.x, m.linear.y),
                                      qos_profile_sensor_data)
+
+    def diagnostic(self, msg):
+        for status in msg.status:
+            values = {kv.key: kv.value for kv in status.values}
+            self.save('control', self.now(), {k: values[k] for k in (
+                'trajectory_id', 'path_version', 'execution_epoch', 'localization_gate',
+                'planning_result', 'external_validation_result', 'command_owner', 'stop_reason') if k in values})
+
+    def status(self, msg):
+        fields = dict(k.split('=', 1) for k in msg.data.split(';') if '=' in k)
+        state = (fields['status'], int(fields['epoch']), int(fields['generation']))
+        if self.state != state:
+            if state[0] in ('SUSPECT', 'LOST') or self.state and self.state[0] in ('SUSPECT', 'LOST'):
+                print(self.now(), state, fields.get('reason'), flush=True)
+            self.state = state
+        self.save('state', self.now(), *state, fields['pose_trusted'], fields['tf_frozen'],
+                  int(fields['stamp_ns'])*1.e-9)
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1.e-9

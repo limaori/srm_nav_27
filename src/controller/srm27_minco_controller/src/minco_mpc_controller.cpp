@@ -122,6 +122,12 @@ void MincoMpcController::configure(
     throw MincoMpcControllerError("localization_guard requires an ordinary simulation scene");
   }
 
+  if (replan_on_recovery_ &&
+      (guard_enabled_ || !node->get_parameter("use_sim_time").as_bool())) {
+    throw MincoMpcControllerError(
+        "replan_on_recovery requires a separate simulation session");
+  }
+
   StateAdapter::Config state_config;
   state_config.odometry_topic = odom_topic_;
   state_config.base_frame = base_frame_;
@@ -264,6 +270,7 @@ bool MincoMpcController::loadParameters(std::string * _reason)
   };
 
   declare("localization_guard.enabled", false);
+  declare("localization_guard.replan_on_recovery", false);
   declare("trajectory_source", std::string("topic"));
   declare("trajectory_topic", std::string("planning/minco_trajectory"));
   declare("path_request_topic", std::string("planning/follow_path"));
@@ -364,6 +371,8 @@ bool MincoMpcController::loadParameters(std::string * _reason)
   declare("recovery.publish_visualization", true);
 
   node->get_parameter(name + ".localization_guard.enabled", guard_enabled_);
+  node->get_parameter(name + ".localization_guard.replan_on_recovery",
+                      replan_on_recovery_);
   node->get_parameter(name + ".trajectory_source", trajectory_source_);
   node->get_parameter(name + ".trajectory_topic", trajectory_topic_);
   node->get_parameter(name + ".path_request_topic", path_request_topic_);
@@ -623,36 +632,40 @@ void MincoMpcController::activate()
   passage_executor_.activate();
   // 生命周期重新激活后必须由新的 setPlan 开启会话，避免沿用旧的 goal_epoch_。
   goal_epoch_ = 0;
-  if (guard_enabled_) {
+  if (guard_enabled_ || replan_on_recovery_) {
     auto node = parent_.lock();
     if (!node) {
       throw MincoMpcControllerError("controller node expired");
     }
-    execution_epoch_ = 0;
     last_gate_reason_.clear();
-    awaiting_validation_ = true;
     guard_ = std::make_shared<GuardSession>();
-    // Humble has no Controller::cancel(). Observe the FollowPath server, never
-    // publish action status. Require a live action, not the most recent entry
-    // of a retained list.
-    guard_->gate.cancel();
-    guard_action_subscription_ = node->create_subscription<action_msgs::msg::GoalStatusArray>(
-      "follow_path/_action/status", rclcpp::QoS(10).reliable().durability_volatile(),
-      [session = guard_](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
-        const bool active =
-          std::any_of(msg->status_list.begin(), msg->status_list.end(), [](const auto & item) {
-            return item.status == action_msgs::msg::GoalStatus::STATUS_EXECUTING;
-          });
-        std::lock_guard<std::mutex> lock(session->mutex);
-        if (active != session->follow_active) {
-          session->follow_active = active;
-          if (active) {
-            session->gate.beginGoal();
-          } else {
-            session->gate.cancel();
+    // Keep monitoring across ordinary waypoint changes. setPlan() already invalidates
+    // the old trajectory. Only an actual localization fault should block escape.
+    awaiting_validation_ = guard_enabled_;
+    execution_epoch_ = replan_on_recovery_ ? Gate::Decision{}.execution_epoch : 0;
+    if (guard_enabled_) {
+      // Humble has no Controller::cancel(). Observe the FollowPath server, never
+      // publish action status. Require a live action, not the most recent entry
+      // of a retained list.
+      guard_->gate.cancel();
+      guard_action_subscription_ = node->create_subscription<action_msgs::msg::GoalStatusArray>(
+        "follow_path/_action/status", rclcpp::QoS(10).reliable().durability_volatile(),
+        [session = guard_](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
+          const bool active =
+            std::any_of(msg->status_list.begin(), msg->status_list.end(), [](const auto & item) {
+              return item.status == action_msgs::msg::GoalStatus::STATUS_EXECUTING;
+            });
+          std::lock_guard<std::mutex> lock(session->mutex);
+          if (active != session->follow_active) {
+            session->follow_active = active;
+            if (active) {
+              session->gate.beginGoal();
+            } else {
+              session->gate.cancel();
+            }
           }
-        }
-      });
+        });
+    }
     // Volatile reader: a latched projection from before activation cannot grant
     // motion.
     guard_subscription_ = node->create_subscription<std_msgs::msg::String>(
@@ -776,7 +789,7 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
     throw MincoMpcControllerError("MincoMpcController::setPlan called before configure()");
   }
   if (_path.poses.empty()) {
-    if (guard_) {
+    if (guard_ && guard_enabled_) {
       std::lock_guard<std::mutex> lock(guard_->mutex);
       guard_->gate.cancel();
       std::lock_guard<std::mutex> path_lock(path_mutex_);
@@ -875,7 +888,7 @@ void MincoMpcController::setPlan(const nav_msgs::msg::Path & _path)
     }
     // 新会话：作废轨迹、热启动、重规划状态、终点急停与参考进度。
     ++goal_epoch_;
-    if (guard_) {
+    if (guard_ && guard_enabled_) {
       std::lock_guard<std::mutex> lock(guard_->mutex);
       if (guard_->follow_active) {
         guard_->gate.beginGoal();
@@ -1831,6 +1844,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       execution_epoch_ = d.execution_epoch;
       ++path_version_;
       invalidateTrajectory("localization revoked", now_stamp);
+      // Clear registration, preserve the mechanical interlock.
+      passage_executor_.onOdomReset();
       mpc_solver_.reset();
       recovery_direction_.setZero();
       recovery_escape_velocity_.setZero();
@@ -1910,7 +1925,9 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       }
     }
     const auto resets = state_adapter_.resetCount();
-    const bool reset = resets != last_odom_reset_count_ || call_gap > 0.25;
+    // A gap between FollowPath calls is normal at waypoint changes. In continuous
+    // monitoring mode the gate checks both ROS and steady TF age independently.
+    const bool reset = resets != last_odom_reset_count_ || (guard_enabled_ && call_gap > 0.25);
     if (resets != last_odom_reset_count_ && state_ok) {
       last_odom_reset_count_ = resets;
       yaw_policy_.reset(state.yaw);
@@ -1918,9 +1935,13 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     Gate::Decision d;
     {
       std::lock_guard<std::mutex> lock(guard_->mutex);
-      d = guard_->gate.tick(
-        node->now().seconds(), steadyNow(), state_ok ? state.sample_stamp : 0.0,
-        state_ok ? state.velocity.norm() : 0.0, path_stamp, reset || !state_ok);
+      if (replan_on_recovery_) {
+        d = guard_->gate.tickForReplan(node->now().seconds(), steadyNow(), reset || !state_ok);
+      } else {
+        d = guard_->gate.tick(
+          node->now().seconds(), steadyNow(), state_ok ? state.sample_stamp : 0.0,
+          state_ok ? state.velocity.norm() : 0.0, path_stamp, reset || !state_ok);
+      }
     }
     if (!d.canPlan() || d.execution_epoch != execution_epoch_) {
       return hold(d);
@@ -2025,6 +2046,14 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
       passage_in.request_external_plan = [this, planar]() { publishExternalRequestIfDue(planar); };
     }
     if (auto passage = passage_executor_.step(passage_in, node)) {
+      // PassageExecutor validates its own command and never consumes the old
+      // MPC trajectory.
+      if (guard_) {
+        const auto d = gateState();
+        if (!d.canPlan() || d.execution_epoch != execution_epoch_) {
+          return hold(d);
+        }
+      }
       if (passage->has_planning_velocity) {
         previous_applied_input_ = Eigen::VectorXd::Zero(mpc_model_.inputDim());
         previous_applied_input_.head<2>() = passage->planning_velocity;

@@ -508,13 +508,18 @@ def test_backend_profiles_share_protection_limits():
     sim = load_params(BACKEND_CONFIG / "srm27_localization_sim.yaml")
     _assert(real["common"]["sensor_frame"] == "livox_imu", "实车传感系错误")
     _assert(sim["common"]["sensor_frame"] == "front_mid360", "仿真传感系错误")
-    for key in ("tracking", "recovery", "correction_anchor", "output"):
+    # 冷启动描述子门槛按传感器单独标定。其余恢复参数仍须逐项相同。
+    _assert(real["recovery"]["initial_descriptor_max_rmse"] == 0.15, "实车冷启动门槛错误")
+    _assert(sim["recovery"] == dict(real["recovery"], initial_descriptor_max_rmse=0.0),
+            "仿真与实车仅冷启动描述子门槛可不同")
+    for key in ("tracking", "correction_anchor", "output"):
         _assert(sim[key] == real[key], f"仿真和实车的 {key} 必须共用配置")
     for profile in (real, sim):
         recovery = profile["recovery"]
         _assert(recovery["suspect_search_radius"] == 5.0, "SUSPECT 搜索范围错误")
         _assert(recovery["lost_search_radius"] == 12.0, "LOST 搜索范围错误")
-        _assert(recovery["automatic_when_lost"] is False, "LOST 必须等待人工恢复")
+        _assert(recovery["automatic_when_lost"] is False, "默认配置 LOST 必须等待人工恢复")
+        _assert(recovery["confirmation_frames"] == 0, "默认配置不应启用局部自动恢复")
         _assert(recovery["source"]["max_rotation_deg"] == 20.0, "恢复源旋转窗口错误")
         _assert(recovery["max_translation_correction"] == 2.5, "单次平移预算错误")
         _assert(recovery["max_rotation_correction_deg"] == 20.0, "单次旋转预算错误")

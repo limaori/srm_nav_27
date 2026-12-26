@@ -146,6 +146,13 @@ VerificationRunResult Search::evaluatePreparedEntry(const VerificationEntry& ent
         if (distance > prior.search_radius) {
             return out;
         }
+        if (prior.local_rotation_limit_rad > 0.0) {
+            const Eigen::Matrix4d correction =
+                request_.T_map_runtime_pred.inverse() * T_map_runtime;
+            if (!correction.allFinite() ||
+                rotationAngleFromMatrix(correction) > prior.local_rotation_limit_rad)
+                return out;
+        }
     }
 
     out.success = true;

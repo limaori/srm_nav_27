@@ -197,6 +197,103 @@ TEST_F(LocalizationFlow, RecoveryPropagatesNewerFrameArrivingBeforeCommit) {
     EXPECT_LT((output(next).T_map_sensor - next.odom_pose).norm(), 2e-4);
 }
 
+/// 真实点云配准和图锚提交：持续自转超过 20°，不能将物理转动算作全局修正。
+TEST_F(LocalizationFlow, SpinAfterLostNeedsThreeNewConsistentMapMatches) {
+    config.startup_hint.T_map_sensor = Eigen::Matrix4d::Identity();
+    config.recovery.confirmation_frames = 3;
+    config.recovery.suspect_failures_before_lost = 1;
+    start(true);
+    const auto first = frame(10., Eigen::Matrix4d::Identity(), Eigen::Matrix4d::Identity());
+    ASSERT_TRUE(ingest(first));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    auto sparse = frame(10.2, first.odom_pose, first.odom_pose);
+    sparse.cloud_local->resize(1);
+    ASSERT_TRUE(ingest(sparse, Eigen::Vector3d(11., 0., 0.)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Lost);
+    const auto frozen = output(sparse).T_map_odom;
+    const auto shift = testing::scenePose(.18, -.06, 0., degreesToRadians(3.));
+    for (int index = 1; index <= 3; ++index) {
+        const auto odom = testing::scenePose(0, 0, 0, degreesToRadians(30. * index));
+        const auto current = frame(10.2 + index * .2, shift * odom, odom);
+        ASSERT_TRUE(ingest(current));
+        maintain();
+        maintain();  // replaying the same frame must not give another vote
+        const auto projection = output(current);
+        if (index < 3) {
+            EXPECT_EQ(controller->status(), LocalizationStatus::Lost);
+            EXPECT_TRUE(projection.map_from_odom_frozen);
+            EXPECT_LT((projection.T_map_odom - frozen).norm(), 1.e-9);
+        } else {
+            EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+            EXPECT_TRUE(projection.pose_trusted);
+            EXPECT_LT((projection.T_map_odom - shift).norm(), .01);
+        }
+    }
+}
+
+TEST_F(LocalizationFlow, FreshEpochCannotInheritOldConfirmationOrCommitStaleResult) {
+    config.startup_hint.T_map_sensor = Eigen::Matrix4d::Identity();
+    config.recovery.confirmation_frames = 3;
+    config.registration_debug_enabled = true;
+    reset.available = true;
+    start(true);
+    const auto pose = Eigen::Matrix4d::Identity();
+    ASSERT_TRUE(ingest(frame(10., pose, pose)));
+    maintain();
+    ASSERT_TRUE(controller->requestCoordinatedReset());
+    reply(FrontendResetOutcome::Completed, 1);
+    for (double t : {10.2, 10.4}) {
+        ASSERT_TRUE(ingest(frame(t, pose, pose, 1)));
+        maintain();
+        ASSERT_EQ(controller->status(), LocalizationStatus::Lost);
+    }
+    ASSERT_TRUE(controller->requestCoordinatedReset());
+    reply(FrontendResetOutcome::Completed, 2);
+    ASSERT_TRUE(ingest(frame(10.6, pose, pose, 2)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Lost);
+    ASSERT_TRUE(ingest(frame(10.8, pose, pose, 2)));
+    maintain();
+    visualization.before_commit = [&] { EXPECT_TRUE(ingest(frame(11.5, pose, pose, 2))); };
+    reset.available = false;
+    ASSERT_TRUE(ingest(frame(11., pose, pose, 2)));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::Lost);
+    for (double t : {11.7, 11.9}) {
+        ASSERT_TRUE(ingest(frame(t, pose, pose, 2)));
+        maintain();
+        EXPECT_EQ(controller->status(), LocalizationStatus::Lost);
+    }
+    ASSERT_TRUE(ingest(frame(12.1, pose, pose, 2)));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+}
+
+TEST_F(LocalizationFlow, RepeatedFailureOnlyResetsOnceUntilNextTrustedPose) {
+    config.startup_hint.T_map_sensor = Eigen::Matrix4d::Identity();
+    config.recovery.confirmation_frames = 3;
+    config.recovery.suspect_failures_before_lost = 1;
+    reset.available = true;
+    start(true);
+    const auto pose = Eigen::Matrix4d::Identity();
+    ASSERT_TRUE(ingest(frame(10., pose, pose)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    for (int index = 0; index < 3; ++index) {
+        auto bad = frame(11. + index, pose, pose, index > 0 ? 1 : 0);
+        bad.cloud_local->resize(1);
+        ASSERT_TRUE(ingest(bad, Eigen::Vector3d(11., 0., 0.)));
+        maintain();
+        ASSERT_EQ(controller->status(), LocalizationStatus::Lost);
+        ASSERT_EQ(reset.requests.size(), 1u);
+        if (!index) reply(FrontendResetOutcome::Completed, 1);
+    }
+    ASSERT_TRUE(controller->requestCoordinatedReset());
+    EXPECT_EQ(reset.requests.size(), 2u);
+}
+
 /// 手动重定位请求等待新恢复源，成功后保持先验地图内容与版本。
 TEST_F(LocalizationFlow, LostManualRecoveryWaitsForNewDataAndKeepsPriorImmutable) {
     config.startup_hint.T_map_sensor = Eigen::Matrix4d::Identity();

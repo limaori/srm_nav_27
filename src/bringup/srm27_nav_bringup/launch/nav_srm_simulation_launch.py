@@ -271,12 +271,23 @@ def _resolve_simulation_scene(context):
                     "scan_context": {"lidar_height": scan_context_height(geometry)},
                 },
             }
-            if _as_bool(settings.get("cloud_avoidance", "false")) and selected.world == "rmul_2027":
+            # RMUL recovery belongs to the paired prior and the spinning robot.
+            # It must work even when no obstacle cars are spawned.
+            if (selected.world == "rmul_2027" and settings.get("robot_model") == "dongshao"
+                    and prior and not _as_bool(settings["zlocalization_prior_initialization_only"])
+                    and _as_bool(settings["use_sim_time"])):
+                values["rmul_recovery_enabled"] = "True"
                 # Simulated scans are instantaneous even at the 150 deg/s test rate.
-                profile["tracking"] = {"max_body_angular_rate_deg": 180.0}
-                # Retry recovery under the existing single and cumulative
-                # correction budgets instead of freezing LOST indefinitely.
-                profile["recovery"] = {"automatic_when_lost": True}
+                profile["tracking"] = {"max_body_angular_rate_deg": 180.0,
+                                       "suspicious_linear_speed": 5.0}
+                # During a collision, waiting seven half-second corrections can
+                # propagate a divergent pose beyond the local recovery radius.
+                profile["innovation"] = {"conflicts_before_suspect": 3}
+                profile["recovery"] = {
+                    "automatic_when_lost": True, "confirmation_frames": 3,
+                    "parallel_candidates": 4, "period": 0.15,
+                    "suspect_failures_before_lost": 2,
+                }
                 # Scan-to-map errors share a common component (0.07 m voxels,
                 # rapid rotation). Do not treat thousands of points as independent.
                 profile["registration"] = {
@@ -284,7 +295,8 @@ def _resolve_simulation_scene(context):
                     "measurement_rotation_std_floor_deg": 1.20,
                 }
             if automatic:
-                profile["recovery"] = {"automatic_when_lost": True}
+                profile.setdefault("recovery", {}).update(
+                    automatic_when_lost=True, confirmation_frames=3)
             # 场地标定的出生点只给首次几何配准提供搜索初值。
             if prior and selected.paired and selected.prior_bundle(Path(share) / "maps"):
                 robot = selected.scene.data["robot"]
@@ -637,6 +649,12 @@ class SimPlannerSmootherParams(RewrittenYaml):
             for layer, configured_radius in zip(layers, radii):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius
+
+        if _as_bool(context.launch_configurations.get("rmul_recovery_enabled", "false")):
+            if not _as_bool(context.launch_configurations.get("localization_guard", "false")):
+                follow.setdefault("localization_guard", {})["replan_on_recovery"] = True
+            checker = config["controller_server"]["ros__parameters"]["general_goal_checker"]
+            checker["require_localization"] = True
 
         if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
             # One terrain acquisition per costmap. Ext already includes its

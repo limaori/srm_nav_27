@@ -26,6 +26,7 @@
 #include "backend/ports.hpp"
 #include "backend/pose_graph.hpp"
 #include "backend/pose_output.hpp"
+#include "backend/recovery_consensus.hpp"
 #include "backend/reset_coordinator.hpp"
 #include "backend/uwb_fusion.hpp"
 
@@ -342,6 +343,7 @@ private:
     std::optional<EpochSeed> next_epoch_seed_;
     EpochAnchor pending_epoch_anchor_;
 
+    RecoveryConsensus recovery_consensus_;
     double last_recovery_timestamp_ = -std::numeric_limits<double>::infinity();
     /// 自转闸门的锁定期截止时间（秒，前端时间轴）；0 = 未锁定。
     double body_rate_gate_until_ = 0.0;

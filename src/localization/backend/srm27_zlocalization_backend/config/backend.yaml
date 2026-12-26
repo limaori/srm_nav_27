@@ -224,6 +224,11 @@ recovery:
   suspect_failures_before_lost: 3
   # LOST 状态是否持续自动尝试全局恢复。
   automatic_when_lost: true
+  # 0 沿用原恢复策略。启用后，自动 SUSPECT/LOST 恢复至少需要 3 个独立窗口。
+  # 仅有先验地图、可信历史且非人工请求时生效，不改变单次闸和累计闸的上限。
+  confirmation_frames: 0
+  confirmation_max_rmse: 0.08
+  confirmation_min_support: 0.60
 correction_anchor:
   # ★ 本工作区新增：map→odom 的**累计**修正预算。
   #

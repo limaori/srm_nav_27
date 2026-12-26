@@ -15,6 +15,7 @@
 #include "srm27_nav_behavior_plugins/goal_checkers/omni_stopped_goal_checker.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -72,6 +73,48 @@ void OmniStoppedGoalChecker::initialize(
   if (!std::isfinite(passage_xy_tolerance_) || passage_xy_tolerance_ < 0.0) {
     throw std::runtime_error("OmniStoppedGoalChecker: passage_xy_tolerance must be non-negative");
   }
+  nav2_util::declare_parameter_if_not_declared(
+    node, plugin_name + ".require_localization", rclcpp::ParameterValue(false));
+  if (node->get_parameter(plugin_name + ".require_localization").as_bool()) {
+    localization_state_ = node->create_subscription<std_msgs::msg::String>(
+      "backend_node/localization_state", rclcpp::QoS(10).reliable().durability_volatile(),
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        const std::string fields = ";" + msg->data + ";";
+        if (fields.find(";status=NORMAL;") != std::string::npos &&
+          fields.find(";pose_trusted=true;") != std::string::npos &&
+          fields.find(";tf_frozen=false;") != std::string::npos)
+        {
+          // A status-only heartbeat cannot renew the last valid TF.
+          if (fields.find(";tf_published=false;") != std::string::npos) {return;}
+          const auto key = fields.find(";stamp_ns=");
+          if (key != std::string::npos && fields.find(";tf_published=true;") != std::string::npos) {
+            const auto begin = key + sizeof(";stamp_ns=") - 1;
+            const auto end = fields.data() + fields.find(';', begin);
+            std::int64_t stamp = 0;
+            const auto parsed = std::from_chars(fields.data() + begin, end, stamp);
+            const auto now = clock_->now().nanoseconds();
+            if (parsed.ec == std::errc{} && parsed.ptr == end && stamp > 0 &&
+              stamp <= now && now - stamp <= 250000000)
+            {
+              // A new projection may reach this subscriber before the TF listener.
+              // Require two distinct stamps and wait for the local buffer to catch up.
+              const auto first = first_trusted_stamp_.load();
+              if (first == 0 || stamp < first) {
+                first_trusted_stamp_.store(stamp);
+                trusted_until_.store(Clock::time_point{});
+                invalidate_capture_.store(true);
+              } else if (stamp > first) {
+                trusted_until_.store(Clock::now() + std::chrono::milliseconds(250));
+              }
+              return;
+            }
+          }
+        }
+        first_trusted_stamp_.store(0);
+        trusted_until_.store(Clock::time_point{});
+        invalidate_capture_.store(true);
+      });
+  }
   if (passage_xy_tolerance_ > 0.0) {
     passage_commit_ = node->create_subscription<std_msgs::msg::Header>(
       "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
@@ -96,6 +139,15 @@ bool OmniStoppedGoalChecker::isGoalReached(
   const geometry_msgs::msg::Pose & query_pose, const geometry_msgs::msg::Pose & goal_pose,
   const geometry_msgs::msg::Twist & velocity)
 {
+  // LOST can fit between two checks. Never keep a pre-loss XY latch.
+  if (invalidate_capture_.exchange(false)) {
+    xy_reached_ = false;
+  }
+  // Frozen transforms still carry fresh stamps.
+  if (localization_state_ && Clock::now() >= trusted_until_.load()) {
+    xy_reached_ = false;
+    return false;
+  }
   if (Clock::now() < passage_active_until_.load()) {
     return false;
   }
@@ -148,6 +200,9 @@ bool OmniStoppedGoalChecker::goalTransformFresh() const
     const auto transform = costmap->getTfBuffer()->lookupTransform(
       costmap->getGlobalFrameID(), "map", tf2::TimePointZero);
     const rclcpp::Time stamp(transform.header.stamp, clock_->get_clock_type());
+    if (localization_state_ && stamp.nanoseconds() < first_trusted_stamp_.load()) {
+      return false;
+    }
     return stamp.nanoseconds() == 0 ||
            std::abs((clock_->now() - stamp).seconds()) <= costmap->getTransformTolerance();
   } catch (const tf2::TransformException &) {

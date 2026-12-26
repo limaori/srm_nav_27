@@ -198,6 +198,7 @@ void Localization::initialize() {
         odometry_connected_ = !config_.prior_map_enabled && !config_.uwb.enabled;
         active_epoch_ = 0;
         poses_.initialize();
+        recovery_consensus_.clear();
         // initialize() 会清掉锚点；阈值必须重新注入，否则累计预算会退化成默认值。
         poses_.setCorrectionAnchorConfig(config_.correction_anchor);
         // 现场第一件事是确认这道闸到底有没有生效，所以启动时把生效值打出来。

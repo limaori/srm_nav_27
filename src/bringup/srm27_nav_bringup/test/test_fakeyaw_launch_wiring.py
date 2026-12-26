@@ -854,6 +854,55 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
     assert planner["velocity_field_topic"] == "dynamic_velocity_field"
 
 
+def test_rmul_recovery_wiring_requires_continuous_prior_with_or_without_cars():
+    import struct
+    import tempfile
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+
+    # Exercise the real bundle-height check without requiring the locally generated PCDs.
+    with tempfile.TemporaryDirectory() as directory:
+        bundle = Path(directory)
+        height = module.scan_context_height(module.load_geometry(model="dongshao"))
+        (bundle / "clouds").mkdir()
+        (bundle / "keyframes.txt").touch()
+        (bundle / "sc_descriptors.bin").write_bytes(
+            struct.pack("<4sIIBBiiddd", b"YXCS", 1, 0, 0, 0, 0, 0, 0., 0., height))
+        _check_rmul_recovery(module, scene, bundle)
+
+
+def _check_rmul_recovery(module, scene, bundle):
+    import yaml
+
+    for cars, initial_only in (("true", "false"), ("false", "false"), ("true", "true")):
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "world": "rmul_2027", "cloud_avoidance": cars, "robot_model": "dongshao",
+            "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
+            "use_lio_odometry": "True", "odometry_frontend": "zlio",
+            "use_zlocalization_backend": "True", "zlocalization_prior_enabled": "True",
+            "zlocalization_prior_initialization_only": initial_only,
+            "zlocalization_prior_map": str(bundle),
+        })
+        for action in module._resolve_simulation_scene(context):
+            action.execute(context)
+        profile = yaml.safe_load(Path(context.launch_configurations[
+            "zlocalization_backend_config"]).read_text())
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        controller = yaml.safe_load(Path(path).read_text())["controller_server"]["ros__parameters"]
+        guard = controller["FollowPath"].get("localization_guard", {})
+        enabled = initial_only == "false"
+        assert guard.get("replan_on_recovery", False) is enabled
+        assert controller["general_goal_checker"].get("require_localization", False) is enabled
+        if enabled:
+            assert profile["recovery"]["confirmation_frames"] == 3
+            assert profile["recovery"]["automatic_when_lost"] is True
+            assert profile["tracking"]["max_body_angular_rate_deg"] == 180.
+        else:
+            assert "recovery" not in profile
+
+
 def _run_all():
     failures = 0
     for name, function in sorted(globals().items()):

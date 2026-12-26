@@ -25,7 +25,7 @@ namespace backend {
 /// 这里改成：
 ///   * 0.5 s 窗口内逐段求 |Δθ| 再求和（路径长度），反向不会把已转过的角度抵消；
 ///   * 采样容差放宽到 0.2 s，稀疏/抖动的前端帧不再让闸门静默失效；
-///   * 迟滞：超过阈值后至少锁 0.5 s，速度降到阈值一半以下且锁定到期才重新开闸。
+///   * 迟滞：最后一次超阈值后再锁 0.5 s。
 ///
 /// 调用方须持有 mutex_；读的是里程计历史（至少保留 2 s），不是会被裁剪的 frame_history。
 bool Localization::bodyRateGateLocked() {
@@ -76,11 +76,13 @@ bool Localization::bodyRateGateLocked() {
         body_rate_gate_until_ = newest.timestamp + kHoldoffSeconds;
         return true;
     }
-    // 迟滞：还在锁定期内且速度没有降到阈值一半以下，继续锁；否则按到期时间自然开闸。
-    if (newest.timestamp < body_rate_gate_until_ && rate > 0.5 * high) {
+    if (config_.recovery.confirmation_frames == 0 && newest.timestamp < body_rate_gate_until_ &&
+        rate > 0.5 * high) {
         body_rate_gate_until_ = newest.timestamp + kHoldoffSeconds;
         return true;
     }
+    // 多帧确认模式低于上限后只等待既有锁定期。否则 180°/s 的闸一旦触发，持续
+    // 150°/s 的云台会把截止时间逐帧推远，SUSPECT/LOST 永远得不到下一次配准。
     return newest.timestamp < body_rate_gate_until_;
 }
 

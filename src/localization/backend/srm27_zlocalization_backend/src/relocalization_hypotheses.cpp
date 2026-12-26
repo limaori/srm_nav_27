@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "backend/logger.hpp"
+#include "backend/math.hpp"
 #include "search.hpp"
 
 namespace backend::relocalization_detail {
@@ -89,6 +90,28 @@ bool Search::tryPositionPrior() {
         return false;
     }
 
+    if (prior.local_rotation_limit_rad > 0.0) {
+        // 位置和航向均有界。当前位置与周边关键帧各作初值，覆盖被推离原地的情况。
+        // 即使中央初值能局部收敛也要一起比较，避免错误的局部极小值提前终止搜索。
+        for (auto& input : base_inputs) {
+            input.entries.push_back(makePositionVerificationEntry(input, 0, 0., 0.));
+            if (prior.verify_local_seed) continue;
+            const double step = 0.65 * prior.local_rotation_limit_rad;
+            const Eigen::Matrix4d from_map = input.T_map_prior.inverse();
+            for (int offset : {0, -1, 1}) {
+                auto entry =
+                    makePositionVerificationEntry(input, offset, step, radiansToDegrees(step));
+                Eigen::Matrix4d seed = input.T_map_prior * entry.source_to_target_seed;
+                seed.block<2, 1>(0, 3) = input.T_map_prior.block<2, 1>(0, 3);
+                entry.source_to_target_seed = from_map * seed;
+                entry.label += "_nearby";
+                input.entries.push_back(std::move(entry));
+            }
+        }
+        if (!runCandidateSet(base_inputs)) return false;
+        acceptBestRelocalization(", bounded local search");
+        return true;
+    }
     const YawSweepSchedule schedule = makeYawSweepSchedule(config_.relocalization_yaw_sweep_count,
                                                            prior.yaw_seed_rad.has_value());
     if (!prior.yaw_seed_rad.has_value()) {

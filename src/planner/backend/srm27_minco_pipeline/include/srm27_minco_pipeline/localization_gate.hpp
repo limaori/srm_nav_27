@@ -110,6 +110,29 @@ public:
     return decision_;
   }
 
+  // Monitor across FollowPath sessions. After revocation, require two new TF samples
+  // before reprojection of the retained route and permit() before resuming MPC.
+  Decision tickForReplan(double now, double steady, bool odom_reset)
+  {
+    checkTime(now, steady);
+    if (cancelled_ || interrupted_) {
+      return decision_;
+    }
+    if (odom_reset) {
+      revoke("odom_invalid");
+    } else if (
+      decision_.phase == Phase::Hold && last_tf_ > trusted_since_ && trusted_since_ >= 0 &&
+      last_.normal)
+    {
+      // On initial acquisition no old trajectory exists. Ordinary start-up escape
+      // remains available, just as on later goals with continuous localization.
+      const bool initial = decision_.execution_epoch == Decision{}.execution_epoch;
+      decision_.phase = initial ? Phase::Running : Phase::Planning;
+      decision_.reason = initial ? "running" : "await_validated_trajectory";
+    }
+    return decision_;
+  }
+
   // Re-check on return from the asynchronous solver and immediately before command output.
   bool permit(std::uint64_t epoch, double now, double steady, bool validated)
   {

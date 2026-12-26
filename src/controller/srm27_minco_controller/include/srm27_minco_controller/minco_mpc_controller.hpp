@@ -316,8 +316,7 @@ private:
   srm27_minco_core::TrackingReferenceConfig reference_config_{};
 
   // 运行状态
-  // Only instantiated for the explicit ordinary-navigation simulation
-  // experiment.
+  // Simulation only. The passage-aware replan mode retains the committed map route.
   using Gate = srm27_minco_pipeline::LocalizationGate;
   struct GuardSession
   {
@@ -326,6 +325,7 @@ private:
     bool follow_active{false};
   };
   bool guard_enabled_{false};
+  bool replan_on_recovery_{false};
   std::shared_ptr<GuardSession> guard_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr guard_subscription_;
   rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr guard_action_subscription_;
