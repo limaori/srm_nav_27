@@ -639,6 +639,9 @@ void MincoMpcController::activate()
     }
     last_gate_reason_.clear();
     guard_ = std::make_shared<GuardSession>();
+    if (replan_on_recovery_) {
+      guard_->gate = Gate(Gate::ClockPolicy::Simulated);
+    }
     // Keep monitoring across ordinary waypoint changes. setPlan() already invalidates
     // the old trajectory. Only an actual localization fault should block escape.
     awaiting_validation_ = guard_enabled_;

@@ -19,6 +19,11 @@ namespace srm27_minco_pipeline
 class LocalizationGate
 {
 public:
+  enum class ClockPolicy {Realtime, Simulated};
+  LocalizationGate() = default;
+  explicit LocalizationGate(ClockPolicy policy)
+  : reception_age_(policy == ClockPolicy::Simulated ? 0.50 : max_age) {}
+
   enum class Phase {Hold, Path, Planning, Running};
   struct Decision
   {
@@ -210,7 +215,9 @@ private:
     now_ = now;
     steady_ = steady;
     if (interrupted_) {return revoke("session_interrupted");}
-    if (last_tf_ >= 0 && (now - last_tf_ > max_age || steady - received_ > max_age)) {
+    // At 0.15x simulation speed a fresh 20 Hz projection arrives every 333 ms.
+    // Keep the 250 ms sample-age limit and a separate stalled-clock watchdog.
+    if (last_tf_ >= 0 && (now - last_tf_ > max_age || steady - received_ > reception_age_)) {
       revoke("projection_timeout");
     }
   }
@@ -224,6 +231,7 @@ private:
   }
 
   static constexpr double max_age = 0.25;  // provisional offline thresholds, seconds
+  double reception_age_{max_age};
   Decision decision_;
   Sample last_;
   std::string publisher_;

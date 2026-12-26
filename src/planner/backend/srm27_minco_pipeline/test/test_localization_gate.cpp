@@ -31,6 +31,26 @@ Gate::Decision ready(Gate & gate, int start = 1000, int epoch = 1)
   return gate.tick(t, t, t, 0, t);
 }
 
+TEST(LocalizationGate, SlowSimulationPreservesFreshProjectionsAndDetectsClockStalls)
+{
+  Gate gate(Gate::ClockPolicy::Simulated);
+  gate.observe(state(1000), 1., 1., "a");
+  gate.observe(state(1050), 1.05, 1.34, "a");
+  const auto current = gate.tickForReplan(1.05, 1.35, false);
+  ASSERT_EQ(current.phase, Phase::Running);
+  EXPECT_TRUE(gate.permit(current.execution_epoch, 1.09, 1.67, false));
+  EXPECT_FALSE(gate.permit(current.execution_epoch, 1.09, 1.85, false));
+  gate.observe(state(1100), 1.1, 1.9, "a");
+  gate.observe(state(1150), 1.15, 2.2, "a");
+  ASSERT_TRUE(gate.tickForReplan(1.15, 2.21, false).canPlan());
+  EXPECT_FALSE(gate.current(1.41, 2.48).canPlan());
+
+  Gate realtime;
+  realtime.observe(state(1000), 1., 1., "a");
+  realtime.observe(state(1050), 1.05, 1.34, "a");
+  EXPECT_FALSE(realtime.tickForReplan(1.05, 1.35, false).canPlan());
+}
+
 TEST(LocalizationGate, WaypointGapsWithFreshProjectionsDoNotBlockEscape)
 {
   Gate gate;
