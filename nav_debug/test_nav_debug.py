@@ -198,6 +198,21 @@ class LaunchModelTests(unittest.TestCase):
                 server.build_command(dict(mode='sim', task='mapping', world='arena',
                                           robot_model='dongshao', dongshao_mode='invalid'))
 
+    def test_rmul_counter_rotation_is_simulation_only(self):
+        config = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
+                      robot_model='dongshao', dongshao_mode='normal', dynamic_obstacles=True,
+                      behavior=True, behavior_tree='test_rmul_avoidance',
+                      rviz=True, gazebo_gui=False, localization_mode='ground_truth',
+                      backend_enabled=False)
+        command = server.build_command(config)
+        for flag in ('--dynamic-obstacles', '--no-gui', 'test_rmul_avoidance'):
+            self.assertIn(flag, command)
+        self.assertNotIn('--no-rviz', command)
+        for changes in (dict(mode='real', dynamic_obstacles=False),
+                        dict(robot_model='legacy'), dict(dongshao_mode='passage')):
+            with self.assertRaises(ValueError):
+                server.validate(dict(config, **changes))
+
     def test_map_dynamic_obstacles_are_optional_and_simulation_only(self):
         config = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
                       robot_model='dongshao', dynamic_obstacles=True,

@@ -672,6 +672,18 @@ Visualization Manager:
       Name: Controller
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
+      Name: LiDAR tracks (0.42 s)
+      Namespaces:
+        {}
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: dynamic_track_markers
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
       Name: WayPoints
       Namespaces:
         {}
@@ -754,7 +766,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 21
+      Distance: 15.8
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1

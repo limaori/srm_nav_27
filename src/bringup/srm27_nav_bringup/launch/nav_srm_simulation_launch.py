@@ -274,6 +274,9 @@ def _resolve_simulation_scene(context):
             if _as_bool(settings.get("cloud_avoidance", "false")) and selected.world == "rmul_2027":
                 # Simulated scans are instantaneous even at the 150 deg/s test rate.
                 profile["tracking"] = {"max_body_angular_rate_deg": 180.0}
+                # Retry recovery under the existing single and cumulative
+                # correction budgets instead of freezing LOST indefinitely.
+                profile["recovery"] = {"automatic_when_lost": True}
                 # Scan-to-map errors share a common component (0.07 m voxels,
                 # rapid rotation). Do not treat thousands of points as independent.
                 profile["registration"] = {
@@ -630,7 +633,6 @@ class SimPlannerSmootherParams(RewrittenYaml):
             for layer, configured_radius in zip(layers, radii):
                 if configured_radius is not None:
                     layer["inflation_radius"] = configured_radius
-
 
         if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
             # The static layer still protects ledges and walls. Avoid painting

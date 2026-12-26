@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src/bringup/srm27_nav_tools/scripts'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_gazebo_simulator'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_robot_description'))
-from cloud_motion import FloorMap, detect, protect
+from cloud_motion import FloorMap, Tracker, Track, detect, protect
 from srm27_gazebo_simulator.obstacles import PROFILES
 
 
@@ -47,8 +47,86 @@ def test_frame_and_floor():
 def test_guard():
     grid = field()
     p = np.array([2., 1.7])
-    v = np.array([2., 0.])
-    np.testing.assert_array_equal(protect(v, p, [], grid), v)
-    front = [p + [1.25, .0]]
-    assert protect(v, p, front, grid)[0] < v[0]
-    np.testing.assert_array_equal(protect(v*0, p, front, grid), v*0)
+    v = np.array([1.5, 0.])
+    np.testing.assert_array_equal(protect(v, p, [], grid, 0., v, v), v)
+    front = [Track(1, 0., p + [1.25, .0], np.zeros(2))]
+    assert protect(v, p, front, grid, 0., v, v)[0] < v[0]
+    np.testing.assert_array_equal(protect(v*0, p, front, grid, 0., v, v), v*0)
+
+
+def test_tracking_permutation_occlusion_and_expiry():
+    tracker = Tracker()
+    for i in range(10):
+        t = .05 * i
+        readings = [np.array([3.*t, 1.]), np.array([2., -t])]
+        tracker.update(t, readings if i % 2 == 0 else readings[::-1])
+    first, second = tracker.tracks
+    np.testing.assert_allclose(first.velocity, [3., 0.], atol=.10)
+    np.testing.assert_allclose(second.velocity, [0., -1.], atol=.10)
+    tracker.update(.40, [np.array([8., 8.])])
+    assert first.stamp == .45 and len(tracker.tracks) == 2
+    tracker.update(.60, [])
+    np.testing.assert_allclose(first.forecast(.6), [1.8, 1.], atol=.06)
+    assert 0. < first.confidence(.6) < 1.
+    tracker.update(.65, [np.array([1.95, 1.])])
+    assert tracker.tracks[0].uid == first.uid
+    tracker.update(1.80, [])
+    assert not tracker.tracks
+
+
+def test_crossing_and_reversal():
+    from cloud_motion import turn_risk, rollout
+    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    v, p = np.array([1.45, 0.]), np.zeros(2)
+    crossing = Track(1, 0., np.array([.9, 1.8]), np.array([0., -3.]), hits=10)
+    safe = protect(v, p, [crossing], grid, 0., v, v)
+    assert np.linalg.norm(v - safe) > .35
+    tracker = Tracker()
+    for i in range(10):
+        tracker.update(i * .05, [np.array([.15 * i, 0.])])
+    tr = tracker.tracks[0]
+    tracker.update(.50, [np.array([1.37, 0.])])
+    assert tr.cruise > 2. and tr.axis[0] > .95
+    paths = rollout(np.array([[1., 0.], [0., 1.]]), np.zeros(2))
+    risk = turn_risk(paths, [tr], [tr.centre], .50)
+    assert risk[0] > risk[1]
+
+
+def test_reacquire_after_turn_without_duplicate_occupancy():
+    tracker = Tracker()
+    for i in range(9):
+        tracker.update(i*.05, [np.array([i*.15, 0.])])
+    original = tracker.tracks[0].uid
+    tracker.update(.70, [])
+    tracker.update(.95, [np.array([1.17, .2])])
+    assert [tr.uid for tr in tracker.tracks] == [original]
+    np.testing.assert_allclose(tracker.tracks[0].centre, [1.17, .2])
+    assert np.linalg.norm(tracker.tracks[0].velocity) < 1.
+
+
+def test_scoring_requires_detections_before_encounter_and_arrival():
+    from rmul_avoidance_report import encounters
+    times = np.linspace(1., 2., 51)
+    ego = np.column_stack((times, np.zeros((len(times), 2))))
+    vehicle = np.column_stack((times, .9 + 2*abs(times-1.5), np.zeros((len(times), 4))))
+    detections = [(1.24, 1.28), (1.34, 1.39)]
+
+    def score(observed, status=4):
+        event, = encounters(ego, vehicle, observed, [(2., status)])
+        return event['passed']
+
+    assert score(detections)
+    assert not score([(1.24, 1.28), (1.49, 1.54)])
+    assert not score(detections, 5)
+    vehicle[25, 4] = 1
+    assert not score(detections)
+
+
+def test_one_measurement_cannot_validate_two_cars_or_repeated_timestamp():
+    from rmul_avoidance_report import observations
+    obs = {'t': 1., 'frame': 'odom', 'xy': [[1., 0.]]}
+    rows = {'tf': [[1., 2., 3., np.pi/2]], 'tracks': [[1.04, obs], [1.05, obs]]}
+    cars = [np.array([[1., 2., 4.]]), np.array([[1., 2.3, 4.]])]
+    matches, good, total = observations(rows, cars, .5, 2.)
+    assert matches == [[(1., 1.04)], []]
+    assert good == total == 1

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Run one seeded RMUL floor circuit on an already running debug-console simulation."""
+import argparse
+import json
+import math
+from pathlib import Path
+import random
+import shutil
+import time
+from urllib.request import urlopen
+
+import rclpy
+from geometry_msgs.msg import Twist, TwistStamped
+from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import Odometry
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import Imu
+from std_msgs.msg import String
+from tf2_msgs.msg import TFMessage
+
+from rmul_avoidance_report import evaluate
+
+ROOT = Path(__file__).resolve().parents[2]
+# Sample goals on the floor, retaining both tunnel approaches and a trip
+# through the central aisle. Do not park on stairs or in a tunnel.
+REGIONS = [
+    (1.05, 1.92, 3.00, 3.53), (5.52, 5.92, 2.68, 3.14),
+    (5.56, 5.95, 5.75, 6.38), (6.27, 6.95, .94, 1.16),
+    (10.64, 11.38, .95, 1.22), (10.68, 11.60, 5.79, 6.08),
+    (5.50, 5.95, 7.07, 7.53), (1.43, 2.02, 7.23, 7.53)
+]
+
+
+def circuit(seed):
+    rng = random.Random(seed)
+    points = [(round(rng.uniform(a, b), 2), round(rng.uniform(c, d), 2))
+              for a, b, c, d in REGIONS]
+    if rng.choice([True, False]):
+        points.reverse()
+    return points + [(1.275, 4.425)]
+
+
+def check_simulation():
+    with urlopen('http://127.0.0.1:8765/api/launch/status', timeout=5) as request:
+        status = json.load(request)
+    config = status.get('config', {})
+    expected = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
+                    robot_model='dongshao', dongshao_mode='normal', dynamic_obstacles=True,
+                    rviz=True, gazebo_gui=False, behavior=True, behavior_tree='test_rmul_avoidance',
+                    localization_mode='lio', localization_frontend='zlio', backend_enabled=True,
+                    localization_backend='zloc_backend', backend_optimization='prior',
+                    planner_frontend='yastar', planner_backend='minimum_snap', controller='minco_mpc')
+    if status.get('state') != 'running' or any(config.get(k) != v for k, v in expected.items()):
+        raise RuntimeError('Start RMUL dynamic avoidance in the debug console with RViz only')
+    return config
+
+
+def sec(stamp):
+    return stamp.sec + stamp.nanosec * 1.e-9
+
+
+class Circuit(Node):
+    def __init__(self, stream):
+        super().__init__('rmul_circuit', namespace='/red_standard_robot1',
+                         parameter_overrides=[Parameter('use_sim_time', value=True)])
+        self.stream = stream
+        self.action = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.wz = self.gimbal = 0.
+        self.received = set()
+        self.create_subscription(Imu, 'chassis_imu', self.imu, qos_profile_sensor_data)
+        self.create_subscription(TwistStamped, 'gimbal_yaw_rate', self.rate, qos_profile_sensor_data)
+        recording = QoSProfile(depth=300, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(TFMessage, 'tf', self.tf, recording)
+        self.create_subscription(Odometry, 'chassis_odometry_gt', self.ground_truth, recording)
+        self.create_subscription(String, 'dynamic_tracks',
+                                 lambda m: self.save('tracks', self.now(), json.loads(m.data)),
+                                 recording)
+        for topic, label in [('cmd_vel_before_avoidance', 'raw'), ('cmd_vel_nav_fake', 'safe')]:
+            self.create_subscription(Twist, topic,
+                                     lambda m, k=label: self.save(k, self.now(), m.linear.x, m.linear.y),
+                                     qos_profile_sensor_data)
+
+    def now(self):
+        return self.get_clock().now().nanoseconds * 1.e-9
+
+    def save(self, key, stamp, *values):
+        self.received.add(key)
+        print(json.dumps([key, round(stamp, 6), *values], separators=(',', ':')), file=self.stream)
+
+    def imu(self, msg):
+        self.wz = msg.angular_velocity.z
+
+    def rate(self, msg):
+        self.gimbal = msg.twist.angular.z
+
+    def tf(self, msg):
+        for tf in msg.transforms:
+            if tf.child_frame_id == 'odom' and tf.header.frame_id == 'map':
+                p, q = tf.transform.translation, tf.transform.rotation
+                yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
+                self.save('tf', sec(tf.header.stamp), p.x, p.y, yaw)
+
+    def ground_truth(self, msg):
+        p, q, v = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist
+        heading = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
+        self.save('gt', sec(msg.header.stamp), p.x, p.y, heading, math.hypot(v.linear.x, v.linear.y),
+                  v.angular.z, self.wz, self.gimbal)
+
+    def wait(self, seconds, condition=lambda: False):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not condition():
+            rclpy.spin_once(self, timeout_sec=.04)
+        return condition()
+
+    def ready(self):
+        return (self.now() > 0 and self.received >= {'tf', 'gt', 'tracks'}
+                and abs(self.wz - 8.) < .35 and abs(self.gimbal + math.radians(150)) < .15)
+
+    def navigate(self, x, y):
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x, goal.pose.pose.position.y = x, y
+        goal.pose.pose.orientation.w = 1.
+        self.save('goal', self.now(), x, y)
+        pending = self.action.send_goal_async(goal)
+        if not self.wait(6., pending.done) or not pending.result().accepted:
+            raise RuntimeError('Navigation goal was not accepted')
+        handle = pending.result()
+        result = handle.get_result_async()
+        deadline = self.now() + 24.
+        try:
+            self.wait(65., lambda: result.done() or self.now() >= deadline)
+        finally:
+            if not result.done():
+                self.wait(3., handle.cancel_goal_async().done)
+                self.wait(3., result.done)
+        status = result.result().status if result.done() else 0
+        self.save('result', self.now(), status)
+        print(f'{self.now():.2f}s goal ({x}, {y}) status {status}', flush=True)
+        self.wait(.30)
+        return status == 4
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--seed', type=int, required=True)
+    args = parser.parse_args()
+    points = circuit(args.seed)
+    config = check_simulation()
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / 'config.json').write_text(json.dumps(config, indent=2))
+    (args.output / 'route.json').write_text(json.dumps(dict(seed=args.seed, points=points)))
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    with (args.output / 'obs.jsonl').open('w', buffering=1) as stream:
+        node = Circuit(stream)
+        try:
+            if not node.action.wait_for_server(timeout_sec=35) or not node.wait(35., node.ready):
+                raise RuntimeError('No fresh simulation with the requested rotation rates')
+            node.wait(1.2)
+            print('seed', args.seed, 'route', points, flush=True)
+            for point in points:
+                if not node.navigate(*point):
+                    break
+            node.wait(1.)
+            for i in range(1, 6):
+                name = f'random_obstacle_legacy_{i}.csv'
+                shutil.copyfile(ROOT / '.sim_run/obstacles' / name, args.output / name)
+        finally:
+            node.destroy_node()
+            rclpy.shutdown()
+    report = evaluate(args.output)
+    (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+    events = report.pop('events')
+    print(report, 'passed', sum(e['passed'] for e in events), '/', len(events))
+    if report['arrived'] != len(points) or len(set(report['tunnels'])) != 2:
+        raise SystemExit('Incomplete circuit')
+
+
+if __name__ == '__main__':
+    main()

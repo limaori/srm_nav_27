@@ -1,7 +1,9 @@
 """Planar LiDAR obstacle processing. All live coordinates are in odom."""
+from dataclasses import dataclass
 import math
 import numpy as np
 from scipy import ndimage
+from scipy.optimize import linear_sum_assignment
 
 
 class FloorMap:
@@ -28,7 +30,7 @@ class FloorMap:
 
 def detect(xyz, position, field):
     """Group fresh above-ground returns and fit the visible face of a chassis."""
-    valid = np.isfinite(xyz).all(axis=1) & (xyz[:, 2] > .065) & (xyz[:, 2] < .35)
+    valid = np.isfinite(xyz).all(axis=1) & (xyz[:, 2] > .065) & (xyz[:, 2] < .39)
     xy = xyz[valid, :2]
     delta = xy - position
     radius2 = np.sum(delta * delta, axis=1)
@@ -65,29 +67,211 @@ def detect(xyz, position, field):
     return centres
 
 
-def protect(command, position, obstacles, field):
-    """Choose the smallest safe change to the requested translational velocity."""
+@dataclass
+class Track:
+    uid: int
+    stamp: float
+    centre: np.ndarray
+    velocity: np.ndarray
+    hits: int = 1
+    # Preserve the recent direction during braking and the first frames
+    # of a reversal, when a single velocity estimate is least reliable.
+    axis: np.ndarray = None
+    cruise: float = 0.
+
+    def forecast(self, now):
+        # No indefinite extrapolation through occlusions or a reversal.
+        dt = min(.56, max(0., now - self.stamp))
+        return self.centre + self.velocity * dt
+
+    def update(self, stamp, measured):
+        dt = stamp - self.stamp
+        error = measured - self.forecast(stamp)
+        # Alpha-beta filter. Weight new observations more after a turn.
+        self.centre = measured - .18 * error
+        beta = .56 if self.hits < 3 or np.linalg.norm(error) > .12 else .29
+        if dt > .24:
+            # The predicted side of a turn is ambiguous across a blind
+            # sector. Reacquire from the measurement without a velocity kick.
+            self.centre = measured
+            self.velocity *= .20
+            self.cruise *= .7
+        else:
+            self.velocity += beta * error / max(.04, dt)
+        self.velocity *= min(1., 3.5 / max(.01, np.linalg.norm(self.velocity)))
+        speed = np.linalg.norm(self.velocity)
+        self.cruise = max(speed, self.cruise * math.exp(-dt / 1.2))
+        if speed > 1.35:
+            axis = self.velocity / speed
+            if self.axis is not None:
+                if self.axis @ axis < 0.:
+                    axis = -axis
+                axis = self.axis * .75 + axis * .25
+            self.axis = axis / np.linalg.norm(axis)
+        self.stamp = stamp
+        self.hits += 1
+
+    def confidence(self, now):
+        return min(1., self.hits / 4.) * max(0., 1. - (now - self.stamp) / .55)
+
+
+class Tracker:
+    """Associate odom observations once per acquisition, independent of ROS time jitter."""
+
+    def __init__(self):
+        self.tracks = []
+        self.uid = 0
+        self.stamp = -math.inf
+
+    def update(self, stamp, measured):
+        if stamp <= self.stamp:
+            return
+        self.stamp = stamp
+        self.tracks = [tr for tr in self.tracks
+                       if stamp - tr.stamp < (1.12 if tr.hits >= 3 else .20)]
+        used = set()
+        if self.tracks and measured:
+            predicted = np.stack([tr.forecast(stamp) for tr in self.tracks])
+            dist = np.linalg.norm(predicted[:, None, :] - measured, axis=2)
+            # A vehicle that braked while occluded may be closer to the
+            # last observation than to the extrapolation. Prefer recent
+            # matches, but avoid creating a second track at a reversal.
+            last = np.stack([tr.centre for tr in self.tracks])
+            age = np.array([stamp - tr.stamp for tr in self.tracks])[:, None]
+            dist = np.minimum(dist, np.linalg.norm(last[:, None, :] - measured, axis=2) + .13)
+            dist[dist > np.minimum(1.32, .26 + 2.7 * age)] = 1.e3
+            dist += .42 * age
+            for i, j in zip(*linear_sum_assignment(dist)):
+                if dist[i, j] < 1.e3:
+                    self.tracks[i].update(stamp, measured[j])
+                    used.add(j)
+        for j, centre in enumerate(measured):
+            if j not in used:
+                self.uid += 1
+                self.tracks.append(Track(self.uid, stamp, centre, np.zeros(2)))
+
+
+# Short, acceleration-limited rollouts. Steering a translational velocity is
+# independent of the chassis/gimbal yaw on the omni drive.
+_TIMES = np.arange(.05, .81, .05)
+_ANGLES = np.radians([0, 15, -15, 30, -30, 45, -45, 60, -60, 75, -75,
+                      90, -90, 105, -105, 120, -120, 145, -145, 180])
+_AXES = np.column_stack((np.cos(_ANGLES), np.sin(_ANGLES)))
+
+
+def rollout(candidates, velocity):
+    """Displacement at each horizon sample, allowing for braking and command lag."""
+    change = candidates - velocity
+    limit = np.where(change @ velocity < 0., 4.9, 8.)
+    ramp = np.maximum(.04, np.linalg.norm(change, axis=1) / limit)[:, None]
+    moving = np.maximum(0., _TIMES - .045)
+    accelerating = np.minimum(moving, ramp)
+    integral = moving - accelerating + .5 * accelerating**2 / ramp
+    return velocity * _TIMES[:, None] + change[:, None, :] * integral[:, :, None]
+
+
+def turn_risk(paths, nearby, measured, now):
+    """Soft cost for entering a fast track's swept lane during deceleration."""
+    risk = np.zeros(len(paths))
+    for tr, centre in zip(nearby, measured):
+        if tr.axis is None or tr.cruise < 1.5 or np.linalg.norm(centre) > 4.8:
+            continue
+        # A long-lived direction is more useful than the instantaneous
+        # velocity near a turnaround. Penalize both ends of the lane.
+        offset = paths - centre
+        along = np.abs(offset @ tr.axis)
+        lateral = np.abs(offset @ np.array([-tr.axis[1], tr.axis[0]]))
+        extent = tr.cruise * (_TIMES + min(.75, now - tr.stamp)) + .35
+        gap = np.hypot(lateral, np.maximum(0., along - extent))
+        penalty = np.maximum(0., 1.02 - gap)
+        weight = max(.10, 1. - max(0., now - tr.stamp - .16) / .75)
+        risk = np.maximum(risk, weight * (4. * penalty.max(axis=1) + 6. * penalty.mean(axis=1)))
+    return risk
+
+
+def protect(command, position, tracks, field, now, velocity, previous):
+    """Check time-aligned predicted separations and choose a feasible local velocity."""
     speed = np.linalg.norm(command)
-    if speed < .03 or not obstacles:
+    if speed < .03:
         return command
-    rel = np.array(obstacles) - position
+    # A tilted, rotating scanner leaves a temporary blind sector. Bound
+    # stopping distance even if the last track just expired.
+    if speed > 1.70:
+        command = command * (1.70 / speed)
+        speed = 1.70
+    nearby = [tr for tr in tracks if np.linalg.norm(tr.centre - position) < 4.8]
+    if not nearby:
+        return command
     direction = command / speed
-    along = rel @ direction
-    cross = np.abs(rel @ np.array([-direction[1], direction[0]]))
-    if not np.any((along > -.1) & (along < 1.0 + .65 * speed) & (cross < 1.05)):
+    measured = np.array([tr.centre - position for tr in nearby])
+    # sensor_scan is stamped at end of scan. A moving cluster represents
+    # an earlier instant within the sweep, even before transport latency.
+    centres = np.array([tr.forecast(now + .035) - position for tr in nearby])
+    confidence = np.array([tr.confidence(now) for tr in nearby])
+    velocities = np.array([tr.velocity for tr in nearby])
+    # Unconfirmed/old observations retain hard occupancy and have a shorter lead.
+    lead = np.minimum(_TIMES[:, None], .14 + .58 * confidence)
+    future = centres + velocities * lead[:, :, None]
+    nominal = rollout(command[None, :], velocity)[0]
+    # A tilted scanner can lose sight of a moving chassis for nearly a
+    # second. Bound closing speed when driving into the unobserved sector.
+    unseen = np.array([tr.hits >= 3 and now - tr.stamp > .16 for tr in nearby])
+    if np.any(unseen):
+        blind = np.minimum(np.linalg.norm(nominal[:, None, :] - centres[unseen], axis=-1),
+                           np.linalg.norm(nominal[:, None, :] - measured[unseen], axis=-1))
+        if blind.min() < 1.6 and speed > .80:
+            speed = .80
+            command = direction * speed
+            nominal = rollout(command[None, :], velocity)[0]
+    if (not any(tr.cruise > 1.5 and np.linalg.norm(p) < 3.6 + 2.*(now - tr.stamp)
+                for tr, p in zip(nearby, measured)) and
+            np.linalg.norm(nominal[:, None, :] - future, axis=-1).min() > 1.60 and
+            np.linalg.norm(nominal[:, None, :] - measured, axis=-1).min() > 1.45 and
+            np.linalg.norm(centres, axis=1).min() > 1.65):
         return command
-    turns = np.radians([0, 25, -25, 45, -45, 65, -65, 85, -85, 100, -100])
-    axes = np.column_stack((np.cos(turns), np.sin(turns)))
-    axes = axes @ np.array([[direction[0], direction[1]], [-direction[1], direction[0]]])
-    candidates = axes * min(speed, 1.35)
-    steps = np.arange(.05, .71, .05)
-    paths = candidates[:, None, :] * steps[None, :, None]
-    wall = field.clearance(position + paths).min(axis=1)
-    gap = np.linalg.norm(paths[:, :, None, :] - rel, axis=-1).min(axis=(1, 2))
-    end_gap = np.linalg.norm(paths[:, -1:, :] - rel, axis=-1).min(axis=1)
-    score = (axes @ direction + 2.3 * np.minimum(gap, 1.15)
-             + .9 * np.minimum(end_gap, 1.3) + np.minimum(wall, .65))
-    score[(wall < .44) | (gap < min(.90, np.linalg.norm(rel, axis=1).min() - .002))] = -np.inf
-    if np.isfinite(score).any():
-        return candidates[np.argmax(score)]
-    return np.zeros(2)
+
+    axes = _AXES @ np.array([[direction[0], direction[1]], [-direction[1], direction[0]]])
+    candidates = np.vstack([axes * min(speed, 1.55), axes * min(speed, 1.0),
+                            axes * min(speed, .50), [0., 0.]])
+    paths = rollout(candidates, velocity)
+    # Limit the static check to the distance needed to stop from each
+    # trial velocity. A safe lateral sidestep need not continue into a wall.
+    duration = .23 + np.linalg.norm(candidates, axis=1) / (2 * 4.9)
+    wall = field.clearance(position + paths)
+    wall = np.where(_TIMES <= duration[:, None] + .10, wall, np.inf).min(axis=1)
+    separation = np.linalg.norm(paths[:, :, None, :] - future, axis=-1)
+    margin = .96 + .25 * (1. - confidence) + .21 * _TIMES[:, None]
+    # Keep recent observations hard. Decay speculative overlap after the
+    # first few missed scans so two uncertain tracks cannot lock a corridor.
+    age = np.array([now - tr.stamp for tr in nearby])
+    weight = np.clip(1. - (age - .22) / .82, .08, 1.)
+    deficit = np.maximum(0., margin - separation) * weight
+    worst = deficit.max(axis=(1, 2))
+    # Use both minimum and sustained exposure: once the closest approach is
+    # unavoidable, still favour opening the gap instead of freezing in place.
+    cost = (16. * worst + 24. * deficit.max(axis=2).mean(axis=1)
+            + 2. * np.maximum(0., .53 - wall)
+            + .14 * np.linalg.norm(candidates - previous, axis=1)
+            + .42 * np.linalg.norm(candidates - command, axis=1)
+            - .70 * (candidates @ direction))
+    # Always check the latest measured footprint independently of velocity.
+    distance = np.linalg.norm(paths[:, :, None, :] - measured, axis=-1)
+    hard = np.minimum(.74, np.linalg.norm(measured, axis=1) - .015)
+    cost += 32. * np.maximum(0., hard - distance[:, :6]).max(axis=(1, 2))
+    # A receding car may brake, turn, or pass through a blind sector. Keep
+    # room to stop and prefer an offset over following in its wheel tracks.
+    shadow = np.maximum(0., 1.07 - distance) * weight
+    cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
+    cost += turn_risk(paths, nearby, measured, now)
+    if np.any(unseen):
+        # Expanding occupancy prevents committing to one extrapolation
+        # after the target brakes out of sight.
+        gap = np.minimum(distance[:, :, unseen], separation[:, :, unseen])
+        cost += 4. * (np.maximum(0., 1.18 - gap) * weight[unseen]).max(axis=(1, 2))
+    # Prefer a sidestep or braking to committing to the wrong side of an
+    # oncoming car. Reward separation at the moment of closest approach.
+    cost += 35. * (np.maximum(0., .90 - separation[:, :11]) * weight).max(axis=(1, 2))
+    cost[wall < min(.395, field.clearance(position) - .005)] = np.inf
+    if not np.isfinite(cost).any():
+        return np.zeros(2)
+    return candidates[cost.argmin()]
