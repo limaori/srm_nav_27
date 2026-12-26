@@ -9,6 +9,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 import yaml
 
+from rmul_recovery_report import aligned, trusted_projection
+
 
 def positions(table, times):
     return np.stack([np.interp(times, table[:, 0], table[:, k]) for k in (1, 2)], axis=-1)
@@ -107,10 +109,52 @@ def encounters(ego, vehicle, matches, results):
                                               not contact and distances[k] >= .65))
 
 
+def localization_audit(rows, start, end):
+    """Audit the circuit, including errors while the backend still reports a trusted pose."""
+    if not rows.get('odom'):  # Older circuit recordings did not include odometry.
+        return None
+    try:
+        poses = aligned(rows)
+    except ValueError:
+        return {'samples': 0}
+    poses = poses[(poses[:, 0] >= start) & (poses[:, 0] <= end)]
+    # Match the projection stamp, never the diagnostic's (delayed) receipt time.
+    states = {round(s[6], 6): s for s in rows['state'] if len(s) >= 7 and s[6] > 0.}
+    status = [states.get(round(t, 6)) for t in poses[:, 0]]
+    # OBS_DEGRADED still supplies a trusted pose. Keep its samples in the
+    # navigation audit, but separate them from continuous NORMAL tracking.
+    trusted = np.array([s is not None and s[4:6] == ['true', 'false'] for s in status], dtype=bool)
+    normal = np.array([s is not None and trusted_projection(s) for s in status], dtype=bool)
+
+    def summary(samples):
+        if not len(samples):
+            return {'samples': 0}
+        p95, peak = np.percentile(samples[:, 1:3], [95, 100], axis=0).round(4).tolist()
+        return dict(samples=len(samples), p95_m=p95[0], max_m=peak[0],
+                    p95_deg=p95[1], max_deg=peak[1],
+                    over_15cm=int(np.sum(samples[:, 1] > .15)))
+
+    audit = summary(poses)
+    audit['trusted'] = summary(poses[trusted])
+    audit['normal'] = summary(poses[normal])
+    audit['missing_state'] = status.count(None)
+    bad = np.flatnonzero(poses[:, 1] > .15)
+    if len(bad):
+        i = bad[0]
+        audit['first_over_15cm'] = dict(
+            elapsed_s=round(float(poses[i, 0]-start), 3),
+            status=status[i][1] if status[i] is not None else None, trusted=bool(trusted[i]))
+    return audit
+
+
 def motion_audit(rows, ego):
     """Check speed preservation and actual pitch independently of encounter scoring."""
     audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
+    if ego.shape[1] > 5:
+        audit['peak_world_yaw_rad_s'] = round(float(np.max(abs(ego[:, 5]))), 3)
     raw, safe = (np.asarray(rows[k]) for k in ('raw', 'safe'))
+    if len(safe):
+        audit['peak_command_mps'] = round(float(np.linalg.norm(safe[:, 1:3], axis=1).max()), 3)
     # Twist has no header. Only compare complete, ordered streams with
     # close receipt times. Never shift pairs to hide dropped messages.
     if len(raw) and len(raw) == len(safe) and np.max(abs(raw[:, 0] - safe[:, 0])) <= .045:
@@ -120,7 +164,7 @@ def motion_audit(rows, ego):
         # Include right-angle sidesteps despite floating-point sin/cos noise.
         dot = (raw[:, 1:3] * safe[:, 1:3]).sum(axis=1)
         reverse = moving & (before > 1e-6) & (dot <= 1e-8 * before * after)
-        audit.update(command_pairs=len(raw), peak_command_mps=round(float(after.max()), 3),
+        audit.update(command_pairs=len(raw),
                      steering_commands=int(np.sum(changed & moving)),
                      moving_commands=int(moving.sum()),
                      reverse_commands=int(reverse.sum()),
@@ -236,7 +280,8 @@ def evaluate(directory):
     with (directory / 'obs.jsonl').open() as stream:
         for line in stream:
             key, *values = json.loads(line)
-            if key in ('goal', 'result', 'gt', 'tf', 'tracks', 'raw', 'safe', 'pitch', 'passage'):
+            if key in ('goal', 'result', 'gt', 'tf', 'odom', 'state', 'tracks',
+                       'raw', 'safe', 'pitch', 'passage'):
                 rows[key].append(values)
     goals, results = rows['goal'], rows['result']
     if not goals or len(goals) != len(results):
@@ -271,6 +316,7 @@ def evaluate(directory):
                 tunnels=tunnels, measured=total, matched=good,
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
+                localization=localization_audit(rows, start, end),
                 motion=motion_audit(rows, ego), field=field_audit(rows, vehicles, start, end),
                 mobility=mobility_audit(ego, vehicles, goals, results),
                 events=events)

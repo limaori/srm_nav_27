@@ -10,7 +10,6 @@ import subprocess
 
 import rclpy
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
 from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
 from std_msgs.msg import String
@@ -60,7 +59,6 @@ def move_model(dx, dy, dyaw):
 class Recovery(Circuit):
     def __init__(self, stream):
         super().__init__(stream)
-        self.create_subscription(Odometry, 'odometry', self.odometry, qos_profile_sensor_data)
         self.create_subscription(MincoPathRequest, 'planning/follow_path',
                                  lambda m: self.save('request', self.now(), m.goal_epoch,
                                                      m.path_version), 50)
@@ -87,13 +85,6 @@ class Recovery(Circuit):
     def ground_truth(self, msg):
         super().ground_truth(msg)
         self.speed = math.hypot(msg.twist.twist.linear.x, msg.twist.twist.linear.y)
-
-    def odometry(self, msg):
-        if msg.header.frame_id != 'odom' or msg.child_frame_id != 'gimbal_yaw':
-            raise RuntimeError('Unexpected odometry frames')
-        p, q = msg.pose.pose.position, msg.pose.pose.orientation
-        yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
-        self.save('odom', sec(msg.header.stamp), p.x, p.y, yaw)
 
     def elapse(self, seconds):
         end = self.now() + seconds

@@ -82,6 +82,7 @@ class Circuit(Node):
         self.create_subscription(TwistStamped, 'gimbal_yaw_rate', self.rate, qos_profile_sensor_data)
         recording = QoSProfile(depth=300, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(TFMessage, 'tf', self.tf, recording)
+        self.create_subscription(Odometry, 'odometry', self.odometry, qos_profile_sensor_data)
         self.create_subscription(Odometry, 'chassis_odometry_gt', self.ground_truth, recording)
         self.create_subscription(JointState, 'joint_states', self.joints, recording)
         self.create_subscription(PassageState, 'passage/state', self.passage, recording)
@@ -139,6 +140,13 @@ class Circuit(Node):
                 p, q = tf.transform.translation, tf.transform.rotation
                 yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
                 self.save('tf', sec(tf.header.stamp), p.x, p.y, yaw)
+
+    def odometry(self, msg):
+        if msg.header.frame_id != 'odom' or msg.child_frame_id != 'gimbal_yaw':
+            raise RuntimeError('Unexpected odometry frames')
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
+        self.save('odom', sec(msg.header.stamp), p.x, p.y, yaw)
 
     def ground_truth(self, msg):
         p, q, v = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist

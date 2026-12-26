@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "SrmVelocitySystem.hh"
+#include "GimbalWorldRate.hh"
 
 #include <algorithm>
 #include <chrono>
@@ -74,6 +75,7 @@ class SrmVelocitySystemPrivate
   public: int64_t headingSampleNs{0};
   public: int64_t headingFeedbackPubNs{0};
   public: double headingIntegral{0.0};
+  public: double headingError{0.0};
   public: double gimbalLowerProgress{0.0};
   public: ignition::gazebo::Entity bigPitchJoint{ignition::gazebo::kNullEntity};
   public: ignition::gazebo::Entity smallPitchJoint{ignition::gazebo::kNullEntity};
@@ -107,6 +109,7 @@ class SrmVelocitySystemPrivate
     }
     if (!active) {
       headingAligned = false;
+      headingError = 0.0;
       headingIntegral = 0.0;
       lastReadyPublished = false;
       gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
@@ -122,6 +125,7 @@ class SrmVelocitySystemPrivate
       gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
     }
     const double error = std::remainder(activeReq.yaw - yaw, 2.0 * M_PI);
+    headingError = error;
     const bool newRequest = activeReq.request_id != headingRequestId;
     if (newRequest) {
       headingAligned = false;
@@ -250,6 +254,7 @@ class SrmVelocitySystemPrivate
   /// 点云因此真的在转，Point-LIO 天然"感知到"这个自转。
   public: double gimbalSpinRate{0.0};
   public: bool gimbalWorldRate{false};
+  public: GimbalWorldRate worldYaw;
   public: double spinTrim{0.0};
 
   /// \brief 是否已经打过一次"云台自转已启用"的日志。
@@ -801,6 +806,7 @@ void SrmVelocitySystem::PreUpdate(
   }
 
   auto &drive = *this->dataPtr;
+  const double dt = std::chrono::duration<double>(_info.dt).count();
   if (drive.articulated)
   {
     // Hold the last posture across stale heading packets. Only an explicit
@@ -823,6 +829,12 @@ void SrmVelocitySystem::PreUpdate(
         _ecm.SetComponentData<JointVelocityCmd>(joint, {0.0});
         _ecm.SetComponentData<JointPositionReset>(joint, {0.0});
         return true;
+      }
+      if (joint == drive.gimbalJoint && drive.gimbalWorldRate) {
+        const double velocity = drive.worldYaw.align(
+          error, drive.lowering ? drive.headingError : 0.0, angularVel.Z(), dt);
+        _ecm.SetComponentData<JointVelocityCmd>(joint, {velocity});
+        return std::abs(error) < 0.002 && std::abs(velocity) < 0.08;
       }
       const double velocity = std::clamp(40.0 * error, -4.0, 4.0);
       _ecm.SetComponentData<JointVelocityCmd>(joint, {velocity});
@@ -863,7 +875,7 @@ void SrmVelocitySystem::PreUpdate(
     // In world-rate mode the motor compensates measured chassis yaw, including
     // the spin-up ramp. The passage servo above always has priority.
     if (applyGimbal && drive.gimbalWorldRate) {
-      gimbalRate = std::clamp(gimbalRate - angularVel.Z(), -12.0, 12.0);
+      gimbalRate = drive.worldYaw.spin(gimbalRate, angularVel.Z(), dt);
     }
     auto *jointVelCmd =
         _ecm.Component<ignition::gazebo::components::JointVelocityCmd>(

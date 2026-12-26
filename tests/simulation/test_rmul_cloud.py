@@ -68,6 +68,28 @@ def test_preserve_speed_including_blind_sector_and_full_speed_turns():
                 assert abs(safe[1]) > .5
 
 
+def test_localization_audit_matches_projection_stamp_and_includes_trusted_errors():
+    from rmul_avoidance_report import localization_audit
+    rows = dict(gt=[[0., 0., 0., 0.], [5., 5., 0., 0.]],
+                odom=[[t, t, 0., 0.] for t in range(1, 6)],
+                tf=[[t, dx, 0., 0.] for t, dx in enumerate([8., .20, .5, .04, 8.], 1)],
+                state=[[3.2, 'NORMAL', 0, 0, 'true', 'false', 2.000000001],
+                       [3.3, 'SUSPECT', 0, 1, 'false', 'true', 3.]])
+    audit = localization_audit(rows, 1.5, 4.)
+    assert audit['samples'] == 3 and audit['missing_state'] == 1
+    assert audit['max_m'] == .5 and audit['over_15cm'] == 2
+    assert audit['trusted']['samples'] == audit['trusted']['over_15cm'] == 1
+    assert audit['trusted']['max_m'] == .20
+    assert audit['first_over_15cm'] == dict(elapsed_s=.5, status='NORMAL', trusted=True)
+    rows['state'].append([4.1, 'OBS_DEGRADED', 0, 2, 'true', 'false', 4.])
+    audit = localization_audit(rows, 1.5, 4.)
+    assert audit['trusted']['samples'] == 2 and audit['normal']['samples'] == 1
+    rows['tf'] = []
+    assert localization_audit(rows, 1.5, 4.) == {'samples': 0}
+    del rows['odom']
+    assert localization_audit(rows, 1.5, 4.) is None
+
+
 def test_motion_audit_separates_guard_stops_from_speed_changes():
     from rmul_avoidance_report import motion_audit
     rows = dict(raw=[[0., 3., 0.], [.1, 1., 0.], [.2, 2., 0.]],
@@ -80,7 +102,9 @@ def test_motion_audit_separates_guard_stops_from_speed_changes():
     assert audit['command_pairs'] == 3
     assert audit['zeroed_commands'] == audit['speed_changes'] == 1
     rows['safe'].pop()
-    assert 'command_pairs' not in motion_audit(rows, ego)
+    unmatched = motion_audit(rows, ego)
+    assert 'command_pairs' not in unmatched and 'speed_changes' not in unmatched
+    assert unmatched['peak_command_mps'] == 3.
 
 
 def test_tracking_permutation_occlusion_and_expiry():
