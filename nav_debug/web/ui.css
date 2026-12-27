@@ -828,6 +828,105 @@ code {
 #detailBody .outline {
   margin: 4px 4px 4px 0;
 }
+.passageTool {
+  padding-bottom: 18px;
+}
+.passageControls,
+.passageActions {
+  gap: 9px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.passageControls label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.passageControls select {
+  min-width: 220px;
+  padding: 7px 8px;
+  border: 1px solid #d3dee7;
+  border-radius: 5px;
+  background: #fff;
+}
+.passageCanvas {
+  display: block;
+  width: 100%;
+  height: min(65vh, 640px);
+  min-height: 390px;
+  border: 1px solid #c9d8e2;
+  border-radius: 8px;
+  background: #dbe5eb;
+  cursor: crosshair;
+  touch-action: none;
+}
+.passageLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin: 10px 0 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.passageLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.passageLegendBox,
+.passageLegendLine {
+  display: inline-block;
+  width: 18px;
+  height: 12px;
+}
+.passageLegendBox {
+  border: 2px solid;
+}
+.passageLegendPosture {
+  border-color: #128bd2;
+  background: rgba(18, 139, 210, 0.14);
+}
+.passageLegendPortal {
+  border-color: #ff651d;
+  background: rgba(255, 101, 29, 0.28);
+}
+.passageLegendLine {
+  height: 0;
+  border-top: 3px dashed #0a9960;
+}
+.passageStatus {
+  margin: 10px 0;
+  padding: 9px 11px;
+  border-radius: 6px;
+  color: #173d52;
+  background: #eef6fa;
+  font-weight: 600;
+}
+.passageHoles {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0;
+}
+.passageHoleRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fbfdfe;
+}
+.passageHoleRow span {
+  flex: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.passageOverwrite {
+  color: var(--muted);
+  font-size: 12px;
+}
 .wide {
   display: block;
   width: 100%;

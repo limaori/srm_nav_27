@@ -25,6 +25,7 @@ const tools = [
   ['地图：轨迹对比', 'overlay', 'plot_bag_trajectory · plot_bags_overview', '地图'],
   ['地图：点云稳定性', 'cloud', 'capture_gimbal_cloud_rotation', '地图'],
   ['地图：代价地图', 'cost', 'diag_costmap', '地图'],
+  ['地图：洞位标注', 'passage', '在地图上标注洞中心和通道方向，生成 passage_profile.yaml', '地图'],
   ['地图：先验区分度', 'sc', 'check_sc_separability', '地图'],
   ['系统性能：CPU / 内存', 'resources', 'system_monitor', '系统性能'],
   ['系统性能：包信息 / 导出', 'data', '回放时间、话题与诊断样本', '系统性能'],
@@ -1079,6 +1080,18 @@ function csv(name, head, rows) {
 }
 const $tools = $('toolContent');
 const add = (html) => $tools.insertAdjacentHTML('beforeend', html);
+const passageAnnotator = {
+  maps: [],
+  map: null,
+  geometry: null,
+  raster: null,
+  holes: [],
+  current: [],
+  lastClick: null,
+  view: null,
+  drag: null,
+  moved: false,
+};
 const toolGroups = [...new Set(tools.map(([, , , group]) => group))];
 $('toolNav').innerHTML = toolGroups
   .map((group) => {
@@ -1171,6 +1184,497 @@ function showTool(id) {
   if (tool !== id) $tools.plotSession = null;
   refreshPlots($tools, () => renderTool(id));
 }
+
+function passageRadians(degrees) {
+  return degrees * Math.PI / 180;
+}
+
+function passageAngle(a, b) {
+  let degrees = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+  return (degrees + 180) % 360 - 180;
+}
+
+function passageWorldToMapLocal(x, y) {
+  const m = passageAnnotator.map;
+  const [ox, oy, yaw] = m.origin;
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const dx = x - ox, dy = y - oy;
+  return [(c * dx + s * dy) / m.resolution, (-s * dx + c * dy) / m.resolution];
+}
+
+// Convert raster cell coordinates (u, v) to map metres. The resolution is
+// applied here exactly once. Keeping the unit in the function name avoids
+// mixing cell coordinates with metre offsets in the canvas code.
+function passageMapCellToWorld(u, v) {
+  const m = passageAnnotator.map;
+  const [ox, oy, yaw] = m.origin;
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  return [ox + m.resolution * (c * u - s * v), oy + m.resolution * (s * u + c * v)];
+}
+
+function passageMapCorners() {
+  const m = passageAnnotator.map;
+  return [[0, 0], [m.width, 0], [m.width, m.height], [0, m.height]]
+    .map(([u, v]) => passageMapCellToWorld(u, v));
+}
+
+function passageResetView() {
+  const canvasEl = $('passageCanvas');
+  if (!canvasEl || !passageAnnotator.map) return;
+  const corners = passageMapCorners();
+  const minX = Math.min(...corners.map((p) => p[0])), maxX = Math.max(...corners.map((p) => p[0]));
+  const minY = Math.min(...corners.map((p) => p[1])), maxY = Math.max(...corners.map((p) => p[1]));
+  passageAnnotator.view = {
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    scale: Math.max(0.2, Math.min(
+      900,
+      (Math.max(1, canvasEl.clientWidth - 36)) / Math.max(0.1, maxX - minX),
+      (Math.max(1, canvasEl.clientHeight - 36)) / Math.max(0.1, maxY - minY),
+    )),
+  };
+  passageDraw();
+}
+
+function passageCanvasWorld(px, py) {
+  const canvasEl = $('passageCanvas');
+  const view = passageAnnotator.view;
+  return [view.cx + (px - canvasEl.clientWidth / 2) / view.scale,
+    view.cy - (py - canvasEl.clientHeight / 2) / view.scale];
+}
+
+function passageCanvasMapLocal(px, py) {
+  const m = passageAnnotator.map;
+  const view = passageAnnotator.view;
+  const topLeft = passageMapCellToWorld(0, m.height);
+  const [tx, ty] = passageWorldCanvas(topLeft);
+  const dx = (px - tx) / view.scale;
+  const dy = (py - ty) / view.scale;
+  const [, , yaw] = m.origin;
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const imageX = c * dx - s * dy;
+  const imageY = s * dx + c * dy;
+  return [imageX / m.resolution, m.height - imageY / m.resolution];
+}
+
+function passageCanvasMapWorld(px, py) {
+  const [u, v] = passageCanvasMapLocal(px, py);
+  return passageMapCellToWorld(u, v);
+}
+
+function passageCanvasPoint(event) {
+  const canvasEl = $('passageCanvas');
+  const rect = canvasEl.getBoundingClientRect();
+  return [event.clientX - rect.left - canvasEl.clientLeft,
+    event.clientY - rect.top - canvasEl.clientTop];
+}
+
+function passageWorldCanvas(world) {
+  const canvasEl = $('passageCanvas'), view = passageAnnotator.view;
+  return [canvasEl.clientWidth / 2 + (world[0] - view.cx) * view.scale,
+    canvasEl.clientHeight / 2 - (world[1] - view.cy) * view.scale];
+}
+
+function passageGeometry() {
+  return passageAnnotator.geometry || {
+    length: 2.5,
+    half_width: 0.385,
+    model_half_width: 0.35,
+    static_half_width: 0.385,
+    wall_begin: 0.38856,
+    wall_end: 2.11144,
+    portal_begin: 1.075,
+    portal_end: 1.425,
+    portal_center: 1.25,
+  };
+}
+
+function passageLocalPoint(hole, along, lateral = 0) {
+  const geometry = passageGeometry();
+  const theta = passageRadians(hole.angle);
+  const dx = Math.cos(theta), dy = Math.sin(theta);
+  const nx = -dy, ny = dx;
+  const offset = along - geometry.portal_center;
+  return [hole.x + offset * dx + lateral * nx, hole.y + offset * dy + lateral * ny];
+}
+
+function passageRectangle(hole, begin, end, halfWidth) {
+  return [
+    passageLocalPoint(hole, begin, -halfWidth),
+    passageLocalPoint(hole, end, -halfWidth),
+    passageLocalPoint(hole, end, halfWidth),
+    passageLocalPoint(hole, begin, halfWidth),
+  ];
+}
+
+function passagePolygon(context, points, fill, stroke, width = 2, dash = []) {
+  const pixels = points.map((point) => passageWorldCanvas(point));
+  context.beginPath();
+  context.moveTo(pixels[0][0], pixels[0][1]);
+  for (let i = 1; i < pixels.length; i++) context.lineTo(pixels[i][0], pixels[i][1]);
+  context.closePath();
+  context.setLineDash(dash);
+  context.fillStyle = fill;
+  context.fill();
+  context.strokeStyle = stroke;
+  context.lineWidth = width;
+  context.stroke();
+  context.setLineDash([]);
+}
+
+function passageMakeRaster(map) {
+  const canvasEl = document.createElement('canvas');
+  canvasEl.width = map.width;
+  canvasEl.height = map.height;
+  const context = canvasEl.getContext('2d');
+  const pixels = context.createImageData(map.width, map.height);
+  const bytes = Uint8Array.from(atob(map.values_b64), (char) => char.charCodeAt(0));
+  for (let i = 0; i < bytes.length; i++) {
+    const value = map.negate ? 255 - bytes[i] : bytes[i];
+    const index = i * 4;
+    pixels.data[index] = value;
+    pixels.data[index + 1] = value;
+    pixels.data[index + 2] = value;
+    pixels.data[index + 3] = 255;
+  }
+  context.putImageData(pixels, 0, 0);
+  return canvasEl;
+}
+
+function passageLine(context, a, b, color, width = 2, dash = []) {
+  const [ax, ay] = passageWorldCanvas(a), [bx, by] = passageWorldCanvas(b);
+  context.beginPath();
+  context.setLineDash(dash);
+  context.moveTo(ax, ay);
+  context.lineTo(bx, by);
+  context.strokeStyle = color;
+  context.lineWidth = width;
+  context.stroke();
+  context.setLineDash([]);
+}
+
+function passageDot(context, point, color, radius = 5) {
+  const [x, y] = passageWorldCanvas(point);
+  context.beginPath();
+  context.arc(x, y, radius, 0, Math.PI * 2);
+  context.fillStyle = color;
+  context.fill();
+  context.strokeStyle = '#fff';
+  context.lineWidth = 2;
+  context.stroke();
+}
+
+function passageDraw() {
+  const canvasEl = $('passageCanvas'), map = passageAnnotator.map, view = passageAnnotator.view;
+  if (!canvasEl || !map || !view || !canvasEl.clientWidth || !canvasEl.clientHeight) return;
+  const ratio = Math.min(devicePixelRatio, 2);
+  if (canvasEl.width !== Math.round(canvasEl.clientWidth * ratio) ||
+      canvasEl.height !== Math.round(canvasEl.clientHeight * ratio)) {
+    canvasEl.width = Math.round(canvasEl.clientWidth * ratio);
+    canvasEl.height = Math.round(canvasEl.clientHeight * ratio);
+  }
+  const context = canvasEl.getContext('2d');
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, canvasEl.clientWidth, canvasEl.clientHeight);
+  context.fillStyle = '#dbe5eb';
+  context.fillRect(0, 0, canvasEl.clientWidth, canvasEl.clientHeight);
+  const [, , yaw] = map.origin;
+  const topLeft = passageMapCellToWorld(0, map.height);
+  const [tx, ty] = passageWorldCanvas(topLeft);
+  context.save();
+  context.translate(tx, ty);
+  context.rotate(-yaw);
+  context.scale(view.scale * map.resolution, view.scale * map.resolution);
+  context.imageSmoothingEnabled = false;
+  context.drawImage(passageAnnotator.raster, 0, 0);
+  context.restore();
+
+  const drawPassage = (hole, index, color = '#0a9960') => {
+    const geometry = passageGeometry();
+    const theta = passageRadians(hole.angle), dx = Math.cos(theta), dy = Math.sin(theta);
+    const center = [hole.x, hole.y];
+    const postureBox = passageRectangle(hole, geometry.wall_begin, geometry.wall_end, geometry.half_width);
+    const portalBox = passageRectangle(hole, geometry.portal_begin, geometry.portal_end, geometry.half_width);
+    passagePolygon(context, postureBox, 'rgba(18, 139, 210, 0.14)', '#128bd2', 2, [8, 5]);
+    passagePolygon(context, portalBox, 'rgba(255, 101, 29, 0.28)', '#ff651d', 2.5);
+    passageLine(context, passageLocalPoint(hole, 0), passageLocalPoint(hole, geometry.length),
+      color, 2.5, [8, 5]);
+    passageLine(context, passageLocalPoint(hole, geometry.portal_center - 0.08),
+      passageLocalPoint(hole, geometry.portal_center + 0.08), '#ff651d', 4);
+    passageDot(context, center, '#ff651d', 6);
+    const [labelX, labelY] = passageWorldCanvas(passageLocalPoint(hole, geometry.wall_begin, geometry.half_width + 0.06));
+    context.font = 'bold 13px system-ui';
+    context.fillStyle = '#173d52';
+    context.fillText(`洞 ${index + 1} · 过洞姿态区`, labelX, labelY);
+    const [portalLabelX, portalLabelY] = passageWorldCanvas(
+      passageLocalPoint(hole, geometry.portal_begin, -geometry.half_width - 0.08));
+    context.fillStyle = '#a6400d';
+    context.fillText('洞口', portalLabelX, portalLabelY);
+    const [angleLabelX, angleLabelY] = passageWorldCanvas(
+      passageLocalPoint(hole, geometry.length, 0.04));
+    context.fillStyle = '#08704a';
+    context.fillText(`${hole.angle.toFixed(1)}° 中线`, angleLabelX, angleLabelY);
+    if (hole.a) passageDot(context, hole.a, '#8b4cc5', 4);
+    if (hole.b) passageDot(context, hole.b, '#8b4cc5', 4);
+  };
+  passageAnnotator.holes.forEach(drawPassage);
+  const current = passageAnnotator.current;
+  current.forEach((point, index) => passageDot(context, point, ['#ff651d', '#8b4cc5', '#8b4cc5'][index], 6));
+  for (let i = 1; i < current.length; i++) passageLine(context, current[i - 1], current[i], '#8b4cc5', 2, [5, 4]);
+  if (current.length === 3) {
+    const [x, y] = current[0], angle = passageAngle(current[1], current[2]);
+    drawPassage({x, y, angle, a: current[1], b: current[2]}, passageAnnotator.holes.length, '#0a9960');
+  }
+  const click = passageAnnotator.lastClick;
+  if (click) {
+    const [clickX, clickY] = passageWorldCanvas([click.x, click.y]);
+    const size = 11;
+    context.beginPath();
+    context.moveTo(clickX - size, clickY);
+    context.lineTo(clickX + size, clickY);
+    context.moveTo(clickX, clickY - size);
+    context.lineTo(clickX, clickY + size);
+    context.strokeStyle = click.inside ? '#e83e8c' : '#e03131';
+    context.lineWidth = 2.5;
+    context.setLineDash([]);
+    context.stroke();
+    const label = `map ${click.x.toFixed(2)}, ${click.y.toFixed(2)} · 栅格 ${click.u.toFixed(1)},${click.v.toFixed(1)}`;
+    const labelX = Math.max(8, Math.min(Math.max(8, canvasEl.clientWidth - 260), clickX + 14));
+    const labelY = Math.min(canvasEl.clientHeight - 8, Math.max(20, clickY - 12));
+    context.font = 'bold 12px system-ui';
+    context.fillStyle = click.inside ? '#9c2360' : '#a61e1e';
+    context.fillText(label, labelX, labelY);
+  }
+  context.fillStyle = '#173d52';
+  context.font = '12px system-ui';
+  context.fillText(`${map.name} · ${map.resolution.toFixed(3)} m/格 · 滚轮缩放，拖动平移`, 12, 20);
+}
+
+function passageStatus() {
+  const status = $('passageStatus');
+  if (!status) return;
+  let message;
+  if (!passageAnnotator.map) message = '请选择地图';
+  else if (passageAnnotator.current.length === 0) message = '请点击洞中心（橙色 C 点）';
+  else if (passageAnnotator.current.length === 1) message = '请沿通道中心线点击方向点 A';
+  else if (passageAnnotator.current.length === 2) message = '请沿通道中心线点击方向点 B';
+  else message = '洞位已计算，继续点击可标注下一个洞';
+  const click = passageAnnotator.lastClick;
+  status.textContent = click?.inside
+    ? `${message} · 最近点击 map X ${click.x.toFixed(3)} · Y ${click.y.toFixed(3)} · 栅格 ${click.u.toFixed(2)}, ${click.v.toFixed(2)}`
+    : message;
+}
+
+function passageRenderRows() {
+  const host = $('passageHoles');
+  if (!host) return;
+  host.innerHTML = passageAnnotator.holes.length
+    ? passageAnnotator.holes.map((hole, index) =>
+      `<div class="passageHoleRow"><b>洞 ${index + 1}</b><span>X ${hole.x.toFixed(3)} · Y ${hole.y.toFixed(3)} · 方向 ${hole.angle.toFixed(2)}°</span><button class="plain" data-passage-remove="${index}">删除</button></div>`).join('')
+    : '<div class="empty">还没有完成的洞位</div>';
+}
+
+function passageCapture(px, py) {
+  if (!passageAnnotator.map) return;
+  const [u, v] = passageCanvasMapLocal(px, py);
+  const world = passageMapCellToWorld(u, v);
+  // passageCanvasMapLocal returns pixel/cell coordinates. Compare them
+  // against the raster dimensions directly, without applying resolution a
+  // second time.
+  const epsilon = 1e-6;
+  const inside = u >= -epsilon && v >= -epsilon &&
+    u <= passageAnnotator.map.width + epsilon &&
+    v <= passageAnnotator.map.height + epsilon;
+  // Store the click in map coordinates. The feedback cross is redrawn from
+  // these coordinates after every zoom or pan, so it stays on the map layer.
+  passageAnnotator.lastClick = {u, v, inside, x: world[0], y: world[1]};
+  if (u < -epsilon || v < -epsilon ||
+      u > passageAnnotator.map.width + epsilon ||
+      v > passageAnnotator.map.height + epsilon) {
+    $('passageStatus').textContent = `点击点在地图范围外（map X ${world[0].toFixed(3)} · Y ${world[1].toFixed(3)} · 栅格 ${u.toFixed(2)}, ${v.toFixed(2)}），请重新点击`;
+    passageDraw();
+    return;
+  }
+  // A click exactly on the outer border can round to width/height.  Keep it
+  // inside the last cell so the generated profile uses the same floor-based
+  // raster check as calibrate_rmul_passages.py.
+  const cu = Math.min(passageAnnotator.map.width - epsilon, Math.max(0, u));
+  const cv = Math.min(passageAnnotator.map.height - epsilon, Math.max(0, v));
+  passageAnnotator.current.push(passageMapCellToWorld(cu, cv));
+  if (passageAnnotator.current.length === 3) {
+    const [center, a, b] = passageAnnotator.current;
+    passageAnnotator.holes.push({x: center[0], y: center[1], angle: passageAngle(a, b), a, b});
+    passageAnnotator.current = [];
+    passageRenderRows();
+  }
+  passageStatus();
+  passageDraw();
+}
+
+async function passageLoadMap(name) {
+  if (!name) return;
+  try {
+    const map = await apiJson('/api/passage/map?name=' + encodeURIComponent(name));
+    if (!$('passageCanvas')) return;
+    passageAnnotator.map = map;
+    passageAnnotator.geometry = map.geometry || null;
+    passageAnnotator.raster = passageMakeRaster(map);
+    passageAnnotator.current = [];
+    passageAnnotator.holes = [];
+    passageAnnotator.lastClick = null;
+    passageResetView();
+    passageRenderRows();
+    passageStatus();
+    const existing = $('passageExisting');
+    if (existing) existing.textContent = map.profile ? '该地图已有 passage_profile.yaml，保存时需勾选覆盖。' : '';
+  } catch (error) {
+    passageAnnotator.map = null;
+    passageAnnotator.raster = null;
+    $('passageStatus').textContent = error.message;
+  }
+}
+
+async function passageLoadMaps(select) {
+  try {
+    const result = await apiJson('/api/passage/maps');
+    if (!select.isConnected) return;
+    passageAnnotator.maps = result.maps || [];
+    select.replaceChildren(...passageAnnotator.maps.map((entry) =>
+      new Option(entry.name + (entry.profile ? ' · 已有标注' : ''), entry.name)));
+    if (!passageAnnotator.maps.length) {
+      select.add(new Option('没有可用的本地地图', ''));
+      $('passageStatus').textContent = '请先在调试台保存一张二维地图';
+      return;
+    }
+    await passageLoadMap(select.value);
+  } catch (error) {
+    if (!$('passageStatus')) return;
+    select.replaceChildren(new Option('读取地图失败', ''));
+    $('passageStatus').textContent = error.message;
+  }
+}
+
+function passagePage() {
+  add(`<div class="passageTool">
+    <p class="note">按顺序点击每个洞的三个点。第 1 点是洞中心 C，第 2、3 点是通道中心线上的 A、B。工具自动计算地图坐标和从地图 +X 逆时针的方向角，保存时只新增或更新 passage_profile.yaml，不修改原始 PGM。</p>
+    <div class="passageControls flex">
+      <label>地图 <select id="passageMapSelect"></select></label>
+      <button class="outline" id="passageReload">刷新地图</button>
+      <button class="outline" id="passageFit">全图</button>
+      <button class="outline" id="passageUndo">撤销当前点</button>
+      <button class="outline" id="passageReset">清空标注</button>
+    </div>
+    <div id="passageExisting" class="fieldHint"></div>
+    <div class="passageLegend" aria-label="洞位标注图例">
+      <span><i class="passageLegendBox passageLegendPosture"></i>过洞姿态区域（侧壁范围）</span>
+      <span><i class="passageLegendBox passageLegendPortal"></i>洞口区域（门洞截面）</span>
+      <span><i class="passageLegendLine"></i>通道中线</span>
+    </div>
+    <canvas id="passageCanvas" class="passageCanvas" aria-label="洞位标注地图"></canvas>
+    <div id="passageStatus" class="passageStatus" role="status">正在读取地图…</div>
+    <div id="passageHoles" class="passageHoles"></div>
+    <div class="passageActions flex">
+      <label class="passageOverwrite"><input type="checkbox" id="passageOverwrite"> 允许覆盖已有 passage_profile.yaml</label>
+      <button class="outline" id="passagePreview">下载当前预览图</button>
+      <button class="primary" id="passageSave">写入 passage_profile.yaml</button>
+    </div>
+  </div>`);
+  const canvasEl = $('passageCanvas'), select = $('passageMapSelect');
+  passageRenderRows();
+  passageStatus();
+  $('passageReload').onclick = () => passageLoadMaps(select);
+  select.onchange = () => passageLoadMap(select.value);
+  $('passageFit').onclick = passageResetView;
+  $('passageReset').onclick = () => {
+    passageAnnotator.current = [];
+    passageAnnotator.holes = [];
+    passageAnnotator.lastClick = null;
+    passageRenderRows();
+    passageStatus();
+    passageDraw();
+  };
+  $('passageUndo').onclick = () => {
+    if (passageAnnotator.current.length) passageAnnotator.current.pop();
+    else passageAnnotator.holes.pop();
+    passageRenderRows();
+    passageStatus();
+    passageDraw();
+  };
+  $('passageHoles').onclick = (event) => {
+    const button = event.target.closest('[data-passage-remove]');
+    if (!button) return;
+    passageAnnotator.holes.splice(+button.dataset.passageRemove, 1);
+    passageRenderRows();
+    passageDraw();
+  };
+  canvasEl.onwheel = (event) => {
+    if (!passageAnnotator.view) return;
+    event.preventDefault();
+    const [px, py] = passageCanvasPoint(event);
+    const before = passageCanvasMapWorld(px, py);
+    passageAnnotator.view.scale = Math.max(0.2, Math.min(900, passageAnnotator.view.scale * (event.deltaY < 0 ? 1.18 : 1 / 1.18)));
+    const after = passageCanvasMapWorld(px, py);
+    passageAnnotator.view.cx += before[0] - after[0];
+    passageAnnotator.view.cy += before[1] - after[1];
+    passageDraw();
+  };
+  canvasEl.onpointerdown = (event) => {
+    if (!passageAnnotator.view) return;
+    passageAnnotator.drag = [event.clientX, event.clientY, passageAnnotator.view.cx, passageAnnotator.view.cy];
+    passageAnnotator.moved = false;
+    canvasEl.setPointerCapture(event.pointerId);
+  };
+  canvasEl.onpointermove = (event) => {
+    if (!passageAnnotator.drag) return;
+    const dx = event.clientX - passageAnnotator.drag[0], dy = event.clientY - passageAnnotator.drag[1];
+    if (Math.hypot(dx, dy) > 3) passageAnnotator.moved = true;
+    if (!passageAnnotator.moved) return;
+    passageAnnotator.view.cx = passageAnnotator.drag[2] - dx / passageAnnotator.view.scale;
+    passageAnnotator.view.cy = passageAnnotator.drag[3] + dy / passageAnnotator.view.scale;
+    passageDraw();
+  };
+  canvasEl.onpointerup = (event) => {
+    if (passageAnnotator.drag && !passageAnnotator.moved) {
+      const [px, py] = passageCanvasPoint(event);
+      passageCapture(px, py);
+    }
+    passageAnnotator.drag = null;
+  };
+  canvasEl.onpointercancel = () => { passageAnnotator.drag = null; };
+  $('passagePreview').onclick = () => {
+    const link = document.createElement('a');
+    link.download = `${passageAnnotator.map?.name || 'map'}_passage_preview.png`;
+    link.href = canvasEl.toDataURL('image/png');
+    link.click();
+  };
+  $('passageSave').onclick = async () => {
+    if (!passageAnnotator.map || !passageAnnotator.holes.length) {
+      $('passageStatus').textContent = '请先完成至少一个洞的三点标注';
+      return;
+    }
+    const button = $('passageSave');
+    button.disabled = true;
+    try {
+      const result = await apiJson('/api/passage/profile', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          map: passageAnnotator.map.name,
+          overwrite: $('passageOverwrite').checked,
+          holes: passageAnnotator.holes.map(({x, y, angle}) => ({x, y, angle})),
+        }),
+      });
+      $('passageStatus').textContent = `已写入 ${result.file}。启动实车导航时会自动发现这份配置。`;
+      $('passageExisting').textContent = '该地图已有 passage_profile.yaml。再次保存需要勾选覆盖。';
+    } catch (error) {
+      $('passageStatus').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  passageLoadMaps(select);
+}
+
 function renderTool(id) {
   tool = id;
   all('[data-tool]').forEach((b) => {
@@ -1182,7 +1686,9 @@ function renderTool(id) {
   const [label, , source] = tools.find((x) => x[1] === id);
   $tools.innerHTML = `<div class="flex toolsTitle"><div><h2>${label}</h2><small>${source}</small></div><button class="plain" id="back">返回工作台 →</button></div>`;
   $('back').onclick = () => setPage('desk');
-  if (id === 'speed') {
+  if (id === 'passage') {
+    passagePage();
+  } else if (id === 'speed') {
     const keys = speedKeys();
     if (!keys.length) return add(blank('该包没有可用速度话题'));
     add(
