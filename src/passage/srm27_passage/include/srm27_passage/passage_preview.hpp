@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 
+#include "srm27_minco_interfaces/msg/passage_heading.hpp"
 #include "srm27_passage/passage.hpp"
 
 namespace srm27_passage
@@ -155,7 +156,8 @@ inline bool passageHeadingReady(
 {
   constexpr double kPi = 3.14159265358979323846;
   return target_requested && feedback_ready &&
-         std::abs(std::remainder(yaw - target_yaw, 2.0 * kPi)) <= 0.06;
+         std::abs(std::remainder(yaw - target_yaw, 2.0 * kPi)) <=
+         srm27_minco_interfaces::msg::PassageHeading::YAW_TOLERANCE_RAD;
 }
 
 // Do not begin the protocol-driven chassis turn while the vehicle still has

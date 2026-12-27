@@ -14,6 +14,7 @@
 
 #include "SrmVelocitySystem.hh"
 #include "GimbalWorldRate.hh"
+#include "PassageAlignment.hh"
 
 #include <algorithm>
 #include <chrono>
@@ -138,9 +139,7 @@ class SrmVelocitySystemPrivate
       // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
       headingIntegral = std::clamp(headingIntegral + 2.5 * error * dt, -0.50, 0.50);
     }
-    // 首次到位需完成减旋。保持阶段验证当前与短时预测角差，避免坡上转速抖动反复刹停。
-    headingAligned = std::abs(error) < 0.05 &&
-      (std::abs(yawRate) < 0.16 || (headingAligned && std::abs(error - yawRate * 0.1) < 0.05));
+    headingAligned = passageHeadingAligned(error, yawRate, headingAligned);
     const bool gimbalLowered = articulated ? (wantLower && atPassagePose) : gimbalLowerProgress >= 0.99;
     const bool ready = headingAligned && (!wantLower || gimbalLowered);
     // 用剩余角度和底盘的制动能力限制转速，在入洞前收敛。实际驱动力矩

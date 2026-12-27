@@ -1,10 +1,26 @@
 // Copyright 2026 SRM
 // SPDX-License-Identifier: Apache-2.0
 #include "GimbalWorldRate.hh"
+#include "PassageAlignment.hh"
 
 #include <gtest/gtest.h>
 
 using srm27::gazebo::systems::GimbalWorldRate;
+
+TEST(PassageAlignment, TenDegreesStillRequiresSlowingAndChecksPredictedError)
+{
+  using srm27::gazebo::systems::passageHeadingAligned;
+  constexpr double deg = M_PI / 180.0;
+  for (const double sign : {-1.0, 1.0}) {
+    EXPECT_TRUE(passageHeadingAligned(sign * 10.0 * deg, 0.0, false));
+    EXPECT_FALSE(passageHeadingAligned(sign * 10.01 * deg, 0.0, true));
+    EXPECT_FALSE(passageHeadingAligned(sign * 9.0 * deg, sign * 0.16, false));
+    EXPECT_TRUE(passageHeadingAligned(sign * 9.0 * deg, sign * 0.2, true));
+    EXPECT_FALSE(passageHeadingAligned(sign * 9.0 * deg, -sign * 0.2, true));
+    GimbalWorldRate servo;
+    EXPECT_DOUBLE_EQ(servo.align(0.0, sign * 9.0 * deg, 0.0, 1.0 / 300.0), 0.0);
+  }
+}
 
 TEST(GimbalWorldRate, SmoothHandoffToPassageAndBack)
 {

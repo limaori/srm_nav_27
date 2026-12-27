@@ -261,6 +261,20 @@ TEST(PassagePreview, HoldFeedbackCannotAuthorizeOppositeDirection)
   EXPECT_TRUE(passageHeadingReady(true, true, -0.049, 0.0));
 }
 
+TEST(PassagePreview, HeadingToleranceIncludesTenDegreesInEitherDirection)
+{
+  using srm27_passage::passageHeadingReady;
+  constexpr double deg = 3.14159265358979323846 / 180.0;
+  for (const double sign : {-1.0, 1.0}) {
+    EXPECT_TRUE(passageHeadingReady(true, true, sign * 10.0 * deg, 0.0));
+    EXPECT_FALSE(passageHeadingReady(true, true, sign * 10.01 * deg, 0.0));
+    EXPECT_TRUE(passageHeadingReady(true, true, sign * 175.0 * deg, -sign * 176.0 * deg));
+    EXPECT_FALSE(passageHeadingReady(true, true, sign * 174.0 * deg, -sign * 175.0 * deg));
+    EXPECT_FALSE(passageHeadingReady(true, false, sign * 9.0 * deg, 0.0));
+    EXPECT_FALSE(passageHeadingReady(false, true, sign * 9.0 * deg, 0.0));
+  }
+}
+
 TEST(PassagePreview, WaitsForChassisToStopBeforeStartingProtocolTurn)
 {
   EXPECT_FALSE(passageTurnMayBegin(0.13, 0.0));

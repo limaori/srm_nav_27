@@ -130,6 +130,22 @@ def main():
                 pump(0.25)
                 assert frames[-1][3:] == (2, 0.0), frames[-1]
                 print('PASS BUSY/ALIGNED/READY feedback with speed publication disabled, traverse -> HOLD')
+                for sign in (-1, 1):
+                    yaw = request.yaw + sign * math.radians(9.99)
+                    status = 1
+                    pump(0.25)
+                    assert not feedback[-1].aligned and not feedback[-1].ready
+                    assert frames[-1][3] == 1, '上位机容差内仍须等底盘到位'
+                    status = 3
+                    pump(0.25)
+                    assert feedback[-1].ready and frames[-1][3:] == (2, 0.0), frames[-1]
+                    yaw = request.yaw + sign * math.radians(10.01)
+                    pump(0.25)
+                    assert not feedback[-1].aligned and not feedback[-1].ready
+                    assert frames[-1][3] == 1, '超出 10° 应恢复对齐'
+                print('PASS +/-10° map yaw check gates both READY and HOLD without bypassing firmware')
+                yaw = request.yaw
+                pump(0.25)
                 send_request = False
                 pump(0.3)
                 assert frames[-1] == (0, 0, 0, 2, 0), frames[-1]

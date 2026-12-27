@@ -103,6 +103,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_gimbal_world_rate test/test_gimbal_world_rate.cpp)
   target_include_directories(test_gimbal_world_rate PRIVATE plugins/srm_velocity_system)
+  target_link_libraries(test_gimbal_world_rate ${srm27_minco_interfaces_TARGETS})
   find_package(ament_lint_auto REQUIRED)
   list(APPEND AMENT_LINT_AUTO_EXCLUDE
     ament_cmake_copyright

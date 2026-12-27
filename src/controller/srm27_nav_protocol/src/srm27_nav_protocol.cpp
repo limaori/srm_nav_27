@@ -28,6 +28,8 @@ namespace srm27_nav_protocol
 namespace
 {
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kPassageYawTolerance =
+  srm27_minco_interfaces::msg::PassageHeading::YAW_TOLERANCE_RAD;
 
 // 把角度折算到 (-π, π]。
 // 关节角在 ±π 处会整圈跳变，直接下发会让 TF 跳一整圈、yaw 差分出尖峰，
@@ -1106,7 +1108,7 @@ void Srm27NavProtocolNode::fillPassageCommand(SendRobotCmdData & frame)
     std::abs(wrapToPi(passage_heading_.yaw - passage_state_.target_yaw)) <= 0.001;
   const bool aligned = passage_feedback_flag_ >= 2 &&
     std::chrono::duration<double>(steady_now - passage_feedback_received_).count() <= 0.18 &&
-    std::abs(passage_yaw_error_) <= 2.0 * kPi / 180.0;
+    std::abs(passage_yaw_error_) <= kPassageYawTolerance;
   frame.passage_flag = traversing && aligned ? PASSAGE_HOLD : PASSAGE_ALIGN;
   frame.yaw_delta = frame.passage_flag == PASSAGE_ALIGN ? static_cast<float>(passage_yaw_error_) : 0.0F;
   // 过洞转向只由底盘航向 PID 负责，避免与普通 wz 指令重复叠加。
@@ -1127,7 +1129,7 @@ void Srm27NavProtocolNode::publishPassageFeedback(uint8_t flag)
   srm27_minco_interfaces::msg::PassageHeadingFeedback feedback;
   feedback.stamp = now();
   feedback.request_id = passage_heading_.request_id;
-  feedback.aligned = active && flag >= 2 && std::abs(passage_yaw_error_) <= 2.0 * kPi / 180.0;
+  feedback.aligned = active && flag >= 2 && std::abs(passage_yaw_error_) <= kPassageYawTolerance;
   feedback.gimbal_lowered = active && flag == 3;
   feedback.ready = feedback.aligned && feedback.gimbal_lowered;
   feedback.yaw_rate_command = 0.0;  // 航向闭环在下位机执行，上位机没有额外角速度指令。
