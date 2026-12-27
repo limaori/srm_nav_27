@@ -1,0 +1,24 @@
+run,requested_dx,requested_dy,requested_yaw_deg,coordinated_reset,goal_x,goal_y,passed,recovered,disturbance_source,turn_within_tolerance,measured_step_m,measured_turn_deg,injected,epochs,first_frozen_s,first_lost_s,first_trusted_s,stable_from_s,first_new_trajectory_s,moving_again_s,first_command_s,plan_before_command,final_status,safe_hold,freezes,last_2s_max_m,last_2s_max_deg,goal_error_m,final_goal_error_m,goal_result_s,received_goals,imu_gap_count,max_imu_gap_s,imu_restored
+ucAuto1,-0.22534,-0.37205,-3.40292,False,,,True,True,odometry,True,0.425,-3.41,True,0,1.33,,1.816,1.8,,,,,NORMAL,True,1,0.017,0.099,,,,0,,,
+ucButton1,-0.35177,-0.29954,4.96316,False,,,True,True,odometry,True,0.477,4.96,True,0,1.456,,1.908,1.894,,,,,NORMAL,True,1,0.0212,0.099,,,,0,,,
+ucManual1,0.45,-0.45,8.0,False,,,False,False,model,False,0.638,10.56,True,0,,,,0.666,,,,,NORMAL,True,0,0.0217,0.112,,,,0,,,
+ucManual2,0.47,-0.88,-6.0,False,,,True,True,model,True,0.998,-5.03,True,0,0.126,,1.272,1.266,,,,,NORMAL,True,1,0.0128,0.131,,,,0,,,
+ucManual3,-0.82,0.89,6.0,False,,,True,True,model,False,1.21,11.21,True,0,1.636,,2.442,2.426,,,,,NORMAL,True,1,0.0263,0.192,,,,0,,,
+ucManual4,0.6,-0.5,5.0,True,,,True,True,model,False,0.781,9.32,True,0 1,0.088,0.088,0.596,0.586,,,,,NORMAL,True,1,0.018,0.171,,,,0,,,
+ucMoving1,0.45,-0.3,5.0,False,7.95,5.7,False,False,model,True,0.57,5.5,True,0,,,,0.176,,,,,NORMAL,True,0,0.0178,0.052,0.2828,0.2672,2.104,1,,,
+ucMoving2,0.3,-0.9,8.0,False,8.1,5.65,False,True,model,True,0.973,9.66,True,0,1.246,,1.976,1.966,2.034,2.16,2.042,True,NORMAL,True,1,0.0221,0.056,0.3176,0.3073,2.986,1,,,
+ucMoving3,0.65,-0.85,-6.0,False,9.25,4.1,False,False,model,False,1.103,-3.42,True,0 1,0.086,0.81,,,,,,,LOST,True,1,2.5735,0.554,5.3114,5.31,2.162,1,,,
+ucMoving4,0.65,-0.85,-6.0,False,9.25,4.1,False,True,model,False,1.107,-2.5,True,0,1.676,,2.394,2.386,2.448,2.56,2.462,True,NORMAL,True,1,0.0161,0.164,0.2871,0.2531,4.462,1,,,
+ucMoving5,0.7,-0.7,6.0,False,9.25,1.6,False,False,model,True,1.028,7.71,True,0,,,,0.326,,,,,NORMAL,True,0,0.0184,0.062,0.0976,0.0346,5.302,1,,,
+ucMoving6,0.3,-0.98,5.0,False,9.25,1.6,True,True,model,False,1.053,12.03,True,0,1.508,,2.236,2.226,2.298,2.42,2.308,True,NORMAL,True,1,0.0161,0.068,0.084,0.0426,6.652,1,,,
+ucManual5,0.6,-0.5,5.0,True,,,True,True,model,True,0.782,5.53,True,0 1,0.098,0.098,1.014,0.996,,,,,NORMAL,True,1,0.0235,0.073,,,,0,,,
+ucMoving7,0.5,-1.05,4.0,False,9.25,1.6,True,True,model,False,1.195,6.82,True,0,1.304,,1.984,1.976,2.038,2.16,2.042,True,NORMAL,True,1,0.0177,0.088,0.1268,0.1055,8.354,1,,,
+ucManual6,0.2,-1.35,0.0,False,,,True,True,model,True,1.367,1.0,True,0,1.408,,1.796,1.786,,,,,NORMAL,True,1,0.0169,0.135,,,,0,,,
+ucNegative,0.45,-0.1,70.0,True,,,False,False,model,True,0.462,70.27,True,0 1,0.102,0.102,,,,,,,LOST,True,1,0.5153,69.8,,,,0,,,
+ucGap1,0.0,0.0,0.0,False,,,False,False,imu_gap,True,0.0,0.0,True,0 1,0.276,0.276,,,,,,,LOST,True,1,0.0456,164.545,,,,0,7,0.25,True
+ucGap2,0.0,0.0,0.0,False,,,False,False,imu_gap,True,0.0,0.0,True,0 1,0.28,0.28,,,,,,,LOST,True,1,0.0163,164.464,,,,0,7,0.25,True
+ucGap3,0.0,0.0,0.0,False,,,True,True,imu_gap,True,0.0,0.0,True,0 1,0.274,0.274,3.7,3.68,,,,,NORMAL,True,1,0.0181,0.108,,,,0,7,0.25,True
+ucGap4,0.0,0.0,0.0,False,9.25,1.6,True,True,imu_gap,True,0.0,0.0,True,1 2,0.256,0.256,3.628,3.62,3.698,3.824,3.708,True,NORMAL,True,1,0.0164,0.124,0.0437,0.0185,10.442,1,5,0.25,True
+ucGap6,0.0,0.0,0.0,False,,,True,True,imu_gap,True,0.0,0.0,True,0 1,0.278,0.278,3.716,3.694,,,,,NORMAL,True,1,0.0131,0.133,,,,0,7,0.25,True
+ucGap5,0.0,0.0,0.0,False,9.25,1.6,True,True,imu_gap,True,0.0,0.0,True,1 2,0.268,0.268,3.71,3.7,3.768,3.894,3.776,True,NORMAL,True,1,0.0171,0.093,0.0875,0.045,11.422,1,5,0.25,True
+ucNegative2,0.45,-0.1,70.0,True,,,False,False,model,False,0.461,75.28,True,0 1,0.086,0.086,,,,,,,LOST,True,1,0.4848,69.73,,,,0,,,
