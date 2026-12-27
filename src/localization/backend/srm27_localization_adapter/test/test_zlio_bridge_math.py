@@ -50,6 +50,7 @@ from zlio_bridge import (  # noqa: E402
     _Rigid,
     _clip_below,
     _epoch_anchor,
+    _gap_rate_agreement,
     _imu_gap_yaw,
     _joint_gap_motion,
     _quat_inverse,
@@ -354,6 +355,12 @@ class _AnchorScope:
     def _imu_gap_motion(self, first_stamp):
         return ZlioBridge._imu_gap_motion(self, first_stamp)
 
+    def _chassis_gap_motion(self, first_stamp):
+        return ZlioBridge._chassis_gap_motion(self, first_stamp)
+
+    def _checked_gap_motion(self, first_stamp, candidate, note):
+        return ZlioBridge._checked_gap_motion(self, first_stamp, candidate, note)
+
 
 def _anchor_scope(**overrides):
     """复现 bag real_zloc_1127_222212 的换代：末帧在 0 s，首帧在 2.0 s。"""
@@ -371,6 +378,8 @@ def _anchor_scope(**overrides):
         epoch_anchor_imu_topic="livox/imu",
         epoch_anchor_imu_gap_max=0.25,
         imu_samples=deque(),
+        chassis_samples=deque(),
+        joint_rates=deque(),
         imu_gap_frames=0,
         anchor_on_epoch_change=True,
         _lookup_joint=lambda stamp: None,
@@ -380,6 +389,44 @@ def _anchor_scope(**overrides):
 
 
 FIRST_STAMP = Time(nanoseconds=2_000_000_000)
+
+
+def test_sparse_front_imu_matches_encoders_at_acquisition_time():
+    # The gimbal stops 10 ms into one 250 ms hole. Connecting the two
+    # front samples linearly mis-estimates the integrated angle by > 8 deg.
+    stop = FIRST_STAMP.nanoseconds
+    body = _imu_ramp(8., 2., start_ns=0)
+    joint = [(t, -8. - (2.6 if t < 1_260_000_000 else 0.)) for t, _ in body]
+    front = [(t, v+8.) for t, v in joint if t % 250_000_000 == 0]
+    delta = -2.6*1.2575
+    assert abs(_imu_gap_yaw(front, 0, stop)[0] - delta) > math.radians(8.)
+    assert _gap_rate_agreement(front, body, joint, 0, stop, delta)
+    assert not _gap_rate_agreement(front, body, joint, 0, stop, delta+.2)
+    assert not _gap_rate_agreement(front, body, joint[30:], 0, stop, delta)
+    assert not _gap_rate_agreement(front[2:], body, joint, 0, stop, delta)
+    wrong = [(t, v+(.4 if i % 2 else -.4)) for i, (t, v) in enumerate(front)]
+    assert not _gap_rate_agreement(wrong, body, joint, 0, stop, delta)
+
+
+def test_spinning_epoch_needs_independent_agreement_for_large_yaw():
+    # In 2 s the chassis turns more than twice, the gimbal turns -165 degrees.
+    yaw = math.radians(-165.)
+    first_raw = _Rigid()
+    for error, missing, expect in ((3., False, True), (14., False, False),
+                                   (0., True, False)):
+        chassis = _imu_ramp(8., 2., start_ns=0)
+        scope = _anchor_scope(
+            mount=MOUNT, imu_samples=deque(_imu_ramp((yaw+math.radians(error))/2, 2.,
+                                                      step_s=.25, start_ns=0)),
+            chassis_samples=deque(v for v in chassis if not missing or v[0] > 200_000_000),
+            _lookup_joint=lambda stamp: _yaw_motion(16.-yaw if stamp.nanoseconds else 0.))
+        previous = scope.t_off * scope.last_raw
+        ZlioBridge._anchor(scope, 1, first_raw, FIRST_STAMP)
+        motion = MOUNT.inverse() * _yaw_motion(yaw) * MOUNT if expect else _Rigid()
+        expected = previous * motion
+        assert angle_between(scope.t_off, expected) < 1.e-7
+        assert max(abs(a-b) for a, b in zip(scope.t_off.t, expected.t)) < 1.e-8
+        assert ("src=chassis+joint+imu" in scope.events[-1][1]) == expect
 
 
 def test_tilted_imu_gap_uses_mount_axis_and_lever_arm():

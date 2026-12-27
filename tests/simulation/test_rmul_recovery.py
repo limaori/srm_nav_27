@@ -89,6 +89,10 @@ def test_moving_action_requires_replanned_version_before_motion_and_trusted_arri
     rows['control'] = [[1.36, {'planning_result': 'localization_hold'}]]
     rows['traj'] = [[2.20, 1, 101, 2.19]]
     rows['safe'] = [[2.21, 1., 0.]]
+    assert not evaluate(rows)['passed']  # success without physical movement
+    rows['gt'][46][4] = .4
+    assert not evaluate(rows | {'safe': []})['passed']
+    assert not evaluate(rows | {'goal': rows['goal'] * 2})['passed']
     report = evaluate(rows)
     assert report['passed'] and report['goal_error_m'] == 0.
     rows['safe'][0][0] = 2.18
@@ -117,6 +121,25 @@ def test_normal_tracking_does_not_count_as_recovery():
     rows = recording()
     for v in rows['state']:
         v[1:6] = ['NORMAL', 0, 0, 'true', 'false']
+    assert not evaluate(rows)['passed']
+
+
+def test_imu_interruption_requires_actual_gap_automatic_epoch_and_rate_restoration():
+    rows = recording()
+    rows['inject'] = [[1., 0., 0., 0.]]
+    rows['imu_gap'] = [[1.]]
+    rows['imu_restore'] = [[1.5]]
+    rows['input_imu'] = [[i*.005] for i in range(1004) if not 210 < i < 260]
+    report = evaluate(rows)
+    assert report['passed'] and report['imu_restored']
+    assert report['first_lost_s'] == .3
+    assert report['max_imu_gap_s'] == .25 and report['imu_gap_count'] == 1
+    assert report['disturbance_source'] == 'imu_gap'
+    assert not evaluate(rows | {'reset': [[1.4]]})['passed']
+    assert not evaluate(rows | {'input_imu': rows['input_imu'][:300]})['passed']
+    assert not evaluate(rows | {'input_imu': [[i*.005] for i in range(1001)]})['passed']
+    for state in rows['state']:
+        state[2] = 0
     assert not evaluate(rows)['passed']
 
 

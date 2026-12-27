@@ -662,6 +662,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
             bridge["sim_disturbance_auto"] = os.environ.get("SRM27_SIM_DISTURBANCE_AUTO") == "1"
 
         if _as_bool(settings.get("arena_recovery_enabled", "false")):
+            if bridge is not None:
+                bridge["sim_epoch_chassis_imu"] = True
             guard = _find_node_section(config, "imu_saturation_guard")
             zlio = _find_node_section(config, "zlio")
             if guard is not None and zlio is not None:

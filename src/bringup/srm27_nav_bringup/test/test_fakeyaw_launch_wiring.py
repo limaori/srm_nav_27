@@ -907,6 +907,7 @@ def _check_rmul_recovery(module, scene, bundle):
         assert controller["FollowPath"]["passage"]["approach_radius"] == 1.5
         guard = controller["FollowPath"].get("localization_guard", {})
         enabled = initial_only == "false"
+        assert bridge.get("sim_epoch_chassis_imu", False) is enabled
         assert params["imu_saturation_guard"]["ros__parameters"].get(
             "report_saturation_variance", False) is enabled
         assert params["zlio"]["ros__parameters"].get("use_guard_accel_variance", False) is enabled

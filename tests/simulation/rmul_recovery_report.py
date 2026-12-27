@@ -1,4 +1,4 @@
-"""Score RMUL recovery from recorded messages, independently of the estimator."""
+"""Score arena recovery from recorded messages, independently of the estimator."""
 from collections import defaultdict
 import json
 from math import degrees, hypot, remainder, tau
@@ -56,8 +56,39 @@ def odometry_step(rows):
     return start, hypot(u[i], v[i]), turn, bool(applied)
 
 
+def nominal_imu_rate(samples):
+    """Allow the 4/6 ms tick alternation of a 200 Hz sensor on a 2 ms simulator."""
+    if len(samples) < 40:
+        return False
+    dt = np.diff(samples)
+    return bool(np.all(dt > 0) and dt.max() < .035 and .0045 <= dt.mean() <= .0055)
+
+
+def imu_interruption(rows):
+    """Measure the first actual missing input interval and check the return to 200 Hz."""
+    request = rows['imu_gap'][0][0]
+    restored = rows['imu_restore'][0][0] if rows['imu_restore'] else None
+    stamps = np.array([s[0] for s in rows['input_imu']])
+    intervals = np.diff(stamps)
+    gaps = np.flatnonzero((stamps[:-1] >= request-.02) & (intervals > .10)
+                          & (stamps[:-1] <= (restored or request+6.)))
+    begin = float(stamps[gaps[0]]) if len(gaps) else request
+    before = stamps[(stamps >= request-.45) & (stamps < request)]
+    after = stamps[stamps >= restored] if restored is not None else np.array([])
+
+    # The 200 Hz IMU can have up to three newer samples than the 50 Hz truth.
+    resumed = bool(nominal_imu_rate(after[-100:]) and abs(rows['gt'][-1][0]-after[-1]) < .15)
+    valid = bool(len(gaps) and nominal_imu_rate(before) and resumed and not rows['reset'])
+    return begin, valid, dict(imu_gap_count=len(gaps), imu_restored=resumed,
+                              max_imu_gap_s=round(float(intervals[gaps].max()), 4)
+                              if len(gaps) else None)
+
+
 def disturbance(rows):
     """Measure the actual step while compensating for ongoing velocity and yaw rate."""
+    if rows.get('imu_gap'):
+        start, applied, _ = imu_interruption(rows)
+        return start, 0., 0., applied
     if rows.get('console'):
         return odometry_step(rows)
     start, dx, dy, yaw = rows['inject'][0]
@@ -130,7 +161,8 @@ def evaluate(rows):
     good_tail = (stable is not None and poses[-1, 0]-stable >= 2.
                  and rows['gt'][-1][0]-poses[-1, 0] < .25 and states[-1][1] == 'NORMAL')
     resolved = bool(intervals) and all(end is not None for _, end in intervals)
-    reset_ok = not rows['reset'] or (lost is not None and states[-1][2] > rows['state'][0][2])
+    need_epoch = rows['reset'] or rows.get('imu_gap')
+    reset_ok = not need_epoch or (lost is not None and states[-1][2] > rows['state'][0][2])
     safe_hold = (all(v[4:6] == ['false', 'true'] for v in frozen)
                  and not any(hypot(u, v) > .001 for t, u, v in rows['safe']
                              for begin, end in intervals if begin+.08 < t < (end or float('inf'))))
@@ -161,9 +193,20 @@ def evaluate(rows):
         return None if t is None else round(float(t-t0), 3)
     resumed = next((t for t, x, y, a, speed, *_ in rows['gt'] if command is not None
                     and command < t <= (result_time or float('inf')) and speed > .25), None)
+    # A successful action alone does not demonstrate closed-loop recovery.
+    # The original goal must remain active until we observe motion on a new plan.
+    if goal:
+        plan_ok &= (len(goal) == 1 and new_plan is not None and command is not None
+                    and resumed is not None and result_time is not None
+                    and new_plan <= command < resumed <= result_time)
     recovered = bool(applied and resolved and good_tail and reset_ok and safe_hold)
+    source = 'odometry' if rows.get('console') else 'model'
+    details = {}
+    if rows.get('imu_gap'):
+        source = 'imu_gap'
+        details = imu_interruption(rows)[2]
     return dict(passed=bool(recovered and arrived and plan_ok), recovered=recovered,
-                disturbance_source='odometry' if rows.get('console') else 'model',
+                disturbance_source=source, **details,
                 requested_delta=rows['inject'][0][1:],
                 turn_within_tolerance=abs(remainder(turned-rows['inject'][0][3], 360.)) <= 2.,
                 measured_step_m=round(moved, 3), measured_turn_deg=round(turned, 2),

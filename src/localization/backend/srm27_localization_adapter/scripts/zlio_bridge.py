@@ -181,7 +181,7 @@ from rclpy.qos import (
 )
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from sensor_msgs.msg import Imu, PointCloud2, PointField
+from sensor_msgs.msg import Imu, JointState, PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import UInt32, UInt64
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -474,6 +474,34 @@ def _epoch_anchor(t_off, last_raw, first_raw, gap_motion=None):
     return t_off * last_raw * motion * first_raw.inverse()
 
 
+def _gap_rate_agreement(front, chassis, joint, start, stop, delta):
+    """前置陀螺稀疏时，在其真实采样时刻核对底盘和关节角速度之和。
+
+    先用完整的编码器速度积分验证两端关节角。再按前置 IMU 时刻采样，
+    避免把急停发生的整个缺口当成匀减速。绝对残差积分不允许正负抵消。
+    """
+    if not joint or not chassis or stop <= start:
+        return False
+    angle = 0.
+    for series in (joint, chassis):
+        yaw, gap = _imu_gap_yaw(series, start, stop)
+        if yaw is None or gap > .035:
+            return False
+        angle += yaw
+    if not math.isfinite(angle) or abs(math.remainder(angle - delta, 2*math.pi)) > math.radians(4):
+        return False
+    samples = np.asarray([(t, wz) for t, wz in front if start <= t <= stop])
+    if len(samples) < 4:
+        return False
+    times, rates = samples.T
+    if np.diff(np.r_[start, times, stop]).max() > 250_000_000:
+        return False
+    residual = rates.astype(float)
+    for series in (chassis, joint):
+        stamps, values = np.asarray(series).T
+        residual -= np.interp(times, stamps, values)
+    return bool(np.trapz(abs(residual), (times-times[0])*1.e-9) <= math.radians(8))
+
 
 class ZlioBridge(Node):
     """把 ZLIO 的 `FrontendFrame` 改写成 `registered_scan` + `lidar_odometry`。
@@ -536,6 +564,7 @@ class ZlioBridge(Node):
         self.declare_parameter("epoch_anchor_imu_topic", "livox/imu")
         self.declare_parameter("epoch_anchor_imu_gap_max", 0.25)
         self.declare_parameter("epoch_anchor_imu_buffer_sec", 10.0)
+        self.declare_parameter("sim_epoch_chassis_imu", False)
         self.declare_parameter("epoch_topic", "zlio_bridge/epoch")
         self.declare_parameter("warn_throttle_sec", 5.0)
         # 发散观测（2026-11-05 撞墙飞掉之后加的）：ZLIO 运行时**没有**加速度饱和检查、
@@ -719,6 +748,8 @@ class ZlioBridge(Node):
         self.last_raw_stamp = None
         self.last_stamp = None       # 上一帧已发布的时间戳（换代断流补偿用）
         self.imu_samples = deque()   # (stamp_ns, wz)：换代断流补偿的 IMU 积分源
+        self.chassis_samples = deque()
+        self.joint_rates = deque()
         self.imu_gap_frames = 0      # IMU 不覆盖/缺口过大，退回关节角的换代次数
         self._last_warn = {}
         self._offset_used_latest = False
@@ -760,6 +791,15 @@ class ZlioBridge(Node):
         if self.epoch_anchor_imu_topic:
             self.create_subscription(
                 Imu, self.epoch_anchor_imu_topic, self._on_imu, qos_profile_sensor_data
+            )
+        if (self.backend_enabled and self.get_parameter("use_sim_time").value
+                and self.get_parameter("sim_epoch_chassis_imu").value
+                and self.ground_frame == "base_link" and self.base_frame == "gimbal_yaw"):
+            self.create_subscription(
+                Imu, "chassis_imu", self._on_chassis_imu, qos_profile_sensor_data
+            )
+            self.create_subscription(
+                JointState, "joint_states", self._on_joint_rate, qos_profile_sensor_data
             )
 
         # ---- backend 输入适配 ----
@@ -1177,6 +1217,61 @@ class ZlioBridge(Node):
         while self.imu_samples and self.imu_samples[0][0] < horizon:
             self.imu_samples.popleft()
 
+    def _on_chassis_imu(self, msg):
+        """仿真底盘 IMU 固定在 base_link，和前置雷达 IMU 独立。"""
+        self._store_rate(self.chassis_samples, msg.header.stamp, msg.angular_velocity.z)
+
+    def _on_joint_rate(self, msg):
+        try:
+            wz = msg.velocity[msg.name.index("gimbal_yaw_joint")]
+        except (ValueError, IndexError):
+            return
+        self._store_rate(self.joint_rates, msg.header.stamp, wz)
+
+    def _store_rate(self, samples, stamp, wz):
+        t = Time.from_msg(stamp).nanoseconds
+        if not math.isfinite(wz) or (samples and t <= samples[-1][0]):
+            return
+        samples.append((t, wz))
+        while samples[0][0] < t - self.epoch_anchor_imu_buffer_ns:
+            samples.popleft()
+
+    def _chassis_gap_motion(self, first_stamp):
+        """用底盘角速度积分和两端关节 TF 重建雷达绕云台轴的实际运动。"""
+        yaw, worst_gap = _imu_gap_yaw(
+            self.chassis_samples, self.last_stamp.nanoseconds, first_stamp.nanoseconds
+        )
+        if yaw is None or not math.isfinite(yaw) or worst_gap > .035:
+            return None
+        old = self._lookup_joint(self.last_stamp)
+        new = self._lookup_joint(first_stamp)
+        if old is None or new is None:
+            return None
+        return self.mount.inverse() * old * _yaw_motion(yaw) * new.inverse() * self.mount
+
+    def _checked_gap_motion(self, first_stamp, candidate, note):
+        """交叉核对前置 IMU 与底盘 IMU + 编码器，返回补偿、来源、说明及是否双路确认。"""
+        independent = self._chassis_gap_motion(first_stamp)
+        if independent is None:
+            return (candidate, "imu" if candidate is not None else None,
+                    note + "，底盘 IMU 或关节 TF 覆盖不足", False)
+        if candidate is None:
+            return independent, "chassis+joint", note, False
+        error = math.degrees(_rotation_angle(candidate.q, independent.q))
+        note += f"，底盘 IMU + 关节角差异 {error:.1f}°"
+        if error <= 8.0:
+            # 正常采样时优先使用原有前置 IMU 积分。采样稀疏时用底盘和编码器。
+            _, gap = _imu_gap_yaw(
+                self.imu_samples, self.last_stamp.nanoseconds, first_stamp.nanoseconds)
+            if gap <= .035:
+                return candidate, "imu+chassis+joint", note, True
+            return independent, "chassis+joint+imu", note, True
+        delta = _yaw_of((self.mount * independent * self.mount.inverse()).q)
+        if _gap_rate_agreement(self.imu_samples, self.chassis_samples, self.joint_rates,
+                               self.last_stamp.nanoseconds, first_stamp.nanoseconds, delta):
+            return independent, "chassis+joint+imu", note + "，同戳角速度一致", True
+        return candidate, "imu", note + "，同戳角速度未通过", False
+
     def _imu_gap_motion(self, first_stamp):
         """断流 `[last_stamp, first_stamp]` 期间雷达自身转动的 IMU 估计。
 
@@ -1228,7 +1323,13 @@ class ZlioBridge(Node):
             if self.epoch_anchor_gap_min <= gap_s <= self.epoch_anchor_gap_max:
                 candidate, note = self._imu_gap_motion(first_stamp)
                 source = "imu" if candidate is not None else None
-                if candidate is None:
+                # 快速对转时关节增量包含底盘自转，单用它会污染换代锚点。
+                # 大角度需要两条独立测量链一致，单路仍受原角度上限约束。
+                checked = False
+                if self.chassis_samples:
+                    candidate, source, note, checked = self._checked_gap_motion(
+                        first_stamp, candidate, note)
+                elif candidate is None:
                     self.imu_gap_frames += 1
                     joint_old = self._lookup_joint(self.last_stamp)
                     joint_new = self._lookup_joint(first_stamp)
@@ -1241,12 +1342,12 @@ class ZlioBridge(Node):
                         )
                 if candidate is not None:
                     angle_deg = math.degrees(_rotation_angle(candidate.q, (1.0, 0.0, 0.0, 0.0)))
-                    if angle_deg <= self.epoch_anchor_max_compensation_deg:
+                    if checked or angle_deg <= self.epoch_anchor_max_compensation_deg:
                         gap_motion = candidate
                     else:
                         source = None
                         note = (
-                            f"补偿 {angle_deg:.1f}° 超过上限 "
+                            f"{note}，补偿 {angle_deg:.1f}° 超过上限 "
                             f"{self.epoch_anchor_max_compensation_deg:.0f}°，不补偿"
                         )
                         self.get_logger().warn(f"换代断流 {gap_s:.2f} s: {note}")
