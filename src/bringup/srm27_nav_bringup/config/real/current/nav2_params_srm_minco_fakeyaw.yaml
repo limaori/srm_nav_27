@@ -57,6 +57,19 @@
 #
 # 回退：把 --params 指回 config/real/nav2_params_srm_minco.yaml（或 -c omni 回 Omni 旧链）。
 # =============================================================
+# dongshao 普通姿态采用用户确认的实车外接半径，目标缝宽 0.80 m。
+# 由 nav2_stack_launch.py 消费并覆盖下面的历史外形参数，只作用于实车。
+# 0.0146 是 0.05 m 栅格下的初始调参值，不能据此保证实际墙面净空。
+# costmap_radius 为规划半径，已经包含目标的每侧 0.05 m 几何余量。
+# 降云台姿态继续使用 YAML 半径，通道标定仍负责过洞长宽和净高。
+real_robot_geometry:
+  ros__parameters:
+    dongshao:
+      normal:
+        robot_radius: 0.35
+        clearance_margin: 0.0146
+        costmap_radius: 0.40
+
 livox_ros_driver2:
   ros__parameters:
     # ⚠ 2026-11-26：4 -> 1。**ROS2 版** livox_ros_driver2 只实现了
@@ -504,8 +517,8 @@ bt_navigator:
     # 两个 BT 都换成带 SmoothPath 的版本 —— 不换的话 smoother_server 完全不会被调用
     # （行为树里没有 SmoothPath 节点，2026-11-16 教训）。
     default_nav_to_pose_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_smoothing.xml
-    # through_poses 平滑版 = route_aware（自研 RemovePassedGoalsByRoute）+ SmoothPath，
-    # 并与 to_pose 平滑安全版一致地移除了 BackUp（规划/平滑失败只清图重试，不主动给速度）。
+    # through_poses 平滑版将整组有序航点用于生成单条路线，再经 SmoothPath 跟踪；
+    # 中间点只塑造路线，不逐点验收。规划/平滑失败只清图重试，不主动给速度。
     default_nav_through_poses_bt_xml: $(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_smoothing.xml
     plugin_lib_names:
       - nav2_compute_path_to_pose_action_bt_node
@@ -518,7 +531,8 @@ bt_navigator:
       - nav2_back_up_action_bt_node
       - nav2_drive_on_heading_bt_node
       - nav2_clear_costmap_service_bt_node
-      - srm27_remove_passed_goals_bt_node                      # 自研: 按"半径 + 到过又走开"删已过的途径点(route_aware BT 用)
+      - srm27_remove_passed_goals_bt_node                      # 自研: 按严格到达半径顺序删已到达的途径点(route_aware BT 用)
+      - srm27_passage_bt_nodes                                 # 独立过洞包: 过洞提交期间暂停全局重规划
       - nav2_is_stuck_condition_bt_node
       - nav2_goal_reached_condition_bt_node
       - nav2_goal_updated_condition_bt_node
@@ -594,21 +608,16 @@ controller_server:
     general_goal_checker:
       plugin: "srm27_nav_plugins/OmniStoppedGoalChecker"
       stateful: True
-      # 与实车 Omni 配置保持一致（main 已由 0.15 放宽到 0.4）：航点跳过半径 0.35 必须小于
-      # 本容差，否则最后一个航点会在判定到达前被删掉、车掉头往回走（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的约束说明）。
+      # 终点位置容差；through_poses 平滑版只检查最终目标，中间点不做半径到达判断。
       # 平面位置容差（米）。它同时是**终点急停的进入半径**（terminal.tolerance = 0 会跟随它），
       # 所以这一个数同时决定"在哪开始急刹"和"多近算到点"。
       # 0.50 的含义：车距末点 0.50 m 时立刻给零速，滑行 v²/(2·a_chassis) 后停下；
       # 只要底盘减速能力 >= v_entry²/(4·tol)（见 terminal 段注释）停车点就仍在末点 ±0.5 m 内。
-      # 约束：必须大于行为树的航点跳过半径 0.35（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的说明），且不小于
-      # terminal_reached_radius（0.20）。0.50 > 0.35 与 0.50 > 0.20 都满足。
+      # 约束：不小于 terminal_reached_radius（0.20）。
       # ★ 2026-11-14：0.50 → 0.20（0.7 m 窄道测试）。0.50 时车停在离目标 0.47~0.49 m
       #   就判"Reached the goal!"（本轮日志 13 次），等于从来没真正走到点上，窄道
       #   测试完全测不出来。0.20 是下限：必须 >= terminal_reached_radius(0.20)。
-      #   ⚠ 0.20 < 航点跳过半径 0.35：只做单目标（navigate_to_pose）没问题；改用
-      #     waypoint / navigate_through_poses 时要改回 0.40 以上，否则末航点会被提前删掉。
+      #     waypoint / navigate_through_poses 的最终目标仍保留，由 GoalChecker 独立判定。
       xy_goal_tolerance: 0.20                           # 平面位置容差（米）
       yaw_goal_tolerance: 6.28                          # 航向角容差（弧度），自由 yaw
       trans_stopped_velocity: 0.1                      # 判定停稳的平移速度阈值（米/秒）
@@ -662,6 +671,7 @@ controller_server:
       #   被拒（差硬门槛 0.245 仅 2~4 cm）。0.30 让 improvePathClearance 把参考线
       #   全程压在脊线上，给 MPC 的动态偏差留出余量；配合 1.0 m/s 慢速档（切弯量
       #   按速度平方缩小）。
+      # 当前仅在净空不足时使用位移预算，达到硬净空 + 0.10 m 后停止外推。
       path_centering_max_displacement: 0.30
       planning_deadline_ms: 30.0                        # 单次规划时间预算（毫秒）；注意：该参数目前在插件里是死参数（只做范围校验），真正的时间门槛是 mpc.qp_deadline_ms
       # 状态新鲜度门限（秒）。**实车必须比仿真大**：
@@ -750,7 +760,7 @@ controller_server:
         max_sample_gap: 0.4
         max_position_jump: 0.75                         # 位置跳变阈值（米），超过按定位重置
         max_yaw_jump: 1.20                              # 航向跳变阈值（弧度）
-        velocity_filter_alpha: 0.35                     # 速度一阶低通系数（0 表示关闭）
+        velocity_filter_alpha: 0.35                     # 当前采样权重，1 表示关闭低通，0 保持初始速度
 
       minco:                                            # MINCO 优化器
         polynomial_order: 5                             # 只支持五次多项式
@@ -784,7 +794,7 @@ controller_server:
         # 2026-11-12: 500 -> 100，回到实车 1c6fa88 档的值（500 是 9101dd1 迁移时从
         # 仿真档抄来的，不是实车辨识结果）。调整时会同时影响避障绕行余量与时间项
         # 的相对权重：调小会贴障碍走、净空更接近 0.38 硬门槛；调大则绕大圈、变慢。
-        w_obstacle: 100.0                               # 障碍软约束权重
+        w_obstacle: 180.0                               # 障碍软约束权重
         # 速度/加速度是**软约束**：权重相对时间项 w_time 太小的话，最优点会越过硬上限，
         # 而验证器按硬上限判定，于是每条候选轨迹都被丢弃（现场表现为反复 recovery、车不动）。
         # 实测（2 m 局部路径、v_max 0.5、a_max 0.3）：w_v=20/w_a=2 -> 0.614/0.637（双超）；
@@ -794,7 +804,7 @@ controller_server:
         # 参考吸引项（对齐 navi_minco_bit `penalty_weight_att = 100`）：把内部路标点拉回
         # 前端折线。关掉时 MINCO 只剩 jerk/时间/障碍三项，弯心会朝"更短更省时"的内侧切；
         # 仿真同目标实测：关 = 弯中偏离 0.497 m，开 = 0.053 m（最大 0.660 → 0.195 m）。
-        w_reference: 100.0                              # 路标点参考吸引权重（0 = 关闭）
+        w_reference: 135.0                              # 路标点参考吸引权重（0 = 关闭）
         w_time_ratio: 1.0                               # PRE 段时长比例惩罚权重
         soft_hinge_beta: 20.0                           # 软 hinge 平滑系数
         # 优化目标相对硬校验阈值的额外余量（米）。优化器对障碍是软约束，最优点会停在
@@ -825,7 +835,7 @@ controller_server:
         #   一直顶着两侧挡板罚、交付值被压到硬门槛附近。0.32 在缝里可达，轨迹才会居中。
         # ★ 2026-11-22 实车实验：0.01 → 0.02。软目标 = 0.245 + 0.02 + 0.02 = 0.285（ESDF
         #   保守距离，约等于真实 0.32），让参考线在走廊收窄段贴住脊线。
-        optimization_clearance_margin: 0.02
+        optimization_clearance_margin: 0.10
         resample_step: 0.10                             # 前端弧长重采样步长（米）
         # 转角处最低速度比例。2026-10-09: 0.35 → 0.60。
         # 依据: 实车 227_1006 那组 7 点航点（9.8 m 路径里 7 个转折）实测沿路径平均
@@ -844,18 +854,16 @@ controller_server:
         # 已废弃：旧实现按逐点方向变化线性插值降速，代码不再读取（保留键名只为兼容旧配置）。
         # 本项目输入是**平滑后的密集路径**，重采样 0.1 m 时逐点夹角只有 1° 量级，
         # `angle / corner_angle_threshold` 恒 < 1，所以这个比例改了一直"没效果"。
-        corner_speed_ratio: 0.45                        # （已废弃，不生效）
         # 转角降速（2026-11-26 对齐 navi_minco_bit 的 turn_angle_*，衰减式逐字一致）：
         #   v_local = min_vel + (v_max - min_vel) * exp(-ratio * decay_power)
         #   ratio   = (min(angle, saturation) - deadzone) / saturation
         # 转角在"弦长窗口"上量（本项目扩展，用前后各半窗的弦夹角代替稀疏顶点角）。
-        # 地板用比例写法（0.23 ≈ 参考工程 0.7/3.0），因为本车速度档会在 0.5~3.5 m/s 之间切换。
-        turn_angle_deadzone: 0.10                       # 转角死区（弧度），小于它不降速
-        turn_angle_saturation: 0.80                     # 转角饱和值（弧度）
-        min_turn_vel: 0.12                              # 地板绝对速度（比例 > 0 时不生效）
-        min_turn_vel_ratio: 0.23                        # 地板 = 比例 × v_max
-        decay_power: 1.6                                # 衰减指数
-        corner_chord_window: 0.40                       # 量转角用的弦长窗口（米）
+        turn_angle_deadzone: 0.25                       # 转角死区（弧度，约 14°），小于它不降速
+        turn_angle_saturation: 0.95                     # 转角饱和值（弧度，约 54°）
+        min_turn_vel: 1.10                              # 地板绝对速度（比例 > 0 时不生效）
+        min_turn_vel_ratio: 0.0                        # 地板 = 比例 × v_max
+        decay_power: 3.2                                # 衰减指数
+        corner_chord_window: 1.00                       # 量转角用的弦长窗口（米）
         min_pieces: 2                                   # 最少段数
         max_pieces: 12                                  # 最多段数
         # 2026-10-10: 与仿真同步 0.0 → 0.8。
@@ -938,12 +946,9 @@ controller_server:
         #   （实测卡在 最小净空=0.3214、只比门槛高 1.4 mm）。
         #   0.30 给出 0.69-0.60 = 0.09 m 带宽（±4.5 cm），是这台车能过的极限档。
         #   ⚠ 0.30 - 0.2743 = 2.6 cm 是**全部**物理余量（不含定位漂移），缝内必须低速。
-        # ★ 2026-11-22 实车实验：0.28 → 0.245。ESDF 距离本身已扣掉保守余量
-        #   sqrt(2)*0.05/2 = 0.0354 m，0.245 对应的真实净空 = 0.2804 m，正好等于
-        #   车身包络（CAD 0.2743 + 0.6 cm）。原来的 0.28 作用在保守距离上，
-        #   等价于要求真实 0.3154 m —— 北走廊 y>=2.5 最大只有 0.292~0.304，
-        #   因此永远卡在 validation_failed。物理安全半径不变，只是去掉重复打折。
-        robot_radius: 0.245                             # 车身包络半径（米）；对应真实净空 0.2804
+        # 历史旧车调参值。dongshao 普通实车由文件头 real_robot_geometry 覆盖。
+        # ESDF 对障碍格中心距离扣除半格对角线，结果不能直接换算成实际墙距。
+        robot_radius: 0.245                             # 历史旧车值；dongshao 实车采用文件头配置
         clearance_margin: 0.0                           # 硬门槛 = 0.245（ESDF 保守距离）
         unknown_is_obstacle: True                       # 未知区域按不可通行处理
         # ★ 2026-11-27 口径决定：MINCO 的 ESDF 继续只把 254（LETHAL）当原始障碍
@@ -956,7 +961,7 @@ controller_server:
         # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
         # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
         # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        braking_deceleration: 7.0  # 保留原制动估计，未做实车标定
         # 有效反应延迟（米/秒^2 无关，单位秒）：从下发命令到车真正动起来的时间。
         # ⚠ 这个参数以前与 state_timeout 共用（代码里 config.reaction_latency = state_timeout）。
         # 实车把两者拆开了：state_timeout 必须不小于里程计到达周期（10 Hz -> 0.25 s），
@@ -995,13 +1000,13 @@ controller_server:
         # ★ 2026-11-03：1.0 -> 2.0。窄通道里链路 A 曾 1.5~2.0 s 就再进一次
         #   （方向成对相反、净位移≈0），冷却太短是抖动频率的直接放大器。
         cooldown_sec: 2.0                               # 两次脱困之间的最小间隔（秒）
-        window_sec: 3.0                                 # 一次脱困会话的最长持续时间（秒）
+        window_sec: 1.2                                 # 一次脱困会话的最长持续时间（秒）
         # ★ 历史：0.5 -> 1.5 -> 1.0（2026-11-04）-> 0.5 -> **0.2**（2026-11-12）。
         #   0.5 只用了半天又降到 0.2：18:09 实车跑（227_1111，起点离最近障碍只有 0.42 m）
         #   3 次脱困合计盲推 ≈2 m，单次 0.46~0.91 s，方向 -38°/+37°/+79° —— 车看着
         #   "完全不贴蓝线"主要就是这三段；这个场地里 1.0（以及 0.5）都只是更快推向下一面墙。
         #   0.2 也是 scripts/bringup/start_real_nav.sh 里写的首次落地建议值（先确认方向对不对）。
-        #   窗口上限 = escape_speed x window_sec = 0.2 x 3.0 = **0.6 m**（1.0 时是 3.0 m）。
+        #   窗口上限 = escape_speed x window_sec = 0.2 x 1.2 = **0.24 m**（1.0 时是 3.0 m）。
         #   ⚠ 不变的两条：脱困旁路 MPC 校验（方向只来自车周 0.40 m 环上的梯度/环形搜索，
         #     窗口跑满时方向早已过期）；脱困是主动给速度，急停只能靠物理按钮或断电。
         #   ⚠ 代价：走 1 m 要 5 s，同样一次卡死会比 1.0 时多推几倍时间。若现场出现
@@ -1110,9 +1115,9 @@ local_costmap:
         # ★ 2026-11-27：0 → 2.0（与仿真对齐）。旧配置每个更新周期 resetMaps() 后
         #   只按 terrain_analysis 最近 decayTime(0.5 s) 的点重建，图层本身零记忆；
         #   云台/底盘自转、遮挡或偶尔丢帧时障碍会"看到 0.5 s、丢 1~2 s"地闪。
-        #   hold_time 把"最近一次被观测到"的世界格保留 2 s，有效记忆与重访周期解耦。
-        #   移动目标会留下最多 2 s 拖影，窄道里若发现贴着人走不动再降到 1.0。
-        hold_time: 2.0
+        #   hold_time 把"最近一次被观测到"的世界格保留 1.1 s，覆盖 200° 视野、
+        #   150°/s 大 yaw 转动时约 1.07 s 的盲区重访间隔。
+        hold_time: 1.1
         # ★ 2026-11-24：0.0 → 0.10。terrain_analysis 除障碍点外还会发一批
         #   “2D free-space 网格点”（z=vehicleZ≈0、intensity=vehicleHeight），
         #   0.0 会把它们全部当成障碍，局部/全局代价地图在机器人周围铺出一大片
@@ -1192,8 +1197,8 @@ global_costmap:
         unknown_threshold: 5
         z_resolution: 0.05
         z_voxels: 16
-        # ★ 2026-11-27：0 → 2.0（同 local；全局层 5 Hz，0.5~1 s 的遮挡就会让障碍消失）。
-        hold_time: 2.0
+        # ★ 2026-12-25：2.0 → 1.1（同 local；覆盖 200° 视野、150°/s 大 yaw 的重访间隔）。
+        hold_time: 1.1
         # ★ 2026-11-24：0.0 → 0.10（同 local；排除 terrain 的 free-space 网格点）。
         min_obstacle_intensity: 0.1
         max_obstacle_intensity: 2.0
@@ -1256,9 +1261,9 @@ planner_server:
 smoother_server:
   ros__parameters:
     use_sim_time: False
-    # 2026-11-24: 参数与调用逻辑直接对齐 tdt-nav-kit 开源 main.cpp:145-164。
-    # 不再使用本仓库此前的 path 后端 / 路径加密 / 切角 / fallback / odom 起点速度。
-    # QP 失败时保持原路径并返回 false（上游无闭式兜底）。
+    # 2026-12-23: 修复 MinimumSnap 走廊偏移和绕桩切角。
+    # 直线通过碰撞检查后保持直线，曲线限制在参考路径附近。
+    # QP 无有效解时仅允许保留经过严格碰撞检查的参考路径。
     smoother_plugins: ["minimum_snap_smoother"]
     minimum_snap_smoother:
       plugin: "srm27_nav_smoother::MinimumSnapSmoother"
@@ -1266,14 +1271,18 @@ smoother_server:
       treat_unknown_as_obstacle: False             # 未知格不按障碍（ROS 适配参数）
       order: 6                                     # 多项式参数数量：6 = 五次多项式（0~5 阶）
       max_dx: 3                                    # 最大导数阶数，3 = minimum jerk
-      strict_collision: False                      # 上游默认 false
+      strict_collision: True                       # 逐格碰撞检查
       backend: "corridor"                          # 上游 main.cpp:163 OSQPCorridor
       collision_iter: 6                            # 碰撞检测迭代次数
       norm_time: True                              # 段内归一化时间
       max_corridor_range: 2.5                      # SFC 最大膨胀范围（米）
-      # 2026-11-26：0.0 -> 0.40，与仿真 realmatch 对齐。SFC 方块每边收 0.40 m 后，
-      # 直道平滑路径的中位净空从 0.81 提到 1.13 m、偏心从 0.48 降到 0.20 m。
-      corridor_shrink: 0.40                        # SFC 初始收缩（米），迭代中自动减半
+      # 取消 0.40 m 的额外走廊收缩，净空继续由 253 膨胀障碍保证。
+      corridor_shrink: 0.0
+      input_simplify_tolerance: 0.03                # 去除厘米级栅格短折线，简化连线必须无碰撞
+      input_max_segment_length: 0.50               # 避免厘米短段紧邻六米长段
+      max_path_deviation: 0.08                     # 平滑结果偏离参考路径的上限（米）
+      straight_tolerance: 0.02                     # 近直线路径在无碰撞时拉直（米）
+      output_spacing: 0.05                         # 几何路径弧长采样间隔（米）
       max_speed: 3.0                               # 时间分配用最大速度（上游 3.0）
       max_acc: 1.0                                 # 时间分配用最大加速度（上游 1.0）
       orientation_mode: "tangent"                  # 由相邻点求 yaw（ROS 输出适配）
@@ -1357,7 +1366,7 @@ waypoint_follower:
 velocity_smoother:
   ros__parameters:
     use_sim_time: False
-    smoothing_frequency: 20.0
+    smoothing_frequency: 50.0  # 与控制器同频，保留速度与加减速约束。
     scale_velocities: False
     feedback: "OPEN_LOOP"
     # 禁止导航控制底盘自转 (ω 恒为 0)，底盘朝向由云台控制。
@@ -1375,7 +1384,7 @@ velocity_smoother:
     # 停止接收控制器命令多久之后不再转发（秒）。
     #
     # 这条直接决定"FollowPath 成功之后底盘还会被喂多久旧速度"。控制器一停发，
-    # smoother 仍会按 20 Hz 重发它手上最后那条速度，直到本超时；随后串口看门狗
+    # smoother 会在每个周期重发手上最后那条速度，直到本超时；随后串口看门狗
     # (srm27_nav_protocol.cmd_timeout_sec = 0.5 s) 才把底盘归零。所以
     #   底盘继续执行最后速度的总时长 = velocity_timeout + 0.5 s
     # 用 2026-10-09 实车日志实测校准过：两次 "Reached the goal!" 与随后串口看门狗触发
@@ -1454,11 +1463,7 @@ zlio_bridge:
     # ---- Z-Localization backend 实验模式（默认关闭，2026-11-16 迁入）----
     # 只在 launch 的 use_zlocalization_backend:=True 时由 launch 注入
     #   backend_enabled / backend_sensor_frame(= 上面的 lidar_frame)
-    # 2026-11-27：实车 nav_srm_real_launch.py 另外注入 backend_stabilized_body:=True。
-    #   云台正常导航时持续自转（2/5 rad/s）、自瞄时小幅左右摆；backend 改吃
-    #   gimbal_yaw_fake（导航稳定体）的位姿 + “世界点云相对车体”的相对点云，
-    #   body-rate 闸门看到的是车体运动而不是云台自转，先验观测不再被整段跳过。
-    #   输出链（lidar_odometry / registered_scan / TF）不变，仿真入口不打开。
+    # 后端使用同一批同步的传感系位姿、点云以及转速观测。
     # 打开后本节点额外发布 frontend/frame|odometry|session 给 backend，并代理 reset 事务
     # （把前端的坐标边界改写成"适配后 odom 连续"的恒等边界）。其余 backend 参数
     # （话题/服务/队列深度）用节点内默认值，见

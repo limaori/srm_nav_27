@@ -34,6 +34,7 @@
   <depend>srm27_nav_common</depend>
   <depend>srm27_map_adapter</depend>
   <depend>srm27_map_core</depend>
+  <depend>srm27_passage</depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
 

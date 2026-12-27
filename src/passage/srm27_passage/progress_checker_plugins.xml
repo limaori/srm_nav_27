@@ -1,0 +1,5 @@
+<library path="srm27_passage_progress_checker">
+  <class type="srm27_passage::PassageProgressChecker" base_class_type="nav2_core::ProgressChecker">
+    <description>在过洞租约期间放宽常规进度超时，由过洞状态机检查有符号轴向进度。</description>
+  </class>
+</library>

@@ -41,6 +41,19 @@ Odometry::Odometry(Config config, InputBufferLimits limits)
 }
 /// 释放估计会话及其工作区。
 Odometry::~Odometry() = default;
+void Odometry::setImpactUpdateLimit(double speed_limit) {
+    if (!std::isfinite(speed_limit) || speed_limit < 0)
+        throw std::invalid_argument("impact update limit must be finite and nonnegative");
+    impact_update_limit_ = speed_limit;
+}
+
+bool impactUpdateOutlier(const State& prediction, const State& posterior, double speed_limit) {
+    // 只拦截将正常预测推到运动范围外的校正。若 IMU 本身已发散，让后端看见
+    // 故障并执行冻结，仍允许激光把过大的预测速度拉回。
+    return speed_limit > 0. && prediction.velocity.norm() <= speed_limit &&
+           posterior.velocity.norm() > speed_limit;
+}
+
 /// 校验独立输出采样分辨率。
 void Odometry::setOutputResolution(double resolution) {
     if (!std::isfinite(resolution) || resolution < 0 || (resolution > 0 && resolution < 1e-4))
@@ -141,22 +154,31 @@ void Odometry::tryInitialize() {
     }
 }
 /// 顺序积分惯性区间并保存对应的名义轨迹。
-void Odometry::predictTo(Time time) {
+bool Odometry::predictTo(Time time) {
     const auto& history = input_.imus();
     const auto& samples = history.samples();
     Imu left = history.at(filter_.state().time);
     auto next = std::upper_bound(samples.begin(), samples.end(), left.time,
                                  [](Time stamp, const Imu& sample) { return stamp < sample.time; });
+    bool saturated = false;
     while (left.time < time) {
         const Imu right = next != samples.end() && next->time <= time ? *next++ : history.at(time);
+        saturated |= left.accel_variance_floor > 0. || right.accel_variance_floor > 0.;
         trajectory_.append(filter_.predict(left, right, gravity_, config_.noise));
         left = right;
     }
+    return saturated;
 }
 /// 处理一个观测端点并按融合状态提交后验。
 FrameResult Odometry::process(Time end) {
     const Time observation_begin = input_.consumed();
-    predictTo(end);
+    const bool saturated = predictTo(end);
+    std::optional<ErrorStateFilter> before_update;
+    // 拒绝更新不会消掉传播先验的冲量方差，后续帧仍须检查，直到激光
+    // 成功给出可接受的后验。暖重置同样保留速度及其不确定性。
+    impact_pending_ = (impact_pending_ || saturated) && impact_update_limit_ > 0.;
+    if (impact_pending_)
+        before_update = filter_;
     const Time begin =
         std::max({end - nanoseconds(config_.window.maximum_interval), initialization_time_,
                   input_.imus().minimumTime().value_or(initialization_time_)});
@@ -179,7 +201,17 @@ FrameResult Odometry::process(Time end) {
             },
             config_.maximum_iterations, config_.convergence_tolerance);
     }
+    // 坡底冲击抬高速度方差，重复梁面的一次错误关联可能同时污染
+    // 速度、姿态和局部地图。整帧退回传播先验，下一帧再用新观测纠正。
+    const bool outlier = update.accepted && before_update &&
+                         impactUpdateOutlier(before_update->state(), filter_.state(),
+                                             impact_update_limit_);
+    if (outlier) {
+        filter_ = *before_update;
+        update.accepted = false;
+    }
     if (update.accepted) {
+        impact_pending_ = false;
         Pose correction;
         correction.rotation = filter_.state().pose.rotation * predicted_pose.rotation.conjugate();
         correction.position =
@@ -190,7 +222,8 @@ FrameResult Odometry::process(Time end) {
     } else {
         observations_->commit(nullptr);
     }
-    map_.insert(sampled.merge, filter_.estimate());
+    if (!outlier)
+        map_.insert(sampled.merge, filter_.estimate());
     double next_interval = config_.window.maximum_interval;
     if (last_observation.count > 0 && update.accepted) {
         const Mat15 chart = priorErrorJacobian(filter_.state(), last_linearization);
@@ -209,6 +242,7 @@ FrameResult Odometry::process(Time end) {
     result.cloud = std::move(sampled.output);
     result.matches = last_observation.count;
     result.lidar_updated = update.accepted;
+    result.impact_outlier = outlier;
     return result;
 }
 

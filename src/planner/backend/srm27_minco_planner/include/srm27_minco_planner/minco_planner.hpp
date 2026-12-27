@@ -16,6 +16,7 @@
 #define SRM27_MINCO_PLANNER__MINCO_PLANNER_HPP_
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "nav2_core/global_planner.hpp"
@@ -40,8 +42,10 @@
 #include "srm27_minco_core/trajectory_validator.hpp"
 #include "srm27_minco_core/types.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "srm27_minco_interfaces/msg/velocity_field.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_pipeline/planning_worker.hpp"
+#include "srm27_minco_pipeline/local_path.hpp"
 #include "srm27_nav_planner/yastar_global_planner.hpp"
 #include "tf2_ros/buffer.h"
 
@@ -90,13 +94,14 @@ private:
   void runLoop();
   void stopLoop();
   void tick();
-  bool currentState(srm27_minco_core::State2D & _state, std::string * _reason);
-  bool updateOdometryVelocity();
+  bool currentState(
+    srm27_minco_core::State2D & _state, Eigen::Isometry2d & _map_from_odom,
+    std::string * _reason);
   std::vector<Eigen::Vector2d> selectInputPath(std::uint64_t & _path_version) const;
   void publishTrajectory(
     const srm27_minco_core::Trajectory2D & _trajectory,
     const srm27_minco_core::VersionSet & _versions, double _stamp, double _terminal_speed,
-    const std::string & _terminal_reason);
+    const std::string & _terminal_reason, const Eigen::Isometry2d & _map_from_odom);
   void publishDiagnostics();
 
   // ---- 组件 ----
@@ -107,12 +112,16 @@ private:
   std::string plugin_name_;
 
   /// 复用既有 YAstar 插件做全局搜索（它自己的参数在 `GridBased:` 段里）。
+  /// 注意：这里按值内嵌 YAstarGlobalPlanner；改动其成员/class layout 后必须重建
+  /// srm27_minco_planner，否则只剩 srm27_nav_planner 更新会造成 ABI 不一致，
+  /// planner_server 会在 configure 阶段访问越界并崩溃。
   srm27_nav_planner::YAstarGlobalPlanner yastar_;
   /// 内部 YAstar 实例的参数前缀（`planner_server.<yastar_plugin_name>.*`）。
   std::string yastar_plugin_name_{"yastar"};
 
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
   srm27_map_core::Esdf2D::Config esdf_config_{};
+  double esdf_footprint_offset_{0.0};
 
   // ---- 参数值 ----
   std::string map_frame_{"map"};
@@ -121,12 +130,19 @@ private:
   std::string follow_path_topic_;
   std::string smoothed_topic_{"plan_smoothed"};
   std::string odom_topic_{"odometry"};
+  std::string velocity_field_topic_;
+  using Field = srm27_minco_interfaces::msg::VelocityField;
+  Field::ConstSharedPtr field_;
+  rclcpp::Subscription<Field>::SharedPtr field_sub_;
+  std::size_t last_moving_targets_{0};
+  double last_field_age_{-1.0};
   std::string trajectory_topic_{"planning/minco_trajectory"};
   std::string path_topic_{"planning/minco_path"};
   std::string diagnostics_topic_{"planning/diagnostics"};
   double opt_frequency_{10.0};
   double planning_horizon_{6.0};
   double path_centering_max_displacement_{0.3};
+  double esdf_crop_margin_{0.0};
   double validity_window_{1.0};
   double terminal_reached_radius_{0.2};
   double goal_change_tolerance_{0.1};
@@ -156,8 +172,10 @@ private:
   std::uint64_t goal_epoch_{0};
   std::uint64_t path_version_{0};
   std::uint64_t map_version_{0};
+  std::shared_ptr<const srm27_map_core::Esdf2D> esdf_;
+  srm27_minco_pipeline::PathProgressTracker path_progress_;
 
-  // 里程计缓存：只用来算速度（位姿一律走 TF，避免两套位姿不一致）
+  // 同一帧 odometry 提供位姿和差分速度，后者在 odom 系下缓存。
   nav_msgs::msg::Odometry last_odom_{};
   bool has_odom_{false};
   Eigen::Vector2d odom_velocity_{Eigen::Vector2d::Zero()};
@@ -175,6 +193,9 @@ private:
   bool has_result_{false};
   double last_result_stamp_{0.0};
   double last_diagnostics_stamp_{0.0};
+  double last_snapshot_ms_{0.0};
+  double last_esdf_ms_{0.0};
+  bool last_esdf_reused_{false};
 
   // ---- ROS 接口 ----
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr smoothed_sub_;
@@ -187,6 +208,8 @@ private:
 
   // ---- 线程 ----
   std::thread loop_;
+  std::condition_variable plan_ready_;
+  bool plan_pending_{false};
   std::atomic<bool> running_{false};
   std::atomic<bool> active_{false};
 };

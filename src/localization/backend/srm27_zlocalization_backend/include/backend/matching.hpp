@@ -86,7 +86,8 @@ private:
 };
 /// 报告跟踪观测、创新检验和最终图提交的诊断结果。
 void reportTracking(const GlobalObservationWork&, const PriorMapObservation&,
-                    const GlobalObservationCommit&, const Config&, double measurement_ms);
+                    const GlobalObservationCommit&, const Config&, double measurement_ms,
+                    double commit_ms);
 /// 报告已接受回环的创新统计和全局校正幅度。
 void reportLoop(const LoopWork&, const LoopVerificationBatch&, const LoopCommitSummary&);
 }  // namespace backend

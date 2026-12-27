@@ -17,6 +17,7 @@ ament_auto_find_build_dependencies()
 # behaviortree_ros2 的插件入口是非 inline 定义，同一个 .so 只导出一个入口。
 set(SRM27_BEHAVIOR_ACTION_PLUGINS
   calculate_attack_pose
+  control_passage
   mux_stop_control
   nav_through_poses
   pub_gimbal_absolute
@@ -85,6 +86,10 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_set_sentry_posture test/test_set_sentry_posture.cpp)
   target_link_libraries(test_set_sentry_posture set_sentry_posture)
+  ament_add_gtest(test_gimbal_publisher test/test_gimbal_publisher.cpp)
+  target_link_libraries(test_gimbal_publisher pub_gimbal_velocity pub_gimbal_absolute)
+  set_tests_properties(test_gimbal_publisher PROPERTIES ENVIRONMENT
+    "ROS_HOME=${CMAKE_BINARY_DIR}/ros_home;ROS_LOG_DIR=${CMAKE_BINARY_DIR}/ros_home/log;ROS_DOMAIN_ID=78")
   set_tests_properties(test_set_sentry_posture PROPERTIES ENVIRONMENT
     "ROS_HOME=${CMAKE_BINARY_DIR}/ros_home;ROS_LOG_DIR=${CMAKE_BINARY_DIR}/ros_home/log")
 endif()

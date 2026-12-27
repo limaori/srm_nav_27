@@ -227,6 +227,9 @@ public:
     // @return 是否发生碰撞
     bool lineInObsticle(const Eigen::Vector2f& start, const Eigen::Vector2f& end);
 
+    // @brief 化简阶段的连线碰撞与离墙势场校验，避免将搜索路径绷紧到障碍拐角
+    bool lineBlockedForSimplify(const Eigen::Vector2f& start, const Eigen::Vector2f& end);
+
     // @bried 检查点是否在障碍物中（有安全检查）
     // @return 如果在障碍物内返回true，在地图外、地图未初始化时，返回true
     [[nodiscard]] bool pointInObsticle(float x, float y);
@@ -253,7 +256,8 @@ public:
     // @param start 起点
     // @param end 终点
     // @return 路径 （返回空数组表示无解）
-    std::vector<Eigen::Vector2f> search(Eigen::Vector2f start, Eigen::Vector2f end);
+    std::vector<Eigen::Vector2f> search(Eigen::Vector2f start, Eigen::Vector2f end,
+                                      bool retain_cost_map = false);
 
     // @brief 更新历史轨迹图
     // @param traj 轨迹

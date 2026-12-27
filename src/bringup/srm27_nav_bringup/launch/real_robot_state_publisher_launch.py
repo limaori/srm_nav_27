@@ -34,6 +34,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
+from srm27_robot_description import model_launch_actions
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -65,6 +66,8 @@ def launch_setup(context):
         params_file,
         LaunchConfiguration("lidar_xyz").perform(context),
         LaunchConfiguration("lidar_rpy").perform(context),
+        robot_model=LaunchConfiguration("robot_model").perform(context),
+        dongshao_mode=LaunchConfiguration("dongshao_mode").perform(context),
         # 云台关节类型由调用方决定：默认 fixed（没人发 /joint_states 时这是唯一能
         # 让 TF 树连通的选择）；接上 --gimbal-joint-topic 的中继后再传 revolute。
         gimbal_joint_type=LaunchConfiguration("gimbal_joint_type").perform(context),
@@ -138,6 +141,7 @@ def generate_launch_description():
     ]
     return LaunchDescription(
         [
+            *model_launch_actions(),
             *[
                 DeclareLaunchArgument(
                     name, default_value=default, description=description

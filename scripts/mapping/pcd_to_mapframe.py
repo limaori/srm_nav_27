@@ -126,14 +126,14 @@ def estimate_spacing(arr, sample: int = 2000) -> float:
     if sub.shape[0] < 10:
         return 0.0
     tree = cKDTree(pts)
-    dist, _ = tree.query(sub, k=2, workers=-1)
+    dist, _ = tree.query(sub, k=2, workers=1)
     return float(np.median(dist[:, 1]))
 
 
 
-def mount_matrix() -> np.ndarray:
+def mount_matrix(xyz=MOUNT_XYZ, rpy=MOUNT_RPY) -> np.ndarray:
     """base_link -> 雷达系的 4x4 安装变换: 平移 + URDF 的 Rz(yaw)Ry(pitch)Rx(roll)。"""
-    roll, pitch, yaw = MOUNT_RPY
+    roll, pitch, yaw = rpy
     cr, sr = math.cos(roll), math.sin(roll)
     cp, sp = math.cos(pitch), math.sin(pitch)
     cy, sy = math.cos(yaw), math.sin(yaw)
@@ -143,7 +143,7 @@ def mount_matrix() -> np.ndarray:
         [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
         [-sp, cp * sr, cp * cr],
     ]
-    T[:3, 3] = MOUNT_XYZ
+    T[:3, 3] = xyz
     return T
 
 
@@ -155,6 +155,8 @@ def read_pgm(path: str) -> np.ndarray:
     while len(tokens) < 4:
         while pos < len(data) and data[pos:pos + 1].isspace():
             pos += 1
+        if pos >= len(data):
+            raise ValueError("pgm 文件头不完整")
         if data[pos:pos + 1] == b"#":
             while pos < len(data) and data[pos:pos + 1] != b"\n":
                 pos += 1
@@ -188,6 +190,8 @@ def load_grid(map_yaml: str):
     # trinary: 0 = 占据(黑); negate=1 时反过来。中间值(通常 205)是未知格。
     occupied = (pix > 127) if negate else (pix < 100)
     rows, cols = np.nonzero(occupied)
+    if not len(rows):
+        raise ValueError("栅格地图中没有占据格，无法对齐")
     world_x = origin_x + (cols + 0.5) * resolution
     # pgm 第 0 行是最上面的像素, 对应最大的 y
     world_y = origin_y + (height - rows - 0.5) * resolution
@@ -233,17 +237,17 @@ def planar_matrix(yaw_deg: float, dx: float, dy: float) -> np.ndarray:
 
 def score(grid_tree: cKDTree, xy: np.ndarray, tf: np.ndarray) -> float:
     moved = xy @ tf[:, :2].T + tf[:, 2]
-    return float(np.median(grid_tree.query(moved, k=1, workers=-1)[0]))
+    return float(np.median(grid_tree.query(moved, k=1, workers=1)[0]))
 
 
 def inlier_ratio(grid_tree: cKDTree, xy: np.ndarray, tf: np.ndarray, tol: float) -> float:
     moved = xy @ tf[:, :2].T + tf[:, 2]
-    d, _ = grid_tree.query(moved, k=1, workers=-1)
+    d, _ = grid_tree.query(moved, k=1, workers=1)
     return float((d < tol).mean())
 
 
 def _median_at(tree: cKDTree, rot: np.ndarray, dx: float, dy: float) -> float:
-    d, _ = tree.query(rot + (dx, dy), k=1, workers=-1)
+    d, _ = tree.query(rot + (dx, dy), k=1, workers=1)
     return float(np.median(d))
 
 
@@ -355,12 +359,12 @@ def write_pcd_tmp(path: str, arr: np.ndarray, fields: list, note_lines: list) ->
     ]
     tmp = path + ".mapframe.tmp"
     with open(tmp, "wb") as stream:
-        stream.write(("\n".join(lines) + "\n").encode("ascii"))
+        stream.write(("\n".join(lines) + "\n").encode("ascii", errors="backslashreplace"))
         stream.write(arr.astype(np.float32).tobytes())
     return tmp
 
 
-def mounting_hint() -> str:
+def mounting_hint(xyz=MOUNT_XYZ, rpy=MOUNT_RPY) -> str:
     """把 launch 里的挂载外参算成平面量, 供与实测值对照。
 
     rpy 的 roll 是 **-30°**（2026-11-13 实测修正，之前写成 +30°）：
@@ -370,10 +374,10 @@ def mounting_hint() -> str:
     注意: 平面量只是这份文件里的**一项**信息; 真正的拟合要用完整的 mount_matrix()
     (roll/pitch 也参与) —— 详见文件头"雷达装歪时"。
     """
-    r = mount_matrix()[:3, :3]
+    r = mount_matrix(xyz, rpy)[:3, :3]
     yaw = math.degrees(math.atan2(r[1, 0], r[0, 0]))
     return "挂载外参 lidar_xyz/rpy 的平面量: yaw %.2f°, 平移 (%.3f, %.3f) m" % (
-        yaw, MOUNT_XYZ[0], MOUNT_XYZ[1])
+        yaw, xyz[0], xyz[1])
 
 
 def main(argv=None) -> int:
@@ -406,6 +410,12 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只评估, 不写文件")
     parser.add_argument("--force", action="store_true",
                         help="残差超门限 / 输入已标注坐标系时仍然继续 (会把图转坏)")
+    parser.add_argument("--check-occupancy", action="store_true",
+                        help="拒绝未知区被涂黑等占据率异常的地图，避免对齐误判")
+    parser.add_argument("--mount-xyz", nargs=3, type=float, default=MOUNT_XYZ,
+                        help="建图车模的雷达安装平移 (m)，默认老哨兵实车")
+    parser.add_argument("--mount-rpy", nargs=3, type=float, default=MOUNT_RPY,
+                        help="建图车模的雷达安装角 (rad)，默认老哨兵实车")
     args = parser.parse_args(argv)
 
     # --name: 按仓库约定推路径 (地图名只写一次)
@@ -438,6 +448,12 @@ def main(argv=None) -> int:
     in_place = os.path.abspath(out) == os.path.abspath(args.pcd)
 
     grid, resolution, shape, pgm_path = load_grid(args.map)
+    # 与 verify_map_vs_pcd.py 的门限一致；涂黑的未知区会让错误位姿也得到很小的残差。
+    fraction = len(grid) / (shape[0] * shape[1])
+    if args.check_occupancy and fraction > 0.25:
+        print(f"[错误] 地图占据率 {fraction:.1%} 超过 25%，无法可靠对齐。"
+              "请使用原始建图 PGM，保留未知区域灰度 205，不要将其涂黑。", file=sys.stderr)
+        return 1
     arr, info, body_bytes = read_pcd(args.pcd)
     fields = info["fields"]
     if fields[:3] != ["x", "y", "z"]:
@@ -466,7 +482,7 @@ def main(argv=None) -> int:
     cloud_tilt = estimate_floor_tilt(arr)
     spacing = estimate_spacing(arr)
     if args.level_mount != "off":
-        mount_tilt = math.degrees(max(abs(MOUNT_RPY[0]), abs(MOUNT_RPY[1])))
+        mount_tilt = math.degrees(max(abs(args.mount_rpy[0]), abs(args.mount_rpy[1])))
         if args.level_mount == "on":
             need_level = True
         else:  # auto: 看**点云自己**的地面斜不斜, 而不是只看安装外参
@@ -475,7 +491,7 @@ def main(argv=None) -> int:
                   % (cloud_tilt, mount_tilt, LEVEL_TILT_DEG,
                      "按安装外参摆正" if need_level else "已是水平系, 跳过安装摆正"))
         if need_level:
-            level = mount_matrix()
+            level = mount_matrix(args.mount_xyz, args.mount_rpy)
             src = arr[:, :3].astype(np.float64)
             arr[:, :3] = (src @ level[:3, :3].T + level[:3, 3]).astype(np.float32)
 
@@ -484,10 +500,10 @@ def main(argv=None) -> int:
              "  [已是地图系]" if already else "  [camera_init 系]"))
     print("目标栅格  : %s -> %s (%dx%d @%.3f m, 占据格 %d)"
           % (args.map, os.path.basename(pgm_path), shape[0], shape[1], resolution, len(grid)))
-    print("  " + mounting_hint())
+    print("  " + mounting_hint(args.mount_xyz, args.mount_rpy))
     if level is not None:
         print("  已按安装外参摆正点云: roll %.1f°, pitch %.1f° (camera_init 是建图起点 IMU"
-              " 姿态系, 雷达装歪时点云是斜的)" % (math.degrees(MOUNT_RPY[0]), math.degrees(MOUNT_RPY[1])))
+              " 姿态系, 雷达装歪时点云是斜的)" % (math.degrees(args.mount_rpy[0]), math.degrees(args.mount_rpy[1])))
     print("输出      : %s%s" % (out, "  <-- 与输入同一个文件 (--out 指到了输入自身)" if in_place else ""))
 
     z = arr[:, 2]
@@ -567,7 +583,7 @@ def main(argv=None) -> int:
     if level is not None:
         notes.insert(2, "leveled by mount extrinsic first: roll %.1f deg, pitch %.1f deg, "
                         "xyz (%.3f, %.3f, %.3f) m"
-                     % (math.degrees(MOUNT_RPY[0]), math.degrees(MOUNT_RPY[1]), *MOUNT_XYZ))
+                     % (math.degrees(args.mount_rpy[0]), math.degrees(args.mount_rpy[1]), *args.mount_xyz))
     # 先写临时文件 -> 回读复核 -> 通过才原子替换。就地覆盖时这一步尤其重要:
     # 输入就是唯一的原始件, 写坏了就没有第二份可退。
     tmp = write_pcd_tmp(out, out_arr, fields, notes)

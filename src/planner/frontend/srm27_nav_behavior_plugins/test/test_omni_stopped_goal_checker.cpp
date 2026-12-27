@@ -15,11 +15,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "geometry_msgs/msg/pose.hpp"
@@ -86,6 +88,58 @@ std::shared_ptr<srm27_nav_plugins::OmniStoppedGoalChecker> makeChecker(
 
 }  // namespace
 
+TEST(OmniStoppedGoalCheckerTest, FreshTransformDoesNotProveArrivalWhenFrozen) {
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({{"goal.require_localization", true}, {"goal.stateful", true}});
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
+      "test_goal_freeze", "", options);
+  srm27_nav_plugins::OmniStoppedGoalChecker checker;
+  checker.initialize(node, "goal", nullptr);
+  auto publisher = node->create_publisher<std_msgs::msg::String>(
+      "backend_node/localization_state", 1);
+  publisher->on_activate();
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node->get_node_base_interface());
+  const auto arrived = [&]() {
+    return checker.isGoalReached(makePose(1., 0.), makePose(1., 0.),
+                                 makeTwist(0., 0., 8.));
+  };
+  const auto send = [&](const std::string &text) {
+    std_msgs::msg::String msg;
+    msg.data = text;
+    publisher->publish(msg);
+    executor.spin_all(std::chrono::milliseconds(20));
+  };
+  EXPECT_FALSE(arrived());
+  const std::string normal =
+    "status=NORMAL;pose_trusted=true;tf_frozen=false;tf_published=true;stamp_ns=";
+  for (int i = 0; i < 40 && !arrived(); ++i) {
+    send(normal + std::to_string(node->now().nanoseconds()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(arrived());
+  send("status=LOST;pose_trusted=false;tf_frozen=true;tf_published=true");
+  const auto restored = normal + std::to_string(node->now().nanoseconds());
+  send(restored);
+  send(restored);
+  EXPECT_FALSE(arrived());
+  for (int i = 0; i < 10; ++i) {
+    send(normal + std::to_string(node->now().nanoseconds()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(checker.isGoalReached(makePose(3., 0.), makePose(1., 0.), makeTwist(0., 0., 8.)));
+  ASSERT_TRUE(arrived());
+  for (int i = 0; i < 10 && arrived(); ++i) {
+    send("status=LOST;pose_trusted=false;tf_frozen=true;tf_published=true");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_FALSE(arrived());
+  send(normal + "1");
+  EXPECT_FALSE(arrived());
+  send("status=NORMAL;pose_trusted=true;tf_frozen=false;tf_published=false");
+  EXPECT_FALSE(arrived());
+}
+
 TEST(OmniStoppedGoalCheckerTest, StatefulCaptureCompletesAfterBrakeDrift)
 {
   auto checker = makeChecker(0.50, 6.28, 0.10, true);
@@ -101,6 +155,58 @@ TEST(OmniStoppedGoalCheckerTest, StatefulCaptureDoesNotFollowAChangedGoal)
   auto checker = makeChecker(0.50, 6.28, 0.10, true);
   EXPECT_TRUE(checker->isGoalReached(makePose(.9, 0.), makePose(1., 0.), makeTwist(0., 0., 2.5)));
   EXPECT_FALSE(checker->isGoalReached(makePose(.9, 0.), makePose(3., 0.), makeTwist(0., 0., 2.5)));
+}
+
+TEST(OmniStoppedGoalCheckerTest, RejectsInvalidOrientation)
+{
+  auto checker = makeChecker(0.25, 6.28, 0.1);
+  const auto stopped = makeTwist(0.0, 0.0, 0.0);
+  const auto origin = makePose(0.0, 0.0);
+  auto invalid = origin;
+  invalid.orientation.w = 0.0;
+  EXPECT_FALSE(checker->isGoalReached(origin, invalid, stopped));
+  EXPECT_TRUE(checker->isGoalReached(origin, origin, stopped));
+}
+
+TEST(OmniStoppedGoalCheckerTest, PassageLockDefersArrivalAndExitUsesSameToleranceAsControl)
+{
+  using namespace std::chrono_literals;
+  rclcpp::NodeOptions options;
+  options.parameter_overrides(
+    {{"check.xy_goal_tolerance", 0.40}, {"check.passage_xy_tolerance", 0.28}});
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("passage_goal_test", "", options);
+  srm27_nav_plugins::OmniStoppedGoalChecker checker;
+  checker.initialize(node, "check", nullptr);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node->get_node_base_interface());
+  auto controller = std::make_shared<rclcpp::Node>("passage_goal_test_controller");
+  const auto publisher = controller->create_publisher<std_msgs::msg::Header>("passage/commit", 1);
+  const auto goal = makePose(1.0, 0.0);
+  const auto stopped = makeTwist(0.0, 0.0, 0.0);
+  EXPECT_TRUE(checker.isGoalReached(makePose(0.66, 0.0), goal, stopped));
+
+  std_msgs::msg::Header lease;
+  const auto send = [&](const auto & received) {
+      const auto deadline = std::chrono::steady_clock::now() + 1s;
+      do {
+        publisher->publish(lease);
+        executor.spin_some();
+        if (received()) {return true;}
+        std::this_thread::sleep_for(5ms);
+      } while (std::chrono::steady_clock::now() < deadline);
+      return false;
+    };
+  lease.frame_id = "map";
+  ASSERT_TRUE(send([&] {return !checker.isGoalReached(goal, goal, stopped);}));
+  lease.frame_id.clear();
+  ASSERT_TRUE(send([&] {return checker.isGoalReached(goal, goal, stopped);}));
+  checker.reset();
+  geometry_msgs::msg::Pose tolerance;
+  geometry_msgs::msg::Twist velocity;
+  ASSERT_TRUE(checker.getTolerances(tolerance, velocity));
+  EXPECT_DOUBLE_EQ(tolerance.position.x, 0.28);
+  EXPECT_FALSE(checker.isGoalReached(makePose(0.66, 0.0), goal, stopped));
+  EXPECT_TRUE(checker.isGoalReached(makePose(0.74, 0.0), goal, stopped));
 }
 
 /// \brief 角速度任意大都不影响到达判定 —— 本插件的存在理由。

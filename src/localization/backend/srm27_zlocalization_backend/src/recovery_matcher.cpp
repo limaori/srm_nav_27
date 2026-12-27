@@ -51,7 +51,16 @@ bool RecoveryMatcher::match(const RecoveryWork& work,
     if (work.prior_positions.empty())
         return false;
 
-    RelocalizationRequest request{work.runtime, config_.relocalization, work.prior_positions};
+    auto options = config_.relocalization;
+    if (work.local_recovery_prior) {
+        auto& registration = options.point_to_plane_config;
+        const double max_rmse = config_.recovery.confirmation_max_rmse;
+        if (registration.max_rmse <= 0.0 || registration.max_rmse > max_rmse)
+            registration.max_rmse = max_rmse;
+        registration.min_correspondence_ratio = std::max(registration.min_correspondence_ratio,
+                                                         config_.recovery.confirmation_min_support);
+    }
+    RelocalizationRequest request{work.runtime, options, work.prior_positions};
     request.status = work.identity.status;
     request.T_map_runtime_pred = work.predicted_map_pose;
     request.fine_source = work.fine_source;
@@ -130,6 +139,17 @@ RecoveryResult RecoveryMatcher::compute(const RecoveryWork& work) {
     if (work.uwb_prior && match(work, &*work.uwb_prior, result)) {
         result.outcome = RecoveryOutcome::Matched;
         result.source = "UWB + scan-to-map";
+        return result;
+    }
+    if (work.local_recovery_prior) {
+        // 只在有界范围内选优，避免 180° 对称候选靠低残差挤掉正确匹配。
+        if (match(work, &*work.local_recovery_prior, result)) {
+            result.outcome = RecoveryOutcome::Matched;
+            result.source = "verified local scan-to-map";
+        } else {
+            result.outcome = RecoveryOutcome::Failed;
+            result.source = "bounded local scan-to-map";
+        }
         return result;
     }
     if (match(work, nullptr, result)) {

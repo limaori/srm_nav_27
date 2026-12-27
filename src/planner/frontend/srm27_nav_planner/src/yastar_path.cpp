@@ -3,6 +3,10 @@
 
 #include "srm27_nav_planner/yastar_path.hpp"
 
+#include <cmath>
+#include <utility>
+
+#include "srm27_map_core/esdf_2d.hpp"
 #include "srm27_map_core/occupancy_geometry.hpp"
 
 namespace srm27_nav_planner
@@ -18,6 +22,53 @@ Eigen::Vector2d gridPoint(
 }
 
 }  // namespace
+
+float yastarObstaclePenalty(float distance, float influence_radius)
+{
+  return std::isfinite(distance) && distance >= 0.0f && distance < influence_radius
+    ? 0.5f / (0.1f + distance) : 0.0f;
+}
+
+bool buildClearanceSearchGrid(
+  const srm27_map_core::GridSnapshot & raw,
+  const srm27_map_core::GridSnapshot & occupancy, double minimum_clearance,
+  bool unknown_is_obstacle, srm27_map_core::GridSnapshot & result)
+{
+  if (!raw.valid() || !occupancy.valid() || !std::isfinite(minimum_clearance) ||
+    minimum_clearance < 0.0 || raw.sizeX() != occupancy.sizeX() ||
+    raw.sizeY() != occupancy.sizeY() || raw.resolution() != occupancy.resolution() ||
+    raw.originX() != occupancy.originX() || raw.originY() != occupancy.originY())
+  {
+    return false;
+  }
+  if (minimum_clearance == 0.0) {
+    result = occupancy;
+    return true;
+  }
+  srm27_map_core::Esdf2D esdf;
+  srm27_map_core::Esdf2D::Config config;
+  config.unknown_is_seed = unknown_is_obstacle;
+  if (!esdf.build(raw, config)) {
+    return false;
+  }
+  std::vector<srm27_map_core::CellState> cells;
+  cells.reserve(raw.cellCount());
+  // Search vertices are cell centers. ESDF distances already account for the
+  // obstacle cell extent. MINCO still validates the complete continuous curve.
+  const double required = minimum_clearance;
+  for (int y = 0; y < raw.sizeY(); ++y) {
+    for (int x = 0; x < raw.sizeX(); ++x) {
+      auto cell = occupancy.cell(x, y);
+      if (esdf.cellDistance(x, y) < required) {
+        cell = srm27_map_core::CellState::kOccupied;
+      }
+      cells.push_back(cell);
+    }
+  }
+  return result.reset(
+    raw.originX(), raw.originY(), raw.resolution(), raw.sizeX(), raw.sizeY(),
+    std::move(cells), occupancy.mapVersion(), occupancy.stamp());
+}
 
 std::vector<Eigen::Vector2f> nav2PathFromYastar(
   const srm27_map_core::GridSnapshot & map, const std::vector<Eigen::Vector2f> & raw,

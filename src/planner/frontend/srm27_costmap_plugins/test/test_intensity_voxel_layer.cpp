@@ -94,6 +94,7 @@ protected:
        rclcpp::Parameter("terrain.ground_relative_height", ground_relative_height),
        rclcpp::Parameter("terrain.min_obstacle_points", _min_points),
        rclcpp::Parameter("terrain.self_filter_radius", _self_filter_radius),
+       rclcpp::Parameter("terrain.retain_point_bounds", true),
        rclcpp::Parameter("terrain.hold_time", _hold_time)});
     node_ = std::make_shared<nav2_util::LifecycleNode>("intensity_layer_test", "", options);
     tf_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
@@ -116,9 +117,13 @@ protected:
       node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive));
   }
 
-  void observe(float _x, float _y, float z = 0.2F, float intensity = 0.2F)
+  void observe(
+    float _x, float _y, float z = 0.2F, float intensity = 0.2F,
+    std::int64_t stamp_ns = 0)
   {
     sensor_msgs::msg::PointCloud2 cloud;
+    cloud.header.stamp.sec = static_cast<std::int32_t>(stamp_ns / 1'000'000'000LL);
+    cloud.header.stamp.nanosec = static_cast<std::uint32_t>(stamp_ns % 1'000'000'000LL);
     sensor_msgs::PointCloud2Modifier modifier(cloud);
     modifier.setPointCloud2Fields(
       4, "x", 1, sensor_msgs::msg::PointField::FLOAT32, "y", 1,
@@ -166,6 +171,21 @@ TEST_F(IntensityVoxelLayerTest, RawCloudStillUsesAbsoluteVoxelHeight)
   observe(1.05F, 1.05F, 0.90F, 0.12F);
   map_->updateMap(0.0, 0.0, 0.0);
   EXPECT_EQ(cost(1.05, 1.05), nav2_costmap_2d::FREE_SPACE);
+}
+
+TEST_F(IntensityVoxelLayerTest, RetainsLatestObservationStampAcrossEmptyUpdates)
+{
+  configure();
+  observe(1.05F, 1.05F, 0.2F, 0.2F, 42'000'000'000LL);
+  map_->updateMap(0.0, 0.0, 0.0);
+  ASSERT_DOUBLE_EQ(layer_->lastObservationTime(), 42.0);
+
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(0.0, 0.0, 0.0);
+  EXPECT_DOUBLE_EQ(layer_->lastObservationTime(), 42.0);
+
+  layer_->reset();
+  EXPECT_DOUBLE_EQ(layer_->lastObservationTime(), 0.0);
 }
 
 TEST(IntensityVoxelLayerLifecycle, CanReconfigureCostmapAfterCleanup)
@@ -364,4 +384,20 @@ TEST_F(IntensityVoxelLayerTest, SelfFilterRadiusZeroKeepsOldBehaviour)
   observe(0.35, 0.0);
   map_->updateMap(0, 0, 0);
   EXPECT_EQ(cost(0.35, 0.0), nav2_costmap_2d::LETHAL_OBSTACLE);
+}
+
+TEST_F(IntensityVoxelLayerTest, HeldPointBoundsFollowRollingCells)
+{
+  configure(true, false, 1.0);
+  observe(1.03F, 1.07F);
+  map_->updateMap(0.0, 0.0, 0.0);
+  layer_->clearStaticObservations(true, false);
+  map_->updateMap(0.4, 0.3, 0.0);
+  unsigned int x, y;
+  ASSERT_TRUE(layer_->worldToMap(1.03, 1.07, x, y));
+  const auto * bounds = layer_->observedBounds(x, y);
+  ASSERT_NE(bounds, nullptr);
+  EXPECT_NEAR((*bounds)[0], 1.03, 1e-5);
+  EXPECT_NEAR((*bounds)[1], 1.07, 1e-5);
+  EXPECT_EQ(layer_->getCost(x, y), nav2_costmap_2d::LETHAL_OBSTACLE);
 }

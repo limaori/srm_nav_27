@@ -1,15 +1,5 @@
-# SRM 哨兵机器人几何与外参的唯一定义（仿真与实车共用）。
-#
-# 两条链路的分工（"只有一个模型"是这样落地的）：
-#   · 本文件 = **数值**来源：SDF 由 model_builder.build_sdf() 依据它生成，
-#     URDF 由 model_builder.build_urdf() 把这些数值灌进
-#     urdf/srm27_sentry.urdf.xacro 再展开。
-#   · urdf/srm27_sentry.urdf.xacro = **结构**来源：实车建图/导航/独立调试/viz
-#     全部直接读它；它的默认值就是 CAD 实测值，与本文件必须逐项一致。
-#   · 两者的一致性靠"改尺寸两处一起改"来维持（本文件的数值 ↔ xacro 的默认值）；
-#     仿真侧灌值时会覆盖 xacro 的参数，所以漂移只会在"实车链路 vs 仿真链路"之间
-#     显现，改完请对着两边的数值抽查一次。
-#
+# 老哨兵：恢复自 80f20a3233a2be716fc983c9bccdbd65bc41a14c。
+# 仿真与实车共享几何，实车安装角由 lidar.real_rpy 单独覆盖。
 # 坐标系约定（全仓库统一）：
 #   x 前、y 左、z 上；base_link 与实际底盘刚性固定，随底盘自转，**原点在地面**
 #   （轮底 = 0）。CAD 装配体里 base_link 离地 0.1009 m，本文件按"地面 = 0"换算过：
@@ -19,14 +9,15 @@
 #   （导航链路不要这么用，理由见 xacro 文件头）。
 # 质量与惯量仍是简化模型的取值，不视作已标定的整车动力学参数。
 
+cad_visuals: false
+
 robot:
   name: srm_sentry
   base_link: base_link
 
-# 旧几何回退使用简模；COS 的原尺寸网格由独立几何配置启用。
-cad_visuals: false
-
 chassis:
+  # 仅供显式标定的矩形净空检查，保守包住整车旋转外廓。
+  size_xy: [0.66, 0.66]
   # CAD 实测：车体 546 x 550 mm，圆柱半径 0.2743、高 0.2353，圆柱中心离地 0.1504
   radius: 0.2743
   length: 0.2353
@@ -69,23 +60,17 @@ lidar:
   #   parent 是 gimbal_yaw，origin 由 model_builder / xacro 自动换算成"相对云台基座面"
   #   （z = 0.346388 − 0.26805 = 0.078338）。这里写的仍是"云台零位、base_link 系"的
   #   绝对值，改云台角不会也不需要改这一行。
-  # ⚠ 这个 roll 会直接变成仿真雷达的倾斜角和 Point-LIO 的 gravity 方向；若实车雷达
-  #   其实是平装的，改这一行，并同步改 urdf/ 那份 xacro 的 lidar_roll 默认值与 nav2
-  #   参数里的 gravity。
-  # ⚠ 2026-11-13：**实车实测 roll = -30°**（静止 IMU 比力 (0.028,-0.500,0.866) g）。
-  #   urdf/ 那份 xacro 的默认值、实车 nav2 参数里的 gravity 都已改成 -30°，
-  #   这个仿真模型仍保持 +30°（Gazebo 世界/真值/SDF 都是按它自洽建的，改了要连
-  #   config/simulation 的 gravity 一起改并重跑仿真验收）。**不要把这两处当成同一个数**：
-  #   实车链路只认 urdf/ 的默认值 + config/real 的 gravity，仿真链路认这里的 rpy
-  #   + config/simulation 的 gravity。
-  # ⚠ 真值里程计（simulation_ground_truth_odometry）用它算 front_mid360 位姿，
-  #   那是"云台零位"成立的算法：云台一旦转起来，真值链路也要把云台角乘进去。
+  # 2026-11-13 实车静止 IMU 比力 (0.028,-0.500,0.866) g，对应 roll=-30°。
+  # Gazebo 仍用原模型的 +30°；两边的 Point-LIO 重力均按所选安装角计算。
   xyz: [0.12081, -0.056721, 0.346388]
   rpy: [0.523598776, 0.0, 1.099557429]
-  # Gazebo 的发光面相对 front_mid360 IMU 原点沿自身 +Z 偏移。
+  real_rpy: [-0.523598776, 0.0, 1.099557429]
   scan_offset_z: 0.03
-  # CAD 支架使用 bracket_color。简模模式下这些字段也定义黑球和支架的外观，
-  # mode: mesh 仅用于简模模式下的 SDF。
+  # 实车已有 219/227 先验包的 Scan Context 建包高度；不是传感器 TF。
+  real_scan_context_height: 0.2966
+  # 外观：黑球 + 灰色支架圆柱（示意版），与 urdf/ 那份 xacro 完全一致。
+  # mode 只影响 **SDF**（Gazebo 里显示什么）；URDF 侧固定用 CAD 示意外观，
+  # 因为"所有链路共用同一份 URDF"后它只有一套外观。
   visual:
     mode: "sphere"                       # sphere | mesh（仅 SDF 生效）
     radius: 0.014                        # 黑球半径
@@ -181,4 +166,6 @@ yaw_envelope:
 # 更小）；这里仍保留 0.33 作为偏保守的取值，与 nav2 参数里的 robot_radius 一致。
 collision:
   envelope_radius: 0.33
-  overall_height: 0.37805  # 简模云台顶面 = 0.26805 + 0.110 m
+  # 底盘顶面 0.26805 + 上部圆柱 0.110；不得使用 COS 的降高通道。
+  overall_height: 0.37805
+  terrain_vehicle_height: 0.38

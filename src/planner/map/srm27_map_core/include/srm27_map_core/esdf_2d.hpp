@@ -75,6 +75,9 @@ public:
   /// \return 快照非法时返回 false，内部状态被清空。
   bool build(const GridSnapshot & _snapshot, const Config & _config);
 
+  /// 中心可达空间的零净空映射到调用方的整车碰撞阈值。
+  bool build(const GridSnapshot & _snapshot, const Config & _config, double _footprint_offset);
+
   /// \brief 用默认配置建立距离场。
   bool build(const GridSnapshot & _snapshot) { return build(_snapshot, Config()); }
 
@@ -93,6 +96,8 @@ public:
   int sizeX() const { return size_x_; }
   int sizeY() const { return size_y_; }
   double resolution() const { return resolution_; }
+  double originX() const { return origin_x_; }
+  double originY() const { return origin_y_; }
   double halfCellDiagonal() const { return half_cell_diagonal_; }
 
   /// \brief 查询世界坐标处的距离与梯度。

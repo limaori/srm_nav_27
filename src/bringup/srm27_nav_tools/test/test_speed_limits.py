@@ -105,6 +105,27 @@ def test_overlay_files_exist_and_parse():
         )
 
 
+def test_current_real_and_simulation_speed_tiers_match():
+    """当前实车/仿真控制链限幅统一为 3 / 10 / 10 / 30。"""
+    expected = (3.0, 10.0, 10.0, 30.0)
+    for mode in ("real", "simulation"):
+        overlay = speed.load_yaml(str(CONFIG_DIR / mode / speed.OVERLAY_FILENAME))
+        for variant in ("omni", "minco"):
+            section = overlay[f"controller_server@{variant}"]["ros__parameters"]["FollowPath"]
+            if variant == "omni":
+                actual = (abs(section["v_linear_max"]), 10.0,
+                          abs(section["v_angular_max"]), 30.0)
+            else:
+                limits = section["limits"]
+                actual = (limits["max_linear_speed"], limits["max_linear_accel"],
+                          limits["max_angular_speed"], limits["max_angular_accel"])
+            _assert(tuple(float(v) for v in actual) == expected,
+                    f"{mode}/{variant} 限幅应为 {expected}，实际 {actual}")
+        mux = overlay["srm_cmd_mux"]["ros__parameters"]
+        _assert(float(mux["v_max"]) == 3.0 and float(mux["wz_max"]) == 10.0,
+                f"{mode} mux 限幅不一致: {mux}")
+
+
 def test_merge_is_clean_for_every_shipped_params_file():
     """四份 SRM 参数文件都必须能无冲突合并（唯一来源的核心约束）。"""
     for params, expected_variant in PARAMS_CASES:

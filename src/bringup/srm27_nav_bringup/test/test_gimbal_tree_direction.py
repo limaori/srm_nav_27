@@ -31,6 +31,7 @@
 不启动任何节点：只展开 xacro、读 YAML、读脚本。
 """
 
+import struct
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -111,14 +112,62 @@ def test_inverted_tree_puts_gimbal_yaw_at_the_root():
             f"反转树里 livox_scan 必须挂在 gimbal_yaw（雷达就在云台上）: {scan}")
 
 
+def test_dongshao_real_driver_axes():
+    import math
+    from srm_robot_description import build_description, gravity_from_mounting, lidar_mounting
+    from srm27_robot_description import load_geometry
+
+    for mode in ('normal', 'passage'):
+        sim = load_geometry(model='dongshao', dongshao_mode=mode)['lidar']
+        assert abs(sim['rpy'][1] - math.pi / 8) < 1e-6
+        for inverted in (False, True):
+            xml, mount = build_description(str(CONFIG_DIR / 'mapping_params.yaml'), '', '',
+                                           robot_model='dongshao', dongshao_mode=mode,
+                                           gimbal_is_root=inverted)
+            robot = ET.fromstring(xml)
+            big = lidar_mounting(robot, 'base_link', 'gimbal_yaw')['xyz']
+            small = lidar_mounting(robot, 'base_link', 'small_yaw')['xyz']
+            offset = [s - b for s, b in zip(small, big)]
+            assert abs(mount['rpy'][2] - math.atan2(offset[1], offset[0])) < 1e-6
+            assert math.dist(mount['xyz'], sim['xyz']) < 1e-6
+            up = [-g / 9.81 for g in gravity_from_mounting(mount['rpy'])]
+            assert math.dist(up, [-0.021, -0.412, 0.908]) < 0.05
+
+
+def test_legacy_and_cos_extrinsics():
+    import os
+    from unittest.mock import patch
+    from srm27_robot_description import load_geometry, yaw_origin
+    from srm27_robot_description.model_builder import build_urdf, build_sdf
+    from srm_robot_description import lidar_mounting
+
+    for model, height, pivot in (("legacy", 0.346388, 0.26805), ("cos", 0.208768, 0.07335)):
+        with patch.dict(os.environ, SRM27_ROBOT_MODEL=model):
+            geometry = load_geometry()
+            assert abs(yaw_origin(geometry)[2] - pivot) < 1e-9
+            sdf = ET.fromstring(build_sdf()).find("model")
+            assert float(sdf.find("joint[@name='gimbal_yaw_joint']/pose").text.split()[2]) == yaw_origin(geometry)[2]
+            sim = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1))
+            mount = lidar_mounting(sim, "base_link", "front_mid360")
+            assert abs(mount["xyz"][2] - height) < 1e-9
+            for inverted in (False, True):
+                xml, real = _description(inverted)
+                links, joints = _tree(xml)
+                assert "livox_imu" in links and "front_mid360" not in links
+                assert joints["wheel_front_left_joint"][0] == "fixed"
+                assert abs(real["xyz"][2] - height) < 1e-9
+                assert abs(real["rpy"][0] + mount["rpy"][0]) < 1e-9
+                assert abs(real["rpy"][2] - mount["rpy"][2]) < 1e-9
+
+
 def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
     from srm27_robot_description import get_geometry_file, load_geometry
     from srm27_robot_description.model_builder import build_sdf, build_urdf
 
-    geometry = load_geometry()
-    assert Path(get_geometry_file()).name == "srm27_sentry_cos_geometry.yaml"
-    urdf = ET.fromstring(build_urdf(gimbal_is_root=True, gimbal_axis_sign=-1.0))
-    sdf = ET.fromstring(build_sdf()).find("model")
+    geometry = load_geometry(model="cos")
+    assert Path(get_geometry_file("cos")).name == "srm27_sentry_cos_geometry.yaml"
+    urdf = ET.fromstring(build_urdf(geometry, gimbal_is_root=True, gimbal_axis_sign=-1.0))
+    sdf = ET.fromstring(build_sdf(geometry)).find("model")
     for name, position in geometry["wheel"]["positions"].items():
         query = f"joint[@name='wheel_{name}_joint']"
         sdf_pose = sdf.find(f"{query}/pose").text.split()
@@ -131,10 +180,33 @@ def test_simulation_cos_geometry_is_shared_by_urdf_and_sdf():
     scan = urdf.find("joint[@name='front_mid360_to_scan']/origin")
     assert sensor.findtext("ignition_frame_id") == "front_mid360_scan"
     assert float(sensor.findtext("pose").split()[2]) == float(scan.get("xyz").split()[2]) == 0.03
-    collider = sdf.find("link[@name='gimbal_yaw']/collision")
-    upper_z = yaw_height + float(collider.findtext("pose").split()[2]) + (
-        float(collider.findtext("geometry/box/size").split()[2]) / 2)
+    # 两套 IMU 都按车模生成三轴噪声与上电零偏。
+    for name, values in (("front_mid360_imu", geometry["lidar"]["imu"]),
+                         ("chassis_imu", geometry["imu"])):
+        imu = sdf.find(f".//sensor[@name='{name}']")
+        assert float(imu.findtext("update_rate")) == values["update_rate"]
+        for kind in ("angular_velocity", "linear_acceleration"):
+            for axis in ("x", "y", "z"):
+                noise = imu.find(f"imu/{kind}/{axis}/noise")
+                assert noise.get("type") == "gaussian"
+                for key in ("stddev", "bias_stddev"):
+                    assert float(noise.findtext(key)) == values[kind][key] > 0.0
+    velocity = sdf.find("plugin[@filename='libsrm_velocity_system.so']")
+    assert float(velocity.findtext("actuation_delay")) == geometry["control"]["sim_actuation_delay"]
+    assert float(velocity.findtext("braking_deceleration")) == geometry["control"]["sim_braking_deceleration"]
+    for model in (urdf, sdf):
+        assert model.find("link[@name='gimbal_yaw']/collision") is None
+        assert model.find("link[@name='gimbal_yaw']/visual") is not None
+    collider = sdf.find("link[@name='base_link']/collision[@name='chassis_collision']")
+    filename = collider.findtext("geometry/mesh/uri")
+    assert urdf.find("link[@name='base_link']/collision/geometry/mesh").get("filename").endswith(
+        geometry["chassis"]["collision_mesh"])
+    stl = Path(filename.removeprefix("file://")).read_bytes()
+    upper_z = max(max(face[5], face[8], face[11])
+                  for face in struct.iter_unpack("<12fH", stl[84:]))
+    upper_z += float(collider.findtext("pose").split()[2])
     assert abs(upper_z - geometry["collision"]["overall_height"]) < 1e-6
+    assert upper_z < geometry["collision"]["terrain_vehicle_height"] < 0.2495
 
 
 def test_launch_string_flags_are_parsed_as_booleans():
@@ -200,12 +272,13 @@ def test_real_chain_publishes_the_robot_base_tf():
             "固定外参必须缓存（方案 §4.1.1）")
 
 
-def test_real_script_passes_the_inverted_tree_flag():
-    """start_real_nav.sh 必须把 gimbal_is_root:=true 传给 robot_state_publisher。"""
+def test_real_script_selects_tree_direction_for_the_active_chain():
+    """仅 fakeyaw 链反转 TF 树，base_link 里程计链保持原方向。"""
     text = REAL_SCRIPT.read_text()
-    _assert("gimbal_is_root:=true" in text,
-            "实车脚本没有传 gimbal_is_root:=true：TF 树仍是 base_link 为根，"
-            "odom->gimbal_yaw 会继续经过关节角")
+    _assert('if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then' in text,
+            "实车脚本未按 fakeyaw 链选择 TF 树方向")
+    _assert('gimbal_is_root:=true' in text and 'gimbal_is_root:=false' in text,
+            "fakeyaw 链与 base_link 里程计链必须分别设置 true/false")
     _assert("gimbal_joint_type:=revolute" in text, "云台必须仍按真关节处理（/joint_states）")
 
 

@@ -6,6 +6,7 @@
 // （180° 混叠 + 十余米位移，残差还很好看），其中两次数秒后被反向弹回。
 // 这里只测判据本身；提交端接线由 backend_localization_test 覆盖（正常恢复仍能提交）。
 #include "backend/recovery_budget.hpp"
+#include "backend/recovery_consensus.hpp"
 
 #include <gtest/gtest.h>
 
@@ -81,6 +82,58 @@ TEST(RecoveryBudget, ZeroBothAxesDisablesTheGate) {
     config.max_translation_correction = 0.0;
     config.max_rotation_correction_rad = 0.0;
     EXPECT_TRUE(recoveryCorrectionWithinBudget(delta(45.2, 176.6), config, true));
+}
+
+TEST(RecoveryConsensus, IndependentWindowsCannotStraddleEpochGenerationTransactionOrGap) {
+    RecoveryConsensus consensus;
+    CorrectionAnchorConfig limits;
+    RecoveryWork work;
+    work.identity.status = LocalizationStatus::Lost;
+    work.frame.odom_pose.setIdentity();
+    work.source_span_seconds = .10;
+    auto vote = [&](double t) {
+        work.frame.timestamp = t;
+        return consensus.observe(work, Eigen::Matrix4d::Identity(), limits);
+    };
+    EXPECT_EQ(vote(10.), 1);
+    EXPECT_EQ(vote(10.), 1);
+    EXPECT_EQ(vote(10.10), 1);  // same cloud at both boundaries
+    EXPECT_FALSE(consensus.seed(work));
+    EXPECT_EQ(vote(10.20), 2);
+    work.frame.timestamp = 10.40;
+    ASSERT_TRUE(consensus.seed(work));
+    work.identity.epoch++;
+    EXPECT_FALSE(consensus.seed(work));
+    EXPECT_EQ(vote(10.40), 1);
+    work.identity.state_generation++;
+    EXPECT_EQ(vote(10.60), 1);
+    work.identity.reset_transaction_id++;
+    EXPECT_EQ(vote(10.80), 1);
+    EXPECT_EQ(vote(11.80), 1);
+    EXPECT_EQ(vote(12.00), 2);
+}
+
+TEST(RecoveryConsensus, CompareAtSensorAndRejectDriftingOrNonfiniteCorrections) {
+    RecoveryConsensus consensus;
+    CorrectionAnchorConfig limits;
+    RecoveryWork work;
+    work.frame.odom_pose.setIdentity();
+    work.frame.odom_pose(0, 3) = 10.;
+    const auto vote = [&](double yaw, double dx) {
+        work.frame.timestamp += .2;
+        auto transform = yawGuess(yaw * kDeg, Eigen::Vector3d(dx, 0., 0.));
+        return consensus.observe(work, transform, limits);
+    };
+    EXPECT_EQ(vote(0., 0.), 1);
+    EXPECT_EQ(vote(.9, 0.),
+              0);  // <1 degree, but at 10 m this moves the robot >12 cm
+    EXPECT_EQ(vote(0., 0.), 1);
+    EXPECT_EQ(vote(0., .08), 2);
+    EXPECT_EQ(vote(0., .16), 0);
+    EXPECT_EQ(vote(0., 0.), 1);
+    EXPECT_EQ(vote(180., 0.), 0);
+    EXPECT_EQ(vote(0., std::numeric_limits<double>::quiet_NaN()), 0);
+    EXPECT_EQ(vote(0., 0.), 1);
 }
 
 }  // namespace

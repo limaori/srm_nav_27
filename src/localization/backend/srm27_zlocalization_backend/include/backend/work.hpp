@@ -110,6 +110,7 @@ struct RecoveryWork {
     RecoveryIdentity identity;
     Eigen::Matrix4d predicted_map_pose = Eigen::Matrix4d::Identity();
     std::optional<RelocalizationPositionPrior> startup_hint_prior;
+    std::optional<RelocalizationPositionPrior> local_recovery_prior;
     std::optional<RelocalizationPositionPrior> uwb_prior;
     std::vector<FrontendFrame> source_history;
     int accumulated_frames = 0;

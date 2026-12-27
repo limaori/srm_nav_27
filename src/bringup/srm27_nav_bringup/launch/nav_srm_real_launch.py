@@ -50,7 +50,7 @@
 
 用法::
 
-    # 默认：--lio + MINCO + fakeyaw + mux（推荐入口是 scripts/bringup/start_real_nav.sh）
+    # 默认：ZLIO + Z-Localization + MINCO + fakeyaw + mux（推荐入口是 scripts/bringup/start_real_nav.sh）
     ros2 launch srm27_nav_bringup nav_srm_real_launch.py \\
         map:=/abs/map.yaml prior_pcd_file:=/abs/prior.pcd \\
         params_file:=/abs/config/real/nav2_params_srm_minco_fakeyaw.yaml \\
@@ -80,6 +80,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     LogInfo,
     OpaqueFunction,
+    SetLaunchConfiguration,
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -88,15 +89,25 @@ from launch.utilities import normalize_to_list_of_substitutions, perform_substit
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile, ParameterValue
 from nav2_common.launch import RewrittenYaml
+from srm27_robot_description import model_launch_actions
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
 _SCRIPTS_DIR = os.path.join(
     get_package_prefix("srm27_nav_tools"), "lib", "srm27_nav_tools"
 )
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_PASSAGE_SCRIPTS_DIR = os.path.join(
+    get_package_prefix("srm27_passage"), "lib", "srm27_passage"
+)
+for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
+    if _dir not in sys.path:
+        sys.path.insert(0, _dir)
 
+from srm_passage import (  # noqa: E402
+    configure_passage_goal_recovery,
+    configure_real_passages,
+    passage_spin_guard_node,
+)
 from srm_speed_limits import SpeedLimitParams  # noqa: E402
 
 #: fakeyaw 迁移链上 Nav2 的输出话题（fake_vel_transform 的输入）。
@@ -139,7 +150,7 @@ def _find_node_section(cfg, node_name):
 
 def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
                         cmd_vel_nav_topic, mux_nav_topic, mux_output_topic,
-                        use_mux, yaw_mode):
+                        use_mux, yaw_mode, cloud_avoidance=False):
     """启动时核对并打印最终速度链与 TF owner（实车版，规则与仿真入口一致）。
 
     这里只**读参数文件核对**，不改写任何东西：
@@ -239,11 +250,16 @@ def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
             f"实际是 {mux_output_topic!r}：否则 srm27_nav_protocol 收不到速度。"
         )
 
-    chain = (
-        f"    Nav2[{cmd_vel_nav_topic}] → fake_vel_transform[{mux_nav_topic}]"
-        + (f" → srm_cmd_mux[{mux_output_topic}]" if use_mux else " → （不经 mux）")
-        + " → srm27_nav_protocol → 串口\n"
-    )
+    if cloud_avoidance:
+        chain = (
+            "    Nav2[cmd_vel_before_avoidance] → "
+            f"cloud_avoidance[{cmd_vel_nav_topic}] → "
+            f"fake_vel_transform[{mux_nav_topic}]"
+        )
+    else:
+        chain = f"    Nav2[{cmd_vel_nav_topic}] → fake_vel_transform[{mux_nav_topic}]"
+    chain += (f" → srm_cmd_mux[{mux_output_topic}]" if use_mux else " → （不经 mux）")
+    chain += " → srm27_nav_protocol → 串口\n"
     if use_mux:
         chain += (
             f"    {MUX_SPIN_TOPIC}(决策层 wz) → srm_cmd_mux（只取 angular.z，"
@@ -301,31 +317,67 @@ REAL_YASTAR_OVERRIDE = {
 class RealPlannerParams(RewrittenYaml):
     def perform(self, context):
         path = super().perform(context)
-        if not _as_bool(LaunchConfiguration("use_yastar_planner").perform(context)):
+        use_yastar = _as_bool(LaunchConfiguration("use_yastar_planner").perform(context))
+        use_minisnap = _as_bool(LaunchConfiguration("use_minisnap_smoother").perform(context))
+        use_cloud_avoidance = _as_bool(
+            LaunchConfiguration("cloud_avoidance").perform(context))
+        profile = LaunchConfiguration("passage_profile", default="").perform(context)
+        if not use_yastar and use_minisnap and not profile and not use_cloud_avoidance:
             return path
 
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
-        planner = config.get("planner_server", {}).get("ros__parameters", {})
-        if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
-            raise RuntimeError("use_yastar_planner requires planner_server with a single GridBased planner")
-        existing = planner.get("GridBased") or {}
-        if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
-            return path
-        if existing.get("plugin") == REAL_YASTAR_OVERRIDE["plugin"]:
-            # 参数文件本身就是 YAstar：那份文件是调参现场，只补它没写的键。
-            merged = dict(REAL_YASTAR_OVERRIDE)
-            merged.update(existing)
-        else:
-            # 从 ThetaStar 等其它插件切过来：整段替换，避免把别的插件的键带进来。
-            merged = dict(REAL_YASTAR_OVERRIDE)
-        if merged == existing:
-            # 已经一致：**不要**回写源文件。
-            # 旧实现每次 --yastar-planner 都用 yaml.safe_dump 覆盖参数文件：注释全丢、
-            # 键序被重排，源树里的"调参现场"被改成生成物，和 build_realmatch_params.py
-            # 的输出混在一起后很难分辨是谁覆盖了谁（2026-11-26 排查实车配置被覆盖时踩到）。
-            return path
-        planner["GridBased"] = merged
+        if profile:
+            settings = context.launch_configurations
+            configure_real_passages(
+                config, profile, settings.get("map", ""), settings.get("robot_model"),
+                settings.get("dongshao_mode", "normal"), settings.get("passage_geometry"),
+            )
+
+        if use_yastar or profile:
+            planner = config.get("planner_server", {}).get("ros__parameters", {})
+            if planner.get("planner_plugins") != ["GridBased"] or "GridBased" not in planner:
+                raise RuntimeError("YAstar 需要单一 GridBased 规划器")
+            existing = planner.get("GridBased") or {}
+            if existing.get("plugin") == "srm27_minco_planner::MincoPlanner":
+                if not profile and use_minisnap:
+                    return path
+            else:
+                merged = dict(REAL_YASTAR_OVERRIDE)
+                if existing.get("plugin") == REAL_YASTAR_OVERRIDE["plugin"]:
+                    merged.update(existing)
+                if merged == existing and not profile and use_minisnap:
+                    return path
+                planner["GridBased"] = merged
+        if not use_minisnap:
+            bt = config.get("bt_navigator", {}).get("ros__parameters", {})
+            bt["default_nav_to_pose_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_to_pose_w_replanning_and_recovery.xml")
+            bt["default_nav_through_poses_bt_xml"] = (
+                "$(find-pkg-share srm27_nav_bringup)/nav2_bt/navigate_through_poses_w_replanning_and_recovery.xml")
+        if profile:
+            configure_passage_goal_recovery(config)
+        if use_cloud_avoidance:
+            # Match simulation's single-acquisition dynamic velocity-field path.
+            # Real terrain_analysis stores ground-relative obstacle height in
+            # PointCloud2.intensity, so cloud_avoidance consumes terrain_map.
+            for name in ("local_costmap", "global_costmap"):
+                section = config[name][name]["ros__parameters"]
+                inflation = section["inflation_layer"]
+                inflation["inflation_radius"] = max(
+                    float(inflation["inflation_radius"]), float(section["robot_radius"]) + 0.02)
+                layer = section["intensity_voxel_layer"]
+                layer["hold_time"] = 0.0
+                source = "terrain_map" if name == "local_costmap" else "terrain_map_ext"
+                layer["observation_sources"] = source
+                layer[source]["observation_persistence"] = 0.0
+                section["update_frequency"] = 20.0
+                section["publish_frequency"] = 10.0
+            for name in ("terrain_analysis", "terrain_analysis_ext"):
+                terrain = config[name]["ros__parameters"]
+                terrain.update(decayTime=0.0, noDecayDis=0.0, voxelTimeUpdateThre=0.0)
+            planner = config["planner_server"]["ros__parameters"]
+            planner.setdefault("MincoPlanner", {})["velocity_field_topic"] = "dynamic_velocity_field"
         # 需要合并时写临时文件，源文件保持只读：launch 不应修改仓库里的配置。
         import tempfile
 
@@ -335,6 +387,18 @@ class RealPlannerParams(RewrittenYaml):
             yaml.safe_dump(config, stream)
         return handle.name
 
+
+
+def _resolve_passage_rotation(context):
+    settings = context.launch_configurations
+    enabled = bool(settings["passage_profile"])
+    upstream = settings["mux_spin_topic"]
+    if enabled and (not _as_bool(settings["use_chassis_mux"]) or not upstream):
+        raise ValueError("实车过洞需要底盘 mux 和独立自转话题")
+    return [
+        SetLaunchConfiguration("passage_rotation_enabled", str(enabled)),
+        SetLaunchConfiguration("selected_spin_topic", "passage/rotation_cmd" if enabled else upstream),
+    ]
 
 def _default_backend_config(profile):
     """backend 是可选实验包：没装时返回空串，由 localization_launch 在真正启用时报错。"""
@@ -368,6 +432,7 @@ def generate_launch_description():
     zlio_config = LaunchConfiguration("zlio_config")
     use_velocity_smoother = LaunchConfiguration("use_velocity_smoother")
     cmd_vel_nav_topic = LaunchConfiguration("cmd_vel_nav_topic")
+    cloud_avoidance = LaunchConfiguration("cloud_avoidance")
     map_to_odom_x = LaunchConfiguration("map_to_odom_x")
     map_to_odom_y = LaunchConfiguration("map_to_odom_y")
     map_to_odom_yaw = LaunchConfiguration("map_to_odom_yaw")
@@ -442,6 +507,10 @@ def generate_launch_description():
             "zlio_config": zlio_config,
             # 实车的 ZLIO 输入接线（与仿真那份不同：消息格式、话题名、IMU 单位、帧名）。
             # 抄仿真会让滤波器当场发散：仿真 IMU 是 m/s²（scale 1.0），实车 MID-360 是 g（9.81）。
+            "robot_model": LaunchConfiguration("robot_model"),
+            "dongshao_mode": LaunchConfiguration("dongshao_mode"),
+            "lidar_xyz": LaunchConfiguration("lidar_xyz"),
+            "lidar_rpy": LaunchConfiguration("lidar_rpy"),
             "zlio_input_type": "livox",
             "zlio_lidar_topic": "livox/lidar",
             "zlio_imu_topic": "livox/imu_saturated",
@@ -450,7 +519,10 @@ def generate_launch_description():
             # 迁移链路：fake_vel_transform 夹在 Nav2 输出与 mux 之间。
             "use_fake_vel_transform": use_fakeyaw_transform,
             "use_velocity_smoother": use_velocity_smoother,
-            "cmd_vel_nav_topic": cmd_vel_nav_topic,
+            "cmd_vel_nav_topic": PythonExpression([
+                "'cmd_vel_before_avoidance' if '", cloud_avoidance,
+                "'.lower() == 'true' else '", cmd_vel_nav_topic, "'",
+            ]),
             "map_to_odom_x": map_to_odom_x,
             "map_to_odom_y": map_to_odom_y,
             "map_to_odom_yaw": map_to_odom_yaw,
@@ -486,11 +558,32 @@ def generate_launch_description():
             # mux 的输入 1：fake_vel_transform 的输出（只取平移）。
             "nav_topic": mux_nav_topic,
             # mux 的输入 2：决策层的底盘 wz（方案 §4.3）。留空 = 单输入（导航同时拥有 wz）。
-            "spin_topic": mux_spin_topic,
+            "spin_topic": LaunchConfiguration("selected_spin_topic", default=mux_spin_topic),
             # 实车出口必须是串口节点订阅的话题。
             "output_topic": mux_output_topic,
             "decision_required": LaunchConfiguration("decision_required"),
         }.items(),
+    )
+
+    passage_rotation = passage_spin_guard_node(
+        namespace, use_sim_time, mux_spin_topic, use_zlocalization_backend,
+        IfCondition(LaunchConfiguration("passage_rotation_enabled")),
+    )
+
+    cloud_guard = Node(
+        condition=IfCondition(cloud_avoidance),
+        package="srm27_nav_tools",
+        executable="cloud_avoidance.py",
+        name="cloud_avoidance",
+        output="screen",
+        namespace=namespace,
+        parameters=[{
+            "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
+            # Real terrain_analysis publishes ground-relative height in intensity.
+            "terrain_heights": ParameterValue(True, value_type=bool),
+        }],
+        remappings=[("output", cmd_vel_nav_topic)],
+        additional_env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
     )
 
     # 3) 云台关节角 -> /joint_states（**必须起**，见下）
@@ -531,8 +624,14 @@ def generate_launch_description():
         }.items(),
     )
 
-    ld = LaunchDescription()
+    ld = LaunchDescription(model_launch_actions())
+    ld.add_action(DeclareLaunchArgument("lidar_xyz", default_value=""))
+    ld.add_action(DeclareLaunchArgument("lidar_rpy", default_value=""))
     ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
+    ld.add_action(DeclareLaunchArgument(
+        "cloud_avoidance", default_value="false",
+        description="启用单帧 terrain_map 动态速度场避障，保持当前速度档位",
+    ))
 
     ld.add_action(
         DeclareLaunchArgument(
@@ -576,9 +675,13 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "odometry_frontend",
-            default_value="point_lio",
+            default_value=PythonExpression([
+                "'zlio' if '", use_lio_odometry, "'.lower() in ('true','1','yes','on') and not any(",
+                "v.lower() in ('true','1','yes','on') for v in ('", slam, "','", use_pcd_localization,
+                "')) else 'point_lio'",
+            ]),
             description=(
-                "里程计前端: point_lio（默认，实车已验证）或 zlio（实车参数见 "
+                "里程计前端: point_lio 或 zlio（默认，实车参数见 "
                 "config/real/zlio_mid360.yaml）。zlio 需要 use_lio_odometry:=True"
             ),
         )
@@ -628,6 +731,14 @@ def generate_launch_description():
             default_value="False",
             choices=["True", "False"],
             description="Use srm27_nav_planner::YAstarGlobalPlanner as the GridBased global planner",
+        )
+    )
+    ld.add_action(
+        DeclareLaunchArgument(
+            "use_minisnap_smoother",
+            default_value="True",
+            choices=["True", "False"],
+            description="是否启用 MinimumSnap 路径平滑器；False 时使用不含 SmoothPath 的行为树",
         )
     )
     ld.add_action(
@@ -769,9 +880,12 @@ def generate_launch_description():
     ld.add_action(
         DeclareLaunchArgument(
             "use_zlocalization_backend",
-            default_value="False",
+            default_value=PythonExpression([
+                "'", use_lio_odometry, "'.lower() in ('true','1','yes','on') and '",
+                odometry_frontend, "' == 'zlio'",
+            ]),
             description=(
-                "用 srm27_zlocalization_backend 发布 map->odom（实验模式，默认关闭）。"
+                "用 srm27_zlocalization_backend 发布 map->odom（ZLIO 导航默认开启）。"
                 "要求 use_lio_odometry:=True + odometry_frontend:=zlio；先验/回环/UWB 独立选择；"
                 "与 use_pcd_localization / 静态 map->odom / slam 互斥"
             ),
@@ -841,6 +955,7 @@ def generate_launch_description():
             ),
             _as_bool(context.launch_configurations.get("use_chassis_mux", "True")),
             context.launch_configurations.get("yaw_mode", "auto"),
+            _as_bool(context.launch_configurations.get("cloud_avoidance", "False")),
         )
 
     ld.add_action(
@@ -851,7 +966,16 @@ def generate_launch_description():
         )
     )
 
+    ld.add_action(DeclareLaunchArgument(
+        "passage_profile", default_value="",
+        description="当前地图经过校验的通道几何 YAML（需含 calibrated: true）"))
+    ld.add_action(DeclareLaunchArgument(
+        "passage_geometry", default_value="",
+        description="可选：覆盖实车标定几何 YAML；留空默认使用 srm27_robot_description 唯一车模"))
+    ld.add_action(OpaqueFunction(function=_resolve_passage_rotation))
+    ld.add_action(cloud_guard)
     ld.add_action(bringup_cmd)
+    ld.add_action(passage_rotation)
     ld.add_action(chassis_mux_cmd)
     ld.add_action(gimbal_relay_cmd)
     ld.add_action(rviz_cmd)

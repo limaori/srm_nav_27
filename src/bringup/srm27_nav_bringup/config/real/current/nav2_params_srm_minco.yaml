@@ -73,6 +73,19 @@
 # =============================================================
 
 # 取自 mapping_params.yaml（PublishFreq 10Hz 是实车建图用的值；上游实车配置是 20Hz）
+# dongshao 普通姿态采用用户确认的实车外接半径，目标缝宽 0.80 m。
+# 由 nav2_stack_launch.py 消费并覆盖下面的历史外形参数，只作用于实车。
+# 0.0146 是 0.05 m 栅格下的初始调参值，不能据此保证实际墙面净空。
+# costmap_radius 为规划半径，已经包含目标的每侧 0.05 m 几何余量。
+# 降云台姿态继续使用 YAML 半径，通道标定仍负责过洞长宽和净高。
+real_robot_geometry:
+  ros__parameters:
+    dongshao:
+      normal:
+        robot_radius: 0.35
+        clearance_margin: 0.0146
+        costmap_radius: 0.40
+
 livox_ros_driver2:
   ros__parameters:
     xfer_format: 4                                      # 4-AllMsg（Point-LIO 需要 CustomMsg）
@@ -453,7 +466,8 @@ bt_navigator:
       - nav2_back_up_action_bt_node
       - nav2_drive_on_heading_bt_node
       - nav2_clear_costmap_service_bt_node
-      - srm27_remove_passed_goals_bt_node                      # 自研: 按"半径 + 到过又走开"删已过的途径点(route_aware BT 用)
+      - srm27_remove_passed_goals_bt_node                      # 自研: 按严格到达半径顺序删已到达的途径点(route_aware BT 用)
+      - srm27_passage_bt_nodes                                 # 独立过洞包: 过洞提交期间暂停全局重规划
       - nav2_is_stuck_condition_bt_node
       - nav2_goal_reached_condition_bt_node
       - nav2_goal_updated_condition_bt_node
@@ -527,16 +541,13 @@ controller_server:
       # 注意：本插件**没有** rot_stopped_velocity 参数（角速度不参与判定）；
       # 参数文件里若残留它，它不会被声明也不会被读取 ——
       # scripts/srm_minco_real_preflight.py 会在文本层拦下这种残留。
-      # 与实车 Omni 配置保持一致（main 已由 0.15 放宽到 0.4）：航点跳过半径 0.35 必须小于
-      # 本容差，否则最后一个航点会在判定到达前被删掉、车掉头往回走（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的约束说明）。
+      # 终点位置容差；途径点由 BT 以 0.70 m 半径按序确认，keep_last=true 保留最终目标，
+      # 因此最终到达仍由本 GoalChecker 独立判定。
       # 平面位置容差（米）。它同时是**终点急停的进入半径**（terminal.tolerance = 0 会跟随它），
       # 所以这一个数同时决定"在哪开始急刹"和"多近算到点"。
       # 0.50 的含义：车距末点 0.50 m 时立刻给零速，滑行 v²/(2·a_chassis) 后停下；
       # 只要底盘减速能力 >= v_entry²/(4·tol)（见 terminal 段注释）停车点就仍在末点 ±0.5 m 内。
-      # 约束：必须大于行为树的航点跳过半径 0.35（见 nav2_bt/
-      # navigate_through_poses_w_replanning_and_recovery.xml 的说明），且不小于
-      # terminal_reached_radius（0.20）。0.50 > 0.35 与 0.50 > 0.20 都满足。
+      # 约束：不小于 terminal_reached_radius（0.20）。途径点半径不控制最终目标判定。
       xy_goal_tolerance: 0.50                           # 平面位置容差（米）
       yaw_goal_tolerance: 6.28                          # 航向角容差（弧度），自由 yaw
       trans_stopped_velocity: 0.03                      # 判定停稳的平移速度阈值（米/秒）
@@ -653,7 +664,7 @@ controller_server:
         max_sample_gap: 0.60
         max_position_jump: 0.75                         # 位置跳变阈值（米），超过按定位重置
         max_yaw_jump: 1.20                              # 航向跳变阈值（弧度）
-        velocity_filter_alpha: 0.35                     # 速度一阶低通系数（0 表示关闭）
+        velocity_filter_alpha: 0.35                     # 当前采样权重，1 表示关闭低通，0 保持初始速度
 
       minco:                                            # MINCO 优化器
         polynomial_order: 5                             # 只支持五次多项式
@@ -691,6 +702,9 @@ controller_server:
         # w_v=60/w_a=300 -> 0.480/0.276（双双达标）。同时工作线程还有一次确定性时间拉伸修复兜底。
         w_velocity: 60.0                                # 速度软约束权重
         w_acceleration: 300.0                           # 加速度软约束权重
+        # MINCO 内部路标点跟随本次输入的平滑路径，避免 jerk/时间代价把弯道切短。
+        # 与当前实车 fakeyaw 配置采用相同的吸引权重，碰撞和动力学仍由原硬校验把关。
+        w_reference: 135.0                              # 平滑路径路标点吸引权重
         w_time_ratio: 1.0                               # PRE 段时长比例惩罚权重
         soft_hinge_beta: 20.0                           # 软 hinge 平滑系数
         # 优化目标相对硬校验阈值的额外余量（米）。优化器对障碍是软约束，最优点会停在
@@ -785,7 +799,7 @@ controller_server:
         # 0 表示退化为使用 limits.max_linear_accel。取小了会把候选轨迹一律判死
         # （实测：0.5 m/s 档要求 1.77 s 尚可通过，1.5 m/s 档要求 5.1 s 就必然失败，
         # 现场表现为规划一直失败、车被 recovery 拖来拖去）。**必须按实车制动辨识填写。**
-        braking_deceleration: 0.0
+        braking_deceleration: 7.0  # 保留原制动估计，未做实车标定
         # 有效反应延迟（米/秒^2 无关，单位秒）：从下发命令到车真正动起来的时间。
         # ⚠ 这个参数以前与 state_timeout 共用（代码里 config.reaction_latency = state_timeout）。
         # 实车把两者拆开了：state_timeout 必须不小于里程计到达周期（10 Hz -> 0.25 s），
@@ -873,7 +887,7 @@ local_costmap:
         # 2026-10-10: 与仿真同步 0.5 → 0.7（路径更居中、离墙更远）。
         # ⚠ 当初调小到 0.5 就是为了钻窄道；注意本层只影响 planner 选路，MINCO 控制器的
         #   净空判定不看膨胀层（只取 LETHAL_OBSTACLE）。窄道通过性变差就改回 0.5。
-        inflation_radius: 0.7           # 障碍膨胀半径(m)
+        inflation_radius: 0.05          # 障碍膨胀半径(m)
       always_send_full_costmap: False
 
 global_costmap:
@@ -920,7 +934,7 @@ global_costmap:
         # 2026-10-10: 与仿真同步 0.5 → 0.7（路径更居中、离墙更远）。
         # ⚠ 当初调小到 0.5 就是为了钻窄道；注意本层只影响 planner 选路，MINCO 控制器的
         #   净空判定不看膨胀层（只取 LETHAL_OBSTACLE）。窄道通过性变差就改回 0.5。
-        inflation_radius: 0.7           # 障碍膨胀半径(m)
+        inflation_radius: 0.05          # 障碍膨胀半径(m)
       always_send_full_costmap: False
 
 # yaml_filename 由 launch 传入

@@ -1,0 +1,100 @@
+# 仿真建图：固定在 map 上俯视，不锁车。相对话题跟随 RViz 的机器人命名空间。
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: map
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane: XY
+      Plane Cell Count: 50
+      Alpha: 0.25
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/Map
+      Name: SLAM map
+      Enabled: true
+      Alpha: 0.7
+      Draw Behind: true
+      Topic:
+        Value: map
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+      Update Topic:
+        Value: map_updates
+    - Class: rviz_default_plugins/RobotModel
+      Name: Robot
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: robot_description
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+      Visual Enabled: true
+    - Class: rviz_default_plugins/Axes
+      Name: Chassis axes
+      Enabled: true
+      Reference Frame: base_link
+      Length: 0.65
+      Radius: 0.035
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Registered cloud
+      Enabled: true
+      Topic:
+        Value: registered_scan
+        Reliability Policy: Best Effort
+        Depth: 5
+      Position Transformer: XYZ
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0.3
+    - Class: rviz_default_plugins/LaserScan
+      Name: SLAM scan
+      Enabled: true
+      Topic:
+        Value: obstacle_scan
+        Reliability Policy: Best Effort
+        Depth: 5
+      Color Transformer: FlatColor
+      Color: 255; 80; 60
+      Style: Points
+      Size (Pixels): 3
+    - Class: rviz_default_plugins/Axes
+      Name: 洞哨前向（大 yaw 指向小 yaw）
+      Enabled: true
+      Reference Frame: gimbal_cad_frame
+      Length: 0.65
+      Radius: 0.035
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+      Show Names: false
+      Marker Scale: 0.3
+  Enabled: true
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 14
+      Focal Point: {X: 2, Y: 1, Z: 0}
+      Pitch: 1.55
+      Target Frame: <Fixed Frame>
+      Yaw: -0.529308027795
+Window Geometry:
+  Height: 760
+  Width: 920
+  Hide Left Dock: false
+  Hide Right Dock: true

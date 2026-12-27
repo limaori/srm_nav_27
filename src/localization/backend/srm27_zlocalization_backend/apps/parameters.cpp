@@ -216,6 +216,10 @@ void ParameterReader::loadRecovery() {
     getParam("recovery/suspect_failures_before_lost",
              parameters_.runtime.recovery.suspect_failures_before_lost);
     getParam("recovery/automatic_when_lost", parameters_.runtime.recovery.automatic_when_lost);
+    getParam("recovery/confirmation_frames", parameters_.runtime.recovery.confirmation_frames);
+    getParam("recovery/confirmation_max_rmse", parameters_.runtime.recovery.confirmation_max_rmse);
+    getParam("recovery/confirmation_min_support",
+             parameters_.runtime.recovery.confirmation_min_support);
     getParam("recovery/max_translation_correction",
              parameters_.runtime.recovery.max_translation_correction);
     double recovery_max_rotation_correction_deg = 20.0;
@@ -234,6 +238,8 @@ void ParameterReader::loadRecovery() {
     getParam<double>("recovery/source/max_rotation_deg", recovery_source_max_rotation_deg, 0.0);
     parameters_.runtime.recovery.source.max_rotation_rad =
         degreesToRadians(recovery_source_max_rotation_deg);
+    getParam("recovery/initial_descriptor_max_rmse",
+             parameters_.runtime.relocalization.initial_descriptor_max_rmse);
     getParam("recovery/initial_max_descriptor_distance",
              parameters_.runtime.relocalization.initial_relocalization_max_descriptor_distance);
     getParam("recovery/descriptor_distance_limit",

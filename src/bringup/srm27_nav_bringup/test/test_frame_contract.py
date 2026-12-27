@@ -61,3 +61,12 @@ def test_tf_publisher_ownership_and_localization_mode_contracts_are_explicit():
     assert contract["localization_modes"]["exactly_one_active"] == [
         "point_lio", "zlio", "gicp", "ground_truth"
     ]
+
+
+def test_navigation_rviz_receives_best_effort_terrain_cloud():
+    for filename in ("nav2_default_view.rviz", "nav2_dongshao_normal_view.rviz",
+                     "nav2_dongshao_passage_view.rviz"):
+        config = yaml.safe_load((PACKAGE_ROOT / "rviz" / filename).read_text())
+        terrain = next(display for display in config["Visualization Manager"]["Displays"]
+                       if display.get("Name") == "TerrainMapExt")
+        assert terrain["Topic"]["Reliability Policy"] == "Best Effort", filename

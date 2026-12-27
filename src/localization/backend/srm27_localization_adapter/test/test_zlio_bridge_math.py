@@ -50,10 +50,12 @@ from zlio_bridge import (  # noqa: E402
     _Rigid,
     _clip_below,
     _epoch_anchor,
+    _gap_rate_agreement,
     _imu_gap_yaw,
     _joint_gap_motion,
     _quat_inverse,
     _quat_rotate,
+    _registered_scan,
     _yaw_motion,
     _yaw_of,
 )
@@ -353,6 +355,12 @@ class _AnchorScope:
     def _imu_gap_motion(self, first_stamp):
         return ZlioBridge._imu_gap_motion(self, first_stamp)
 
+    def _chassis_gap_motion(self, first_stamp):
+        return ZlioBridge._chassis_gap_motion(self, first_stamp)
+
+    def _checked_gap_motion(self, first_stamp, candidate, note):
+        return ZlioBridge._checked_gap_motion(self, first_stamp, candidate, note)
+
 
 def _anchor_scope(**overrides):
     """复现 bag real_zloc_1127_222212 的换代：末帧在 0 s，首帧在 2.0 s。"""
@@ -370,6 +378,8 @@ def _anchor_scope(**overrides):
         epoch_anchor_imu_topic="livox/imu",
         epoch_anchor_imu_gap_max=0.25,
         imu_samples=deque(),
+        chassis_samples=deque(),
+        joint_rates=deque(),
         imu_gap_frames=0,
         anchor_on_epoch_change=True,
         _lookup_joint=lambda stamp: None,
@@ -379,6 +389,61 @@ def _anchor_scope(**overrides):
 
 
 FIRST_STAMP = Time(nanoseconds=2_000_000_000)
+
+
+def test_sparse_front_imu_matches_encoders_at_acquisition_time():
+    # The gimbal stops 10 ms into one 250 ms hole. Connecting the two
+    # front samples linearly mis-estimates the integrated angle by > 8 deg.
+    stop = FIRST_STAMP.nanoseconds
+    body = _imu_ramp(8., 2., start_ns=0)
+    joint = [(t, -8. - (2.6 if t < 1_260_000_000 else 0.)) for t, _ in body]
+    front = [(t, v+8.) for t, v in joint if t % 250_000_000 == 0]
+    delta = -2.6*1.2575
+    assert abs(_imu_gap_yaw(front, 0, stop)[0] - delta) > math.radians(8.)
+    assert _gap_rate_agreement(front, body, joint, 0, stop, delta)
+    assert not _gap_rate_agreement(front, body, joint, 0, stop, delta+.2)
+    assert not _gap_rate_agreement(front, body, joint[30:], 0, stop, delta)
+    assert not _gap_rate_agreement(front[2:], body, joint, 0, stop, delta)
+    wrong = [(t, v+(.4 if i % 2 else -.4)) for i, (t, v) in enumerate(front)]
+    assert not _gap_rate_agreement(wrong, body, joint, 0, stop, delta)
+
+
+def test_spinning_epoch_needs_independent_agreement_for_large_yaw():
+    # In 2 s the chassis turns more than twice, the gimbal turns -165 degrees.
+    yaw = math.radians(-165.)
+    first_raw = _Rigid()
+    for error, missing, expect in ((3., False, True), (14., False, False),
+                                   (0., True, False)):
+        chassis = _imu_ramp(8., 2., start_ns=0)
+        scope = _anchor_scope(
+            mount=MOUNT, imu_samples=deque(_imu_ramp((yaw+math.radians(error))/2, 2.,
+                                                      step_s=.25, start_ns=0)),
+            chassis_samples=deque(v for v in chassis if not missing or v[0] > 200_000_000),
+            _lookup_joint=lambda stamp: _yaw_motion(16.-yaw if stamp.nanoseconds else 0.))
+        previous = scope.t_off * scope.last_raw
+        ZlioBridge._anchor(scope, 1, first_raw, FIRST_STAMP)
+        motion = MOUNT.inverse() * _yaw_motion(yaw) * MOUNT if expect else _Rigid()
+        expected = previous * motion
+        assert angle_between(scope.t_off, expected) < 1.e-7
+        assert max(abs(a-b) for a, b in zip(scope.t_off.t, expected.t)) < 1.e-8
+        assert ("src=chassis+joint+imu" in scope.events[-1][1]) == expect
+
+
+def test_tilted_imu_gap_uses_mount_axis_and_lever_arm():
+    for roll in (-30.0, 0.0, 30.0):
+        mount = _Rigid(quat_from_rpy(math.radians(roll), 0.0, 1.1), (0.12, -0.06, 0.08))
+        scope = _anchor_scope(mount=mount, epoch_anchor_imu_buffer_ns=3_000_000_000)
+        x, y, z = _quat_rotate(mount.inverse().q, (0.0, 0.0, -0.5))
+        for stamp in range(0, 2_000_000_001, 100_000_000):
+            msg = types.SimpleNamespace(
+                header=types.SimpleNamespace(stamp=Time(nanoseconds=stamp).to_msg()),
+                angular_velocity=types.SimpleNamespace(x=x, y=y, z=z))
+            ZlioBridge._on_imu(scope, msg)
+        delta, _ = scope._imu_gap_motion(FIRST_STAMP)
+        expected = _yaw_motion(-1.0) * mount
+        actual = mount * delta
+        assert angle_between(actual, expected) < 1e-7
+        assert max(abs(a - b) for a, b in zip(actual.t, expected.t)) < 1e-9
 
 
 def test_anchor_prefers_the_imu_integral():
@@ -611,6 +676,30 @@ def _make_cloud(rows, frame_id="odom"):
     )
 
 
+def test_registered_scan_transforms_before_clipping_and_keeps_stamp():
+    from geometry_msgs.msg import TransformStamped
+    from sensor_msgs_py import point_cloud2
+
+    fields = _make_cloud([(0., 0., 0., 0.)]).fields[:3]
+    transform = TransformStamped()
+    transform.header.stamp.sec = 8
+    transform.header.frame_id = "odom"
+    transform.transform.rotation.w = 0.0
+    transform.transform.rotation.x = 1.0
+    transform.transform.translation.z = 0.5
+    local = point_cloud2.create_cloud(transform.header, fields,
+                                      [(1., 2., 0.5), (3., 4., 1.), (5., 6., -1.)])
+    output, removed, total = _registered_scan(local, transform, 0.)
+    points = point_cloud2.read_points_numpy(output)
+    assert output.header == transform.header
+    assert (removed, total) == (1, 3)
+    assert tuple(field.name for field in output.fields) == ("x", "y", "z", "intensity")
+    assert points.tolist() == [[1., -2., 0., 0.], [5., -6., 1.5, 0.]]
+    original = _make_cloud([(1., 2., 0.5, 42.)])
+    transformed, _, _ = _registered_scan(original, transform, None)
+    assert point_cloud2.read_points_numpy(transformed).tolist() == [[1., -2., 0., 42.]]
+
+
 def test_clip_below_drops_floor_reflections_and_keeps_fields():
     """2026-11-27：光面地板的墙面镜像点（z<0）要精确丢掉，intensity 跟着自己的点走。
 
@@ -714,8 +803,96 @@ def test_floor_clip_config_matches_between_mapping_and_nav():
     _assert(nav[2] > 0.0, "floor_clip_margin 应 > 0，否则会切到真实地面/墙脚")
 
 
+def test_sim_disturbance_is_a_common_rigid_step_around_the_sensor():
+    from random import Random
+    from sim_disturbance import random_delta
+
+    rng = Random(23)
+    for _ in range(50):
+        dx, dy, yaw = random_delta(rng)
+        assert .42 <= math.hypot(dx, dy) <= .64 and 3. <= abs(yaw) <= 6.
+        node = SimpleNamespace(t_off=_Rigid(t=(27., -17., 0.)) * R0, last_raw=MOUNT)
+        old = node.t_off * node.last_raw
+        ZlioBridge.perturb_odometry(node, dx, dy, yaw)
+        new = node.t_off * node.last_raw
+        assert math.dist(new.t, (old.t[0]+dx, old.t[1]+dy, old.t[2])) < 1.e-10
+        assert abs(angle_between(old, new) - math.radians(abs(yaw))) < 1.e-10
+        assert node.last_raw is MOUNT
+        anchored = _epoch_anchor(node.t_off, MOUNT, R0) * R0
+        assert math.dist(new.t, anchored.t) < 1.e-10
+
+
+def test_sim_disturbance_one_shot_cooldown_and_stale_state():
+    from unittest.mock import Mock
+    from sim_disturbance import SimDisturbance
+
+    node = Mock(backend_enabled=True, epoch=0, _session_epoch=0)
+    node.get_parameter.return_value.value = False
+    session = "sim_0123456789abcdef"
+    try:
+        SimDisturbance(node, session, True)
+        raise AssertionError('wall-clock service must not be created')
+    except ValueError:
+        node.create_service.assert_not_called()
+    node.get_parameter.return_value.value = True
+    d = SimDisturbance(node, session, True)
+
+    def feed(t, status="NORMAL"):
+        node.get_clock.return_value.now.return_value.nanoseconds = round(t*1.e9)
+        node.last_stamp.nanoseconds = round((t-.03)*1.e9)
+        d.on_state(SimpleNamespace(data=f'status={status};epoch=0;stamp_ns={node.last_stamp.nanoseconds};'
+                                       'tf_published=true;tf_frozen=false;pose_trusted=true'))
+        d.tick()
+
+    for i in range(80):
+        feed(1. + i/10.)
+    node.perturb_odometry.assert_not_called()
+    feed(9.)
+    node.perturb_odometry.assert_called_once()
+    assert d.last['automatic'] and not d.automatic
+    assert not d.trigger(None, SimpleNamespace()).success
+    feed(9.1, 'LOST')
+    for i in range(85):
+        feed(9.2 + i/10.)
+    node.perturb_odometry.assert_called_once()
+    assert 'lost_s' in d.last and 'trusted_s' in d.last
+    node._session_epoch = 1
+    assert not d.trigger(None, SimpleNamespace()).success
+    node._session_epoch = 0
+    d.wall -= 2.
+    assert not d.trigger(None, SimpleNamespace()).success
+    feed(17.7)
+    assert d.trigger(None, SimpleNamespace()).success and d.last['sequence'] == 2
+
+
+def test_imu_guard_marks_only_replaced_samples_when_enabled():
+    from imu_saturation_guard import ImuSaturationGuard
+    from sensor_msgs.msg import Imu
+    for enabled in (False, True):
+        samples = []
+        scope = SimpleNamespace(
+            samples=0, saturated=0, worst=0., replaced=0, last_good=None, last_good_time=None,
+            report_variance=enabled, max_acceleration=30., max_hold_sec=.5,
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1000000)),
+            _warn_throttle=lambda *args: None, publisher=SimpleNamespace(publish=samples.append))
+        for force in (9.81, 200., 1000., 10.):
+            msg = Imu()
+            msg.linear_acceleration.z = force
+            msg.angular_velocity.z = -2.617
+            ImuSaturationGuard._on_imu(scope, msg)
+        assert [m.linear_acceleration.z for m in samples] == [9.81, 9.81, 9.81, 10.]
+        assert all(m.angular_velocity.z == -2.617 for m in samples)
+        expected = [0., 10000., 90000., 0.] if enabled else [0.] * 4
+        for i in range(9):
+            assert [m.linear_acceleration_covariance[i] for m in samples] == (
+                expected if i in (0, 4, 8) else [0.] * 4)
+
+
 def main():
     tests = [
+        test_imu_guard_marks_only_replaced_samples_when_enabled,
+        test_sim_disturbance_is_a_common_rigid_step_around_the_sensor,
+        test_sim_disturbance_one_shot_cooldown_and_stale_state,
         test_first_frame_pose_is_identity,
         test_old_formula_leaves_a_30_degree_tilt,
         test_relative_motion_is_unaffected,
@@ -730,6 +907,7 @@ def main():
         test_imu_gap_yaw_needs_coverage,
         test_imu_gap_yaw_is_zero_for_an_empty_interval,
         test_epoch_anchor_with_imu_compensation_covers_the_measured_gap,
+        test_tilted_imu_gap_uses_mount_axis_and_lever_arm,
         test_anchor_prefers_the_imu_integral,
         test_anchor_falls_back_to_the_joint_when_the_imu_hole_is_too_big,
         test_anchor_frozen_when_both_sources_are_missing,
@@ -737,6 +915,7 @@ def main():
         test_pose_body_offset_cancels_the_residual,
         test_mapping_and_nav_share_the_same_pose_body_offset,
         test_frame_jump_limits_account_for_a_single_missing_frame,
+        test_registered_scan_transforms_before_clipping_and_keeps_stamp,
         test_clip_below_drops_floor_reflections_and_keeps_fields,
         test_clip_below_disabled_is_a_no_op,
         test_clip_below_all_below_gives_empty_cloud,

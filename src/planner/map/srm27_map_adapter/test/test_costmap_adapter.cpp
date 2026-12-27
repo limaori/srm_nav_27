@@ -6,8 +6,13 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "nav2_costmap_2d/cost_values.hpp"
@@ -107,4 +112,69 @@ TEST(CostmapAdapterTest, RejectsNullCostmap)
   std::string reason;
   EXPECT_FALSE(makeGridSnapshot(nullptr, config, 1.0, snapshot, nullptr, &reason));
   EXPECT_FALSE(reason.empty());
+}
+
+TEST(CostmapAdapterTest, IdentityTracksWorldGeometryAndOccupancy)
+{
+  nav2_costmap_2d::Costmap2D costmap(3, 2, 0.5, -1.0, -2.0, 0);
+  CostmapConfig config;
+  GridSnapshot snapshot;
+  std::uint64_t initial = 0;
+  std::uint64_t updated = 0;
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.0, snapshot, &initial));
+  costmap.setCost(1, 0, 253);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.1, snapshot, &updated));
+  EXPECT_EQ(initial, updated);
+  costmap.updateOrigin(-0.5, -2.0);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.2, snapshot, &updated));
+  EXPECT_NE(initial, updated);
+  initial = updated;
+  costmap.setCost(1, 0, 254);
+  ASSERT_TRUE(makeGridSnapshot(&costmap, config, 1.3, snapshot, &updated));
+  EXPECT_NE(initial, updated);
+}
+
+TEST(CostmapAdapterTest, TryLockReturnsWithoutWaitingForCostmapUpdate)
+{
+  using namespace std::chrono_literals;
+  nav2_costmap_2d::Costmap2D costmap(3, 2, 0.5, -1.0, -2.0, 0);
+  std::mutex ready_mutex;
+  std::condition_variable ready_cv;
+  bool locked = false;
+  std::atomic_bool release{false};
+  std::thread updater([&]() {
+    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(*costmap.getMutex());
+    {
+      std::lock_guard<std::mutex> guard(ready_mutex);
+      locked = true;
+    }
+    ready_cv.notify_one();
+    while (!release.load()) {
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  bool update_lock_ready = false;
+  {
+    std::unique_lock<std::mutex> guard(ready_mutex);
+    update_lock_ready = ready_cv.wait_for(guard, 1s, [&]() {return locked;});
+  }
+  if (!update_lock_ready) {
+    release.store(true);
+    updater.join();
+    FAIL() << "costmap update thread did not acquire its lock";
+    return;
+  }
+
+  CostmapConfig config;
+  GridSnapshot snapshot;
+  std::string reason;
+  const auto start = std::chrono::steady_clock::now();
+  const bool ok = makeGridSnapshot(&costmap, config, 1.0, snapshot, nullptr, &reason, true);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  release.store(true);
+  updater.join();
+
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(reason, "costmap is busy");
+  EXPECT_LT(elapsed, 100ms);
 }

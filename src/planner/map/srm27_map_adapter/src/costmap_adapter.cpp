@@ -26,9 +26,9 @@ namespace
 {
 
 /// \brief FNV-1a 64 位哈希，用于判断地图内容是否真的变化。
-std::uint64_t hashBytes(const unsigned char * _data, std::size_t _size)
+std::uint64_t hashBytes(
+  const unsigned char * _data, std::size_t _size, std::uint64_t hash = 14695981039346656037ULL)
 {
-  std::uint64_t hash = 1469598103934665603ULL;
   for (std::size_t i = 0; i < _size; ++i) {
     hash ^= static_cast<std::uint64_t>(_data[i]);
     hash *= 1099511628211ULL;
@@ -53,7 +53,7 @@ srm27_map_core::CellState cellStateFromCost(unsigned char _cost, int _threshold)
 bool makeGridSnapshot(
   nav2_costmap_2d::Costmap2D * _costmap, const CostmapConfig & _config, double _stamp,
   srm27_map_core::GridSnapshot & _snapshot, std::uint64_t * _content_hash,
-  std::string * _reason)
+  std::string * _reason, bool _try_lock)
 {
   const auto fail = [&_reason](const char * _message) {
     if (_reason != nullptr) {
@@ -74,7 +74,15 @@ bool makeGridSnapshot(
   std::vector<unsigned char> raw;
   {
     // 滚动窗口可能同时改原点和栅格，必须在同一把锁下读取。
-    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(*(_costmap->getMutex()));
+    std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t> lock(
+      *(_costmap->getMutex()), std::defer_lock);
+    if (_try_lock) {
+      if (!lock.try_lock()) {
+        return fail("costmap is busy");
+      }
+    } else {
+      lock.lock();
+    }
     size_x = _costmap->getSizeInCellsX();
     size_y = _costmap->getSizeInCellsY();
     origin_x = _costmap->getOriginX();
@@ -96,7 +104,9 @@ bool makeGridSnapshot(
     cells[i] = cellStateFromCost(raw[i], _config.occupied_cost_threshold);
   }
   if (_content_hash != nullptr) {
-    *_content_hash = hashBytes(raw.data(), raw.size());
+    const double geometry[]{origin_x, origin_y, resolution, double(size_x), double(size_y)};
+    const auto hash = hashBytes(reinterpret_cast<const unsigned char *>(geometry), sizeof(geometry));
+    *_content_hash = hashBytes(reinterpret_cast<const unsigned char *>(cells.data()), cells.size(), hash);
   }
   if (!_snapshot.reset(
       origin_x, origin_y, resolution, static_cast<int>(size_x), static_cast<int>(size_y),
@@ -136,6 +146,20 @@ bool CostmapAdapter::snapshot(
   double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
   std::string * _reason)
 {
+  return snapshotImpl(_stamp, _snapshot, _version, _reason, false);
+}
+
+bool CostmapAdapter::trySnapshot(
+  double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+  std::string * _reason)
+{
+  return snapshotImpl(_stamp, _snapshot, _version, _reason, true);
+}
+
+bool CostmapAdapter::snapshotImpl(
+  double _stamp, srm27_map_core::GridSnapshot & _snapshot, std::uint64_t & _version,
+  std::string * _reason, bool _try_lock)
+{
   const auto fail = [&_reason](const char * _message) {
     if (_reason != nullptr) {
       *_reason = _message;
@@ -153,12 +177,11 @@ bool CostmapAdapter::snapshot(
 
   std::uint64_t hash = 0;
   srm27_map_core::GridSnapshot snapshot;
-  if (!makeGridSnapshot(costmap, config_, _stamp, snapshot, &hash, _reason)) {
+  if (!makeGridSnapshot(costmap, config_, _stamp, snapshot, &hash, _reason, _try_lock)) {
     return false;
   }
 
-  // 版本号只在**内容**变化时递增：滚动地图每帧都在动，若按帧递增会让
-  // “地图版本绝对相等”的提交检查永远失败（方案 §4.4）。
+  // 滚动地图即使单元字节相同，原点一变，世界坐标下的障碍位置也已改变。
   if (!has_hash_ || hash != content_hash_) {
     content_hash_ = hash;
     has_hash_ = true;

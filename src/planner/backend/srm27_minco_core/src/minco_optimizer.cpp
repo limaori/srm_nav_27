@@ -353,6 +353,7 @@ double MincoOptimizer::evaluate(
   Eigen::Matrix<double, 2, Eigen::Dynamic> sample_jerk(2, samples);
   std::vector<double> sample_value(static_cast<std::size_t>(samples), 0.0);
   std::vector<double> sample_fraction(static_cast<std::size_t>(samples), 0.0);
+  double piece_start = 0.0;
 
   for (int i = 0; i < pieces; ++i) {
     const double duration = problem_.durations(i);
@@ -360,9 +361,8 @@ double MincoOptimizer::evaluate(
     const Eigen::VectorXd yc = coeffs.block<6, 1>(6 * i, 1);
     // 本段的速度软约束阈值：转角段取前端给的局部上限，其余取全局上限。
     const double piece_max_speed_sq =
-      use_piece_speed
-        ? std::min(max_speed_sq, piece_speed_sq_[static_cast<std::size_t>(i)])
-        : max_speed_sq;
+      use_piece_speed ? std::min(max_speed_sq, piece_speed_sq_[static_cast<std::size_t>(i)])
+                      : max_speed_sq;
     const double piece_speed_scale_sq = std::clamp(piece_max_speed_sq, 1.0e-6, 1.0);
 
     for (int j = 0; j < samples; ++j) {
@@ -440,6 +440,20 @@ double MincoOptimizer::evaluate(
         }
       }
 
+      // Space-time cost at the absolute trajectory time. A duration change
+      // shifts every later piece, in addition to this sample's local time.
+      if (!velocity_field_.targets.empty()) {
+        const auto risk = velocity_field_.query(position, piece_start + tau, config_.robot_radius);
+        const double weight = 0.5 * config_.w_obstacle;
+        integrand += weight * risk.cost;
+        grad_position += weight * risk.gradient;
+        if (_need_gradient) {
+          const double dt = weight * duration * quadrature_weight * risk.time_derivative;
+          grad_by_times.head(i).array() += dt;
+          grad_by_times(i) += fraction * dt;
+        }
+      }
+
       // 7.2 速度软约束。
       if (config_.w_velocity > 0.0) {
         const double speed_sq = velocity.squaredNorm();
@@ -450,8 +464,7 @@ double MincoOptimizer::evaluate(
           return std::numeric_limits<double>::infinity();
         }
         integrand += config_.w_velocity * value;
-        grad_velocity +=
-          config_.w_velocity * derivative * (2.0 / piece_speed_scale_sq) * velocity;
+        grad_velocity += config_.w_velocity * derivative * (2.0 / piece_speed_scale_sq) * velocity;
       }
 
       // 7.3 加速度软约束。
@@ -463,7 +476,8 @@ double MincoOptimizer::evaluate(
           return std::numeric_limits<double>::infinity();
         }
         integrand += config_.w_acceleration * value;
-        grad_acceleration += config_.w_acceleration * derivative * (2.0 / accel_scale_sq) * acceleration;
+        grad_acceleration +=
+          config_.w_acceleration * derivative * (2.0 / accel_scale_sq) * acceleration;
       }
 
       sample_value[static_cast<std::size_t>(j)] = integrand;
@@ -476,6 +490,7 @@ double MincoOptimizer::evaluate(
 
       cost += duration * quadrature_weight * integrand;
     }
+    piece_start += duration;
 
     if (!_need_gradient) {
       continue;

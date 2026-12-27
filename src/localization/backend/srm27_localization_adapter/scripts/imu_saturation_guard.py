@@ -12,7 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""IMU 加速度饱和保护：给 ZLIO 前端补上 Point-LIO 早就有的那一层。
+r"""IMU 加速度饱和保护：给 ZLIO 前端补上 Point-LIO 早就有的那一层。
 
 为什么需要它
 ============
@@ -67,6 +67,7 @@ docs/仿真LIO前端替换Z-LIO实施记录(ai).md §5.4）。
 | `input_topic` | `livox/imu` | 原始 IMU（相对名，跟随命名空间） |
 | `output_topic` | `livox/imu_saturated` | 处理后的 IMU（饱和帧已替换），ZLIO 订这一个 |
 | `max_acceleration` | `30.0` | 饱和判据（m/s²）；设成很大（如 1e6）等于关掉整个保护 |
+| `report_saturation_variance` | `False` | 仿真中为替换帧填写比力方差，供 ZLIO 自适应传播 |
 | `max_hold_sec` | `0.5` | 持续饱和多久后放弃"替换"、恢复原样透传（防传感器故障被掩盖） |
 | `warn_throttle_sec` | `2.0` | 告警节流（秒） |
 | `report_interval_sec` | `10.0` | 周期性汇报：饱和帧数、替换帧数、无参考帧数、最大 \|a\| |
@@ -79,6 +80,7 @@ import sys
 import time
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Imu
@@ -101,6 +103,8 @@ class ImuSaturationGuard(Node):
         input_topic = str(self.get_parameter("input_topic").value)
         output_topic = str(self.get_parameter("output_topic").value)
         self.max_acceleration = float(self.get_parameter("max_acceleration").value)
+        self.report_variance = (self.declare_parameter("report_saturation_variance", False).value
+                                and self.get_parameter("use_sim_time").value)
         self.max_hold_sec = float(self.get_parameter("max_hold_sec").value)
         self.warn_throttle_sec = float(self.get_parameter("warn_throttle_sec").value)
         report_interval = float(self.get_parameter("report_interval_sec").value)
@@ -183,6 +187,12 @@ class ImuSaturationGuard(Node):
                 acceleration.x = self.last_good[0]
                 acceleration.y = self.last_good[1]
                 acceleration.z = self.last_good[2]
+                if self.report_variance and math.isfinite(norm):
+                    # 被替换的冲量方向未知。按其模长估计各轴方差，前端再按原始
+                    # 采样周期约束速度方差。只修改当前消息，不污染下一帧正常测量。
+                    variance = min(300., 0.5 * norm) ** 2
+                    msg.linear_acceleration_covariance = [
+                        variance, 0., 0., 0., variance, 0., 0., 0., variance]
                 self.replaced += 1
                 self._warn_throttle(
                     now,
@@ -242,12 +252,11 @@ def main(args=None):
         return 1
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
     return 0
 
 

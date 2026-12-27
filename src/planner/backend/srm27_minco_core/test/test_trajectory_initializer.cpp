@@ -412,15 +412,15 @@ TEST(TrajectoryInitializerTest, Initialize_PieceLimitNeverBelowHeadSpeed)
   const Eigen::Vector2d head_velocity(config.max_speed, 0.0);
 
   minco::TrajectoryInitialGuess guess;
-  ASSERT_TRUE(minco::TrajectoryInitializer::initialize(
-    polyline, head_velocity, config, guess, &reason))
+  ASSERT_TRUE(
+    minco::TrajectoryInitializer::initialize(polyline, head_velocity, config, guess, &reason))
     << reason;
   ASSERT_FALSE(guess.speed_limits.empty());
   EXPECT_GE(guess.speed_limits.front(), config.max_speed - 1.0e-9)
     << "起点段上限低于实测速度，边界条件与速度约束自相矛盾";
   // 但弯里的段必须真的降下来（否则等于没有转角降速）。
-  EXPECT_LT(*std::min_element(guess.speed_limits.begin(), guess.speed_limits.end()),
-            config.max_speed);
+  EXPECT_LT(
+    *std::min_element(guess.speed_limits.begin(), guess.speed_limits.end()), config.max_speed);
 }
 
 TEST(TrajectoryInitializerTest, Initialize_TurnVelocityRatioScalesWithSpeedLimit)
@@ -628,4 +628,31 @@ TEST(TrajectoryInitializerTest, BuildInitialTrajectory_RejectsMalformedGuess)
   // 合法初值仍然可以成功构造，说明上面的失败不是对象被破坏导致。
   EXPECT_TRUE(minco::TrajectoryInitializer::buildInitialTrajectory(guess, trajectory));
   EXPECT_FALSE(trajectory.empty());
+}
+
+TEST(TrajectoryInitializerTest, HighSpeedApproachSlowsBeforeBend)
+{
+  minco::TrajectoryInitializer::Config config;
+  config.max_speed = 4.0;
+  config.max_accel = config.max_brake = 7.0;
+  config.min_turn_vel_ratio = 0.0;
+  config.min_turn_vel = 0.9;
+  config.corner_chord_window = 1.0;
+  config.turn_angle_saturation = 0.95;
+  config.decay_power = 4.0;
+  config.resample_step = 0.1;
+  minco::TrajectoryInitialGuess guess;
+  const Eigen::Vector2d head(2.0, 0.0);
+  for (const double direction : {-1.0, 0.0, 1.0}) {
+    ASSERT_TRUE(minco::TrajectoryInitializer::initialize(
+      {{0, 0}, {2, 0}, {direction == 0.0 ? 5.0 : 2.0, 3 * direction}}, head, config, guess,
+      nullptr));
+    ASSERT_FALSE(guess.speed_limits.empty());
+    if (direction == 0.0) {
+      EXPECT_DOUBLE_EQ(guess.speed_limits.front(), 4.0);
+    } else {
+      EXPECT_GE(guess.speed_limits.front(), head.norm());
+      EXPECT_LT(guess.speed_limits.front(), 3.5);
+    }
+  }
 }

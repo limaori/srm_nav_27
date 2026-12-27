@@ -110,7 +110,9 @@ def _prepare(module, overrides):
         if isinstance(entity, (DeclareLaunchArgument, SetLaunchConfiguration)):
             entity.execute(context)
         elif isinstance(entity, OpaqueFunction):
-            entity.execute(context)
+            for action in entity.execute(context) or ():
+                if isinstance(action, SetLaunchConfiguration):
+                    action.execute(context)
     return description, context
 
 
@@ -392,7 +394,7 @@ def test_nav2_stack_forwards_backend_arguments():
 
 
 def test_entry_launches_forward_backend_arguments():
-    """两个正式入口都要透传 4 个 backend 参数，且默认关闭。"""
+    """仿真和实车默认启用 ZLIO 前后端，先验按模型显式选用。"""
     for module_name, filename, extra in (
         ("srm_zloc_entry_sim", "nav_srm_simulation_launch.py", {"slam": "False"}),
         ("srm_zloc_entry_real", "nav_srm_real_launch.py", {"slam": "False"}),
@@ -402,7 +404,7 @@ def test_entry_launches_forward_backend_arguments():
             **extra,
             "slam": "False",
             "use_sim_time": "False",
-            "map": str(SIM_MAP),
+            "map": "rmuc_2027" if "_sim" in filename else str(SIM_MAP),
             "prior_pcd_file": PRIOR_PCD,
         })
         include = _include_for(description, "nav2_stack_launch.py")
@@ -412,11 +414,11 @@ def test_entry_launches_forward_backend_arguments():
                     "zlocalization_prior_map", "zlocalization_trajectory_directory",
                     "zlocalization_prior_initialization_only"):
             _assert(key in arguments, f"{filename} 未透传 {key}")
-        _assert(
-            arguments["use_zlocalization_backend"] == "False",
-            f"{filename} 的 backend 默认值必须是 False（默认行为不变）",
-        )
-        for feature in ("prior", "loop", "uwb"):
+        _assert(arguments["odometry_frontend"] == "zlio", f"{filename} 的默认前端错误")
+        _assert(arguments["use_zlocalization_backend"] == "True", f"{filename} 的默认后端开关错误")
+        _assert(arguments["zlocalization_prior_enabled"] == "False", f"{filename} 的默认先验开关错误")
+        _assert(not arguments["zlocalization_prior_map"], "不应自动加载不匹配的先验地图包")
+        for feature in ("loop", "uwb"):
             _assert(arguments[f"zlocalization_{feature}_enabled"] == "False",
                     f"{filename} 的 {feature} 默认必须关闭")
         _assert(
@@ -439,11 +441,11 @@ def test_prior_initialization_only_flows_through_every_layer():
     for filename, child, target in cases:
         module = _load_launch_module("prior_once_" + filename, filename)
         for value in ("True", "False"):
-            description, context = _prepare(
-                module,
-                _backend_overrides(slam="False",
-                                   zlocalization_prior_initialization_only=value),
-            )
+            overrides = _backend_overrides(slam="False", zlocalization_prior_initialization_only=value)
+            if "simulation" in filename:
+                overrides.update(map="rmuc_2027", robot_model="cos", zlocalization_prior_map="",
+                                 zlocalization_backend_config="")
+            description, context = _prepare(module, overrides)
             include = _include_for(description, child)
             _assert(include is not None, f"{filename} 里没有 {child} 的 include")
             arguments = {key: _render(v, context) for key, v in include.launch_arguments}
@@ -466,6 +468,9 @@ def test_all_eight_feature_combinations_survive_each_launch_layer():
             overrides = _backend_overrides(slam="False", **flags)
             if not mask & 1:
                 overrides["zlocalization_prior_map"] = ""
+            if "simulation" in filename:
+                overrides.update(map="rmuc_2027", robot_model="cos", zlocalization_prior_map="",
+                                 zlocalization_backend_config="")
             description, context = _prepare(module, overrides)
             include = _include_for(description, child)
             arguments = {key: _render(value, context) for key, value in include.launch_arguments}
@@ -474,8 +479,67 @@ def test_all_eight_feature_combinations_survive_each_launch_layer():
                 _assert(arguments[target] == value, f"{filename} mask={mask} 丢失 {target}")
 
 
+def test_model_localization_and_passage_profiles():
+    """只展开实际 launch 的参数，验证选车会贯穿 TF、前后端、出生点和净空。"""
+    import os
+    from unittest.mock import patch
+    import yaml
+    from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
+    from srm27_robot_description import model_launch_actions
+    from launch import LaunchContext
+
+    def expand(filename, child, overrides):
+        module = _load_launch_module("model_" + filename, filename)
+        description, context = _prepare(module, overrides)
+        include = _include_for(description, child)
+        return {key: perform_substitutions(context, normalize_to_list_of_substitutions(value))
+                for key, value in include.launch_arguments}
+
+    for model in ("legacy", "cos"):
+        with patch.dict(os.environ):
+            ctx = LaunchContext()
+            ctx.launch_configurations["robot_model"] = model
+            for action in model_launch_actions():
+                action.execute(ctx)
+            legacy = model == "legacy"
+            for platform in ("real", "simulation"):
+                real = platform == "real"
+                args = expand(f"nav_srm_{platform}_launch.py", "nav2_stack_launch.py", {
+                    "map": str(SIM_MAP) if real else "rmul_2027", "robot_model": model,
+                    "slam": "False",
+                })
+                args = expand("nav2_stack_launch.py", "localization_launch.py", args)
+                config = yaml.safe_load(Path(args["params_file"]).read_text())
+                bridge = config["zlio_bridge"]["ros__parameters"]
+                profile = yaml.safe_load(Path(args["zlocalization_backend_config"]).read_text())
+                body = profile["common"]["body"]
+                assert body["frame"] == "gimbal_yaw"
+                roll = (-30.0 if real else 30.0) if legacy else 0.0
+                assert abs(body["rotation"]["roll_deg"] - roll) < 1e-6
+                mapping = config["point_lio"]["ros__parameters"]["mapping"]
+                assert abs(mapping["gravity"][1] + roll * 4.905 / 30) < 1e-6
+                assert mapping["gravity_init"] == mapping["gravity"]
+                if real:
+                    assert bridge["lidar_frame"] == "livox_imu"
+                    assert any(bridge["pose_body_offset_xyz"]) == legacy
+                    assert abs(body["offset"]["z"] + (0.028484 if legacy else 0.091298)) < 1e-6
+                else:
+                    assert bridge["initial_xyyaw"] == [1.275, 4.425, 0.0]
+                    assert bridge["lidar_frame"] == "front_mid360"
+                    assert config["ign_sim_pointcloud_tool"]["ros__parameters"]["n_scan"] == (32 if legacy else 48)
+                    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+                    assert ("passage" in follow) != legacy
+                    assert ("srm27_clearance_" in args["map"]) == legacy
+            args = expand("sim_slam_launch.py", "nav_srm_simulation_launch.py", {"world": "rmul_2027"})
+            args = expand("nav_srm_simulation_launch.py", "nav2_stack_launch.py", args)
+            args = expand("nav2_stack_launch.py", "nav2_slam_launch.py", args)
+            mapping = yaml.safe_load(Path(args["params_file"]).read_text())["point_lio"]["ros__parameters"]
+            assert mapping["preprocess"]["scan_line"] == (32 if legacy else 48)
+
+
 def main():
     tests = [
+        test_model_localization_and_passage_profiles,
         test_default_mode_keeps_static_tf_and_never_starts_backend,
         test_backend_mode_owns_map_to_odom_and_disables_static_tf,
         test_backend_sensor_frame_follows_zlio_body_frame,
@@ -486,12 +550,89 @@ def main():
         test_entry_launches_forward_backend_arguments,
         test_prior_initialization_only_flows_through_every_layer,
         test_all_eight_feature_combinations_survive_each_launch_layer,
+        test_dongshao_posture_reaches_localization_and_collision_parameters,
     ]
     for test in tests:
         test()
         print(f"[OK] {test.__name__}")
     print(f"\n全部通过: {len(tests)} 项")
     return 0
+
+
+def test_dongshao_posture_reaches_localization_and_collision_parameters():
+    """Expand actual launch arguments without creating any hardware processes."""
+    import math
+    import os
+    import xml.etree.ElementTree as ET
+    from unittest.mock import patch
+    import yaml
+    from launch import LaunchContext
+    from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
+    from srm27_robot_description import load_geometry, model_launch_actions
+    from srm_robot_description import build_description, gravity_from_mounting, lidar_mounting
+
+    def expand(filename, child, overrides):
+        module = _load_launch_module('dong_' + filename, filename)
+        description, context = _prepare(module, overrides)
+        include = _include_for(description, child)
+        return {key: perform_substitutions(context, normalize_to_list_of_substitutions(value))
+                for key, value in include.launch_arguments}
+
+    for mode in ('normal', 'passage'):
+        geometry = load_geometry(model='dongshao', dongshao_mode=mode)
+        for platform in ('real', 'simulation'):
+            with patch.dict(os.environ):
+                ctx = LaunchContext()
+                ctx.launch_configurations.update(robot_model='dongshao', dongshao_mode=mode)
+                for action in model_launch_actions():
+                    action.execute(ctx)
+                args = expand(f'nav_srm_{platform}_launch.py', 'nav2_stack_launch.py', {
+                    'map': str(SIM_MAP) if platform == 'real' else 'rmul_2027',
+                    'robot_model': 'dongshao', 'dongshao_mode': mode, 'slam': 'False'})
+                assert args['dongshao_mode'] == mode
+                configured = yaml.safe_load(Path(args['params_file']).read_text())
+                args = expand('nav2_stack_launch.py', 'localization_launch.py', args)
+                params = yaml.safe_load(Path(args['params_file']).read_text())
+                mapping = params['point_lio']['ros__parameters']['mapping']
+                mounting = load_geometry(model='dongshao', dongshao_mode=mode,
+                                         real=platform == 'real')
+                expected = gravity_from_mounting(mounting['lidar']['rpy'])
+                assert all(abs(a-b) < 1e-8 for a,b in zip(mapping['gravity'], expected))
+                measured_real = platform == 'real' and mode == 'normal'
+                for name in ('local_costmap', 'global_costmap'):
+                    costmap = params[name][name]['ros__parameters']
+                    if measured_real:
+                        assert costmap['robot_radius'] == 0.40
+                        assert costmap['footprint_padding'] == 0.0
+                        assert costmap['inflation_layer']['inflation_radius'] >= 0.40
+                    else:
+                        assert costmap['robot_radius'] == configured[name][name]['ros__parameters']['robot_radius']
+                follow = params['controller_server']['ros__parameters']['FollowPath']
+                if measured_real:
+                    assert follow['safety']['robot_radius'] == 0.35
+                    assert follow['safety']['clearance_margin'] == 0.0146
+                    planner = params['planner_server']['ros__parameters']
+                    assert planner['GridBased']['safety'] == follow['safety']
+                    assert abs(planner['yastar']['minimum_clearance'] - 0.3646) < 1e-9
+                else:
+                    assert follow['safety']['robot_radius'] == configured['controller_server']['ros__parameters']['FollowPath']['safety']['robot_radius']
+                if platform == 'simulation':
+                    # rmul_2027 为普通姿态自动配置降云台，passage 姿态已降下。
+                    assert follow['passage']['lower_gimbal'] is (mode == 'normal')
+                    if mode == 'passage':
+                        assert all(abs(a-b/2) < 1e-9 for a,b in zip(
+                            follow['passage']['half_size'], geometry['collision']['passage_size_xy']))
+                backend = yaml.safe_load(Path(args['zlocalization_backend_config']).read_text())
+                assert backend['common']['body']['frame'] == 'gimbal_yaw'
+                if platform == 'real':
+                    # 实车后端使用实际 IMU 杆臂链，壳体与 IMU 安装角可能不同。
+                    xml, _ = build_description(
+                        args['params_file'], args.get('lidar_xyz', ''), args.get('lidar_rpy', ''),
+                        gimbal_is_root=True, robot_model='dongshao', dongshao_mode=mode)
+                    sensor = lidar_mounting(ET.fromstring(xml), 'gimbal_yaw', 'livox_imu')
+                    rotation = backend['common']['body']['rotation']
+                    assert all(abs(rotation[key] - math.degrees(value)) < 1e-8
+                               for key, value in zip(('roll_deg', 'pitch_deg', 'yaw_deg'), sensor['rpy']))
 
 
 if __name__ == "__main__":

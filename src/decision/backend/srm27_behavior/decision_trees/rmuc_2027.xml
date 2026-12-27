@@ -12,9 +12,10 @@
        黑板：{@key} / 脚本 @key 是服务端提供的全局事实或共享状态；
        {supply_matched_zone} 等无 @ 名称是本树内部输出，各战术独立命名以保留原子树隔离。
        HP/弹量阈值、转速和超时见 params/sentry_behavior.yaml；点/路线见 params/waypoints.yaml。
-       UC/UL 语义地图由对应的 semantic_map_file 参数提供，区域和航点均须按场地实测标定。
+       UC 语义地图由 uc.semantic_map_file 参数提供，区域和航点均须按场地实测标定。
 
-       自转仲裁（见本文件各战术 Spin 子树）：优先坡道，再隧道，命中时采用地图 zone_max_spin；
+       自转仲裁（见本文件各战术 Spin 子树）：优先坡道限转，命中时采用地图 zone_max_spin
+       （过洞停转与底盘对正由导航侧过洞模块统一接管）；
        普通战术按 nav_arrived 切换到点快转/赶路慢转；回补按 rfid_supply 或 nav_arrived
        切换补给驻留/赶路转速；掉血反制采用 evasion_speed。语义区始终优先于这些速度。
        语义查询 FAILURE 会继续下一个自转候选，并非全局停车；语义区约束需保证地图正确。
@@ -452,19 +453,29 @@
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>
+  <BehaviorTree ID="Sub_RmucPassageCoordinate">
+    <Sequence name="PassageCoordinate">
+      <ScriptCondition code="@passage_active || @passage_under_beam"/>
+      <ControlPassage _successIf="@dry_run"
+        action="ALLOW"
+        inhibit_spin="true"
+        lower_gimbal="true"
+        topic_name="passage/decision_command"/>
+      <PublishRotationCmd _successIf="@dry_run"
+        spin_speed="0.0"
+        spin_mode="PASSAGE_ALIGN"
+        topic_name="rotation_cmd"/>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="Sub_RmucSupplyAndResupplySpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{supply_matched_zone}"
-            zone_max_spin="{supply_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{supply_matched_zone}"
-            zone_max_spin="{supply_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{supply_matched_zone}"
+          zone_max_spin="{supply_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{supply_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -486,17 +497,12 @@
 
   <BehaviorTree ID="Sub_RmucSupplyAndResupplyShelterSpin">
     <Fallback name="SupplySpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{shelter_matched_zone}"
-            zone_max_spin="{shelter_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{shelter_matched_zone}"
-            zone_max_spin="{shelter_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{shelter_matched_zone}"
+          zone_max_spin="{shelter_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{shelter_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -518,17 +524,12 @@
 
   <BehaviorTree ID="Sub_RmucBaseDefenseSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{base_matched_zone}"
-            zone_max_spin="{base_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{base_matched_zone}"
-            zone_max_spin="{base_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{base_matched_zone}"
+          zone_max_spin="{base_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{base_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -550,17 +551,12 @@
 
   <BehaviorTree ID="Sub_RmucHpDropDefenseSpin">
     <Fallback name="EvasionSpin">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{evasion_matched_zone}"
-            zone_max_spin="{evasion_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{evasion_matched_zone}"
-            zone_max_spin="{evasion_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{evasion_matched_zone}"
+          zone_max_spin="{evasion_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{evasion_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -576,17 +572,12 @@
 
   <BehaviorTree ID="Sub_RmucRestoreOutpostSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{restore_matched_zone}"
-            zone_max_spin="{restore_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{restore_matched_zone}"
-            zone_max_spin="{restore_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{restore_matched_zone}"
+          zone_max_spin="{restore_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{restore_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -608,17 +599,12 @@
 
   <BehaviorTree ID="Sub_RmucEndgameBasePressureSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{pressure_matched_zone}"
-            zone_max_spin="{pressure_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{pressure_matched_zone}"
-            zone_max_spin="{pressure_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{pressure_matched_zone}"
+          zone_max_spin="{pressure_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{pressure_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -640,17 +626,12 @@
 
   <BehaviorTree ID="Sub_RmucCaptureOutpostSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{capture_matched_zone}"
-            zone_max_spin="{capture_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{capture_matched_zone}"
-            zone_max_spin="{capture_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{capture_matched_zone}"
+          zone_max_spin="{capture_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{capture_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -672,17 +653,12 @@
 
   <BehaviorTree ID="Sub_RmucHoldOutpostsSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{hold_matched_zone}"
-            zone_max_spin="{hold_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{hold_matched_zone}"
-            zone_max_spin="{hold_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{hold_matched_zone}"
+          zone_max_spin="{hold_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{hold_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -704,17 +680,12 @@
 
   <BehaviorTree ID="Sub_RmucOutpostPushSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{push_matched_zone}"
-            zone_max_spin="{push_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{push_matched_zone}"
-            zone_max_spin="{push_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{push_matched_zone}"
+          zone_max_spin="{push_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{push_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -736,17 +707,12 @@
 
   <BehaviorTree ID="Sub_RmucEarlyPatrolSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{patrol_matched_zone}"
-            zone_max_spin="{patrol_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{patrol_matched_zone}"
-            zone_max_spin="{patrol_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{patrol_matched_zone}"
+          zone_max_spin="{patrol_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{patrol_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -768,17 +734,12 @@
 
   <BehaviorTree ID="Sub_RmucLateFortressHoldSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{fortress_matched_zone}"
-            zone_max_spin="{fortress_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{fortress_matched_zone}"
-            zone_max_spin="{fortress_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{fortress_matched_zone}"
+          zone_max_spin="{fortress_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{fortress_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"
@@ -800,17 +761,12 @@
 
   <BehaviorTree ID="Sub_RmucDynamicAttackEngagementSpin">
     <Fallback name="SpinArbitration">
+      <SubTree ID="Sub_RmucPassageCoordinate" _autoremap="true"/>
       <Sequence name="SemanticSpinGuard">
-        <Fallback>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="slope"
-            matched_zone="{engage_matched_zone}"
-            zone_max_spin="{engage_zone_max_spin}"/>
-          <IsInSemanticZone map_file="{@uc_semantic_map_file}"
-            zone_type="tunnel"
-            matched_zone="{engage_matched_zone}"
-            zone_max_spin="{engage_zone_max_spin}"/>
-        </Fallback>
+        <IsInSemanticZone map_file="{@uc_semantic_map_file}"
+          zone_type="slope"
+          matched_zone="{engage_matched_zone}"
+          zone_max_spin="{engage_zone_max_spin}"/>
         <PublishRotationCmd _successIf="@dry_run"
           spin_speed="{engage_zone_max_spin}"
           spin_mode="SEMANTIC_ZONE"

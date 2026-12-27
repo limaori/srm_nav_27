@@ -1,0 +1,152 @@
+<?xml version="1.0"?>
+<!-- ULWZXT2 world generated from its occupancy-map boundary. -->
+<sdf version="1.7">
+  <world name="default">
+    <physics name="2ms" type="ignored">
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics" />
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster" />
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands" />
+    <plugin filename="ignition-gazebo-contact-system" name="ignition::gazebo::systems::Contact" />
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu" />
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation><range>1000</range><constant>0.3</constant><linear>0.01</linear><quadratic>0.001</quadratic></attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision"><geometry><plane><normal>0 0 1</normal></plane></geometry></collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.8 0.8 0.8 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="ulwzxt2_boundary_walls">
+      <static>true</static>
+      <link name="walls">
+        <collision name="boundary_0_collision"><pose>-0.155149 8.554017 0.500 0 0 -2.521343168</pose><geometry><box><size>0.530116 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_0_visual"><pose>-0.155149 8.554017 0.500 0 0 -2.521343168</pose><geometry><box><size>0.530116 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_1_collision"><pose>-0.386556 8.442987 0.500 0 0 3.141592654</pose><geometry><box><size>0.300000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_1_visual"><pose>-0.386556 8.442987 0.500 0 0 3.141592654</pose><geometry><box><size>0.300000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_2_collision"><pose>-0.594954 8.530391 0.500 0 0 2.553590050</pose><geometry><box><size>0.460555 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_2_visual"><pose>-0.594954 8.530391 0.500 0 0 2.553590050</pose><geometry><box><size>0.460555 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_3_collision"><pose>-0.911556 8.642987 0.500 0 0 3.141592654</pose><geometry><box><size>0.350000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_3_visual"><pose>-0.911556 8.642987 0.500 0 0 3.141592654</pose><geometry><box><size>0.350000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_4_collision"><pose>-1.234570 8.500604 0.500 0 0 -2.446854377</pose><geometry><box><size>0.490512 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_4_visual"><pose>-1.234570 8.500604 0.500 0 0 -2.446854377</pose><geometry><box><size>0.490512 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_5_collision"><pose>-1.698960 7.909589 0.500 0 0 -2.158798930</pose><geometry><box><size>1.181665 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_5_visual"><pose>-1.698960 7.909589 0.500 0 0 -2.158798930</pose><geometry><box><size>1.181665 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_6_collision"><pose>-2.477470 6.578769 0.500 0 0 -2.068139043</pose><geometry><box><size>2.091231 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_6_visual"><pose>-2.477470 6.578769 0.500 0 0 -2.068139043</pose><geometry><box><size>2.091231 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_7_collision"><pose>-3.142612 5.492814 0.500 0 0 -2.297438667</pose><geometry><box><size>0.702080 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_7_visual"><pose>-3.142612 5.492814 0.500 0 0 -2.297438667</pose><geometry><box><size>0.702080 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_8_collision"><pose>-3.603638 4.751528 0.500 0 0 -2.034443936</pose><geometry><box><size>1.218034 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_8_visual"><pose>-3.603638 4.751528 0.500 0 0 -2.034443936</pose><geometry><box><size>1.218034 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_9_collision"><pose>-3.861556 4.017987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.500000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_9_visual"><pose>-3.861556 4.017987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.500000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_10_collision"><pose>-3.921556 3.762987 0.500 0 0 -2.214297436</pose><geometry><box><size>0.350000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_10_visual"><pose>-3.921556 3.762987 0.500 0 0 -2.214297436</pose><geometry><box><size>0.350000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_11_collision"><pose>-4.108671 3.288591 0.500 0 0 -1.849095986</pose><geometry><box><size>0.828011 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_11_visual"><pose>-4.108671 3.288591 0.500 0 0 -1.849095986</pose><geometry><box><size>0.828011 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_12_collision"><pose>-4.343501 2.791796 0.500 0 0 -2.279422599</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_12_visual"><pose>-4.343501 2.791796 0.500 0 0 -2.279422599</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_13_collision"><pose>-4.707602 2.452188 0.500 0 0 -2.480549485</pose><geometry><box><size>0.670088 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_13_visual"><pose>-4.707602 2.452188 0.500 0 0 -2.480549485</pose><geometry><box><size>0.670088 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_14_collision"><pose>-4.961556 2.142987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.250000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_14_visual"><pose>-4.961556 2.142987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.250000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_15_collision"><pose>-4.989589 2.071020 0.500 0 0 -2.356194490</pose><geometry><box><size>0.241421 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_15_visual"><pose>-4.989589 2.071020 0.500 0 0 -2.356194490</pose><geometry><box><size>0.241421 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_16_collision"><pose>-5.061556 1.867987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.300000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_16_visual"><pose>-5.061556 1.867987 0.500 0 0 -1.570796327</pose><geometry><box><size>0.300000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_17_collision"><pose>-4.989589 1.664954 0.500 0 0 -0.785398163</pose><geometry><box><size>0.241421 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_17_visual"><pose>-4.989589 1.664954 0.500 0 0 -0.785398163</pose><geometry><box><size>0.241421 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_18_collision"><pose>-4.789411 1.548351 0.500 0 0 -0.380506377</pose><geometry><box><size>0.369258 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_18_visual"><pose>-4.789411 1.548351 0.500 0 0 -0.380506377</pose><geometry><box><size>0.369258 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_19_collision"><pose>-4.308408 1.209422 0.500 0 0 -0.674740942</pose><geometry><box><size>1.060469 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_19_visual"><pose>-4.308408 1.209422 0.500 0 0 -0.674740942</pose><geometry><box><size>1.060469 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_20_collision"><pose>-3.732160 0.845873 0.500 0 0 -0.278299659</pose><geometry><box><size>0.464005 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_20_visual"><pose>-3.732160 0.845873 0.500 0 0 -0.278299659</pose><geometry><box><size>0.464005 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_21_collision"><pose>-3.339589 0.564954 0.500 0 0 -0.785398163</pose><geometry><box><size>0.807107 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_21_visual"><pose>-3.339589 0.564954 0.500 0 0 -0.785398163</pose><geometry><box><size>0.807107 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_22_collision"><pose>-3.025868 0.204400 0.500 0 0 -1.030376827</pose><geometry><box><size>0.391548 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_22_visual"><pose>-3.025868 0.204400 0.500 0 0 -1.030376827</pose><geometry><box><size>0.391548 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_23_collision"><pose>-2.820097 0.000905 0.500 0 0 -0.463647609</pose><geometry><box><size>0.323607 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_23_visual"><pose>-2.820097 0.000905 0.500 0 0 -0.463647609</pose><geometry><box><size>0.323607 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_24_collision"><pose>-2.149973 -0.155803 0.500 0 0 -0.179853500</pose><geometry><box><size>1.218034 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_24_visual"><pose>-2.149973 -0.155803 0.500 0 0 -0.179853500</pose><geometry><box><size>1.218034 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_25_collision"><pose>-1.519173 -0.380027 0.500 0 0 -0.876058051</pose><geometry><box><size>0.490512 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_25_visual"><pose>-1.519173 -0.380027 0.500 0 0 -0.876058051</pose><geometry><box><size>0.490512 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_26_collision"><pose>-1.254746 -0.579774 0.500 0 0 -0.244978663</pose><geometry><box><size>0.306155 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_26_visual"><pose>-1.254746 -0.579774 0.500 0 0 -0.244978663</pose><geometry><box><size>0.306155 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_27_collision"><pose>-1.018366 -0.579774 0.500 0 0 0.244978663</pose><geometry><box><size>0.306155 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_27_visual"><pose>-1.018366 -0.579774 0.500 0 0 0.244978663</pose><geometry><box><size>0.306155 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_28_collision"><pose>-0.758523 -0.410046 0.500 0 0 0.785398163</pose><geometry><box><size>0.453553 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_28_visual"><pose>-0.758523 -0.410046 0.500 0 0 0.785398163</pose><geometry><box><size>0.453553 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_29_collision"><pose>-0.593500 -0.455823 0.500 0 0 -0.862170055</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_29_visual"><pose>-0.593500 -0.455823 0.500 0 0 -0.862170055</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_30_collision"><pose>0.038444 -0.657013 0.500 0 0 0.000000000</pose><geometry><box><size>0.950000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_30_visual"><pose>0.038444 -0.657013 0.500 0 0 0.000000000</pose><geometry><box><size>0.950000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_31_collision"><pose>0.596985 -0.599095 0.500 0 0 0.463647609</pose><geometry><box><size>0.323607 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_31_visual"><pose>0.596985 -0.599095 0.500 0 0 0.463647609</pose><geometry><box><size>0.323607 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_32_collision"><pose>0.761987 -0.371722 0.500 0 0 1.373400767</pose><geometry><box><size>0.354951 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_32_visual"><pose>0.761987 -0.371722 0.500 0 0 1.373400767</pose><geometry><box><size>0.354951 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_33_collision"><pose>1.061458 -0.039630 0.500 0 0 0.694738276</pose><geometry><box><size>0.881025 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_33_visual"><pose>1.061458 -0.039630 0.500 0 0 0.694738276</pose><geometry><box><size>0.881025 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_34_collision"><pose>1.556408 0.611270 0.500 0 0 1.134169167</pose><geometry><box><size>0.927647 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_34_visual"><pose>1.556408 0.611270 0.500 0 0 1.134169167</pose><geometry><box><size>0.927647 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_35_collision"><pose>1.860396 1.421824 0.500 0 0 1.284744885</pose><geometry><box><size>0.986002 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_35_visual"><pose>1.860396 1.421824 0.500 0 0 1.284744885</pose><geometry><box><size>0.986002 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_36_collision"><pose>2.202756 2.204400 0.500 0 0 1.030376827</pose><geometry><box><size>0.974643 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_36_visual"><pose>2.202756 2.204400 0.500 0 0 1.030376827</pose><geometry><box><size>0.974643 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_37_collision"><pose>2.594887 2.768599 0.500 0 0 0.851966327</pose><geometry><box><size>0.631507 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_37_visual"><pose>2.594887 2.768599 0.500 0 0 0.851966327</pose><geometry><box><size>0.631507 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_38_collision"><pose>2.788444 3.092987 0.500 0 0 1.570796327</pose><geometry><box><size>0.250000 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_38_visual"><pose>2.788444 3.092987 0.500 0 0 1.570796327</pose><geometry><box><size>0.250000 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_39_collision"><pose>2.920388 3.294178 0.500 0 0 0.862170055</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_39_visual"><pose>2.920388 3.294178 0.500 0 0 0.862170055</pose><geometry><box><size>0.560977 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_40_collision"><pose>3.283530 4.016287 0.500 0 0 1.206817370</pose><geometry><box><size>1.223610 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_40_visual"><pose>3.283530 4.016287 0.500 0 0 1.206817370</pose><geometry><box><size>1.223610 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_41_collision"><pose>3.750247 4.925497 0.500 0 0 0.968508981</pose><geometry><box><size>1.070824 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_41_visual"><pose>3.750247 4.925497 0.500 0 0 0.968508981</pose><geometry><box><size>1.070824 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_42_collision"><pose>3.986987 5.632696 0.500 0 0 1.768191887</pose><geometry><box><size>0.609902 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_42_visual"><pose>3.986987 5.632696 0.500 0 0 1.768191887</pose><geometry><box><size>0.609902 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_43_collision"><pose>3.724099 6.187100 0.500 0 0 2.199592613</pose><geometry><box><size>0.780074 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_43_visual"><pose>3.724099 6.187100 0.500 0 0 2.199592613</pose><geometry><box><size>0.780074 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_44_collision"><pose>3.006454 6.829429 0.500 0 0 2.530866689</pose><geometry><box><size>1.320656 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_44_visual"><pose>3.006454 6.829429 0.500 0 0 2.530866689</pose><geometry><box><size>1.320656 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_45_collision"><pose>2.246985 7.310069 0.500 0 0 2.677945045</pose><geometry><box><size>0.659017 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_45_visual"><pose>2.246985 7.310069 0.500 0 0 2.677945045</pose><geometry><box><size>0.659017 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_46_collision"><pose>1.791477 7.646020 0.500 0 0 2.356194490</pose><geometry><box><size>0.736396 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_46_visual"><pose>1.791477 7.646020 0.500 0 0 2.356194490</pose><geometry><box><size>0.736396 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_47_collision"><pose>1.387161 7.939138 0.500 0 0 2.819842099</pose><geometry><box><size>0.416228 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_47_visual"><pose>1.387161 7.939138 0.500 0 0 2.819842099</pose><geometry><box><size>0.416228 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+        <collision name="boundary_48_collision"><pose>0.677440 8.332052 0.500 0 0 2.594803813</pose><geometry><box><size>1.446291 0.100 1.000</size></box></geometry></collision>
+        <visual name="boundary_48_visual"><pose>0.677440 8.332052 0.500 0 0 2.594803813</pose><geometry><box><size>1.446291 0.100 1.000</size></box></geometry><material><ambient>0.25 0.25 0.25 1</ambient><diffuse>0.45 0.45 0.45 1</diffuse></material></visual>
+      </link>
+    </model>
+    <model name="ulwzxt2_columns">
+      <static>true</static>
+      <link name="columns">
+        <collision name="column_1_collision"><pose>0.788444 6.792987 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry></collision>
+        <visual name="column_1_visual"><pose>0.788444 6.792987 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry><material><ambient>0.8 0.25 0.1 1</ambient><diffuse>0.8 0.25 0.1 1</diffuse></material></visual>
+        <collision name="column_2_collision"><pose>2.457194 5.724237 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry></collision>
+        <visual name="column_2_visual"><pose>2.457194 5.724237 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry><material><ambient>0.8 0.25 0.1 1</ambient><diffuse>0.8 0.25 0.1 1</diffuse></material></visual>
+        <collision name="column_3_collision"><pose>-3.361556 2.274237 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry></collision>
+        <visual name="column_3_visual"><pose>-3.361556 2.274237 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry><material><ambient>0.8 0.25 0.1 1</ambient><diffuse>0.8 0.25 0.1 1</diffuse></material></visual>
+        <collision name="column_4_collision"><pose>-1.592806 1.061737 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry></collision>
+        <visual name="column_4_visual"><pose>-1.592806 1.061737 0.500 0 0 0</pose><geometry><cylinder><radius>0.075</radius><length>1.000</length></cylinder></geometry><material><ambient>0.8 0.25 0.1 1</ambient><diffuse>0.8 0.25 0.1 1</diffuse></material></visual>
+      </link>
+    </model>
+  </world>
+</sdf>

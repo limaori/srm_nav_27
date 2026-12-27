@@ -63,6 +63,19 @@ TEST_F(RelocalizationSearch, DescriptorRetrievalProducesVerifiedMapToOdometryTra
     EXPECT_EQ(descriptor.revision(), descriptor_revision);
 }
 
+TEST_F(RelocalizationSearch, StartupRmseGateAppliesOnlyToUnseededInitialization) {
+    config.initial_descriptor_max_rmse = 1e-9;
+    RelocalizationRequest request{runtime, config, positions};
+    request.status = LocalizationStatus::Initializing;
+    EXPECT_FALSE(runRelocalization(prior, descriptor, cache, request).success);
+    request.status = LocalizationStatus::Lost;
+    expectCorrectPose(runRelocalization(prior, descriptor, cache, request));
+    config.initial_descriptor_max_rmse = 0.15;
+    RelocalizationRequest startup{runtime, config, positions};
+    startup.status = LocalizationStatus::Initializing;
+    expectCorrectPose(runRelocalization(prior, descriptor, cache, startup));
+}
+
 /// 局部范围没有关键帧时，仅在配置全局补充候选后继续检索。
 TEST_F(RelocalizationSearch, EmptyLocalNeighborhoodRequiresExplicitGlobalFallback) {
     RelocalizationRequest request{runtime, config, positions};

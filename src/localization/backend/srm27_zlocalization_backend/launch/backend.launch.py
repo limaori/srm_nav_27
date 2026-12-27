@@ -28,13 +28,43 @@ def merge(base, overrides):
     return base
 
 
+def _check_keys(node, path, prefix='', seen=None):
+    """在 YAML 构造字典（覆盖同名键）之前检查每一层，别修改全局 SafeLoader。"""
+    if seen is None:
+        seen = set()
+    if node in seen:
+        return
+    seen.add(node)
+    if isinstance(node, yaml.SequenceNode):
+        for i, child in enumerate(node.value):
+            _check_keys(child, path, f'{prefix}[{i}]', seen)
+    elif isinstance(node, yaml.MappingNode):
+        lines = {}
+        for key, value in node.value:
+            line = key.start_mark.line + 1
+            if not isinstance(key, yaml.ScalarNode) or key.tag != 'tag:yaml.org,2002:str':
+                raise ValueError(f'{path}:{line}: parameter key must be a string')
+            name = f'{prefix}.{key.value}' if prefix else key.value
+            if key.value in lines:
+                raise ValueError(f'{path}:{line}: duplicate key {name} '
+                                 f'(first defined at line {lines[key.value]})')
+            lines[key.value] = line
+            _check_keys(value, path, name, seen)
+
+
 # 读取单父继承配置并检查循环引用。
 def load_params(path, ancestors=()):
     path = Path(path).resolve()
     if path in ancestors:
         raise ValueError(f'Configuration inheritance cycle: {path}')
     with path.open(encoding='utf-8') as stream:
-        params = yaml.safe_load(stream) or {}
+        loader = yaml.SafeLoader(stream)
+        try:
+            root = loader.get_single_node()
+            _check_keys(root, path)
+            params = {} if root is None else loader.construct_document(root)
+        finally:
+            loader.dispose()
     if not isinstance(params, dict):
         raise ValueError(f'Configuration must be a mapping: {path}')
     parent = params.pop('extends', None)

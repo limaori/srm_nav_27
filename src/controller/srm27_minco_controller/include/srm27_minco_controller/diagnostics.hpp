@@ -33,9 +33,13 @@ struct ControllerDiagnostics
   // 规划阶段
   std::string planning_result{"idle"};
   std::string external_validation_result{"none"};
+  std::string trajectory_invalidation_reason{"none"};
   std::string terminal_reason{"none"};
   double terminal_speed{0.0};
   double esdf_time_ms{0.0};
+  double costmap_snapshot_ms{0.0};
+  double esdf_build_ms{0.0};
+  bool esdf_reused{false};
   double frontend_time_ms{0.0};
   double pre_time_ms{0.0};
   double finely_time_ms{0.0};
@@ -45,6 +49,8 @@ struct ControllerDiagnostics
   // 版本与时效
   std::uint64_t trajectory_id{0};
   std::uint64_t goal_epoch{0};
+  std::uint64_t execution_epoch{0};
+  std::string localization_gate{};
   std::uint64_t map_version{0};
   std::uint64_t path_version{0};
   std::uint64_t limits_version{0};

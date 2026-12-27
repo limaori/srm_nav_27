@@ -25,6 +25,7 @@
 #include "srm27_minco_core/trajectory_2d.hpp"
 #include "srm27_minco_core/trajectory_initializer.hpp"
 #include "srm27_minco_core/types.hpp"
+#include "srm27_minco_core/velocity_field.hpp"
 
 namespace srm27_minco_core
 {
@@ -153,6 +154,8 @@ public:
   /// \brief 设置障碍距离场；优化器只读取它，不持有所有权。
   void setEsdf(std::shared_ptr<const Esdf2D> _esdf) { esdf_ = std::move(_esdf); }
 
+  void setVelocityField(const VelocityField & field) {velocity_field_ = field;}
+
   /// \brief 用上一帧的轨迹提供热启动初值（内部路标点 + 段时长）。
   /// \param _inner_points 内部路标点（不含首末点），数量必须是段数 - 1。
   /// \param _durations 段时长。
@@ -242,6 +245,7 @@ private:
   }
 
   MincoOptimizerConfig config_{};
+  VelocityField velocity_field_{};
   std::shared_ptr<const Esdf2D> esdf_{};
   minco::MINCO_S3NU generator_{};
   Problem problem_{};

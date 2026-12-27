@@ -159,10 +159,13 @@ def build_frame(cmd_id, payload, seq=0):
 
 #: 0x0010 的数据段：vx, vy, wz, chassis_to_gimbal_yaw(度)[, rate_imu]。
 #: 给 4 个参数 = 旧帧（16 字节）；给 5 个 = 新帧（20 字节，方案 §4.4.1）。
-def build_chassis_speed(vx, vy, wz, chassis_to_gimbal_yaw_deg, rate_imu=None):
+def build_chassis_speed(vx, vy, wz, chassis_to_gimbal_yaw_deg, rate_imu=None, passage_flag=None):
     if rate_imu is None:
         return struct.pack("<ffff", vx, vy, wz, chassis_to_gimbal_yaw_deg)
-    return struct.pack("<fffff", vx, vy, wz, chassis_to_gimbal_yaw_deg, float(rate_imu))
+    payload = struct.pack("<fffff", vx, vy, wz, chassis_to_gimbal_yaw_deg, float(rate_imu))
+    if passage_flag is not None:
+        payload += struct.pack("<B", passage_flag)
+    return payload
 
 
 PKT_GAME_STATUS = 0x0001
@@ -172,6 +175,7 @@ LEN_GAME_STATUS = 11
 LEN_ROBOT_STATUS = 13
 LEN_CHASSIS_SPEED = 20          # 2026-11-08 起；旧帧仍按 LEN_CHASSIS_SPEED_V1 解析
 LEN_CHASSIS_SPEED_V1 = 16
+LEN_PASSAGE_FEEDBACK = 21
 
 
 def self_test():
@@ -294,12 +298,13 @@ class FrameParser:
         新旧帧都认（2026-11-08，方案 §4.4.1）：旧帧 16 字节没有两路云台转速，
         此时 `gimbal_yaw_rate_imu` 为 None（不可用，而不是 0）。
         """
-        if len(payload) == LEN_CHASSIS_SPEED:
-            vx, vy, wz, chassis_to_gimbal_yaw, rate_imu = struct.unpack("<fffff", payload)
+        if len(payload) in (LEN_CHASSIS_SPEED, LEN_PASSAGE_FEEDBACK):
+            vx, vy, wz, chassis_to_gimbal_yaw, rate_imu = struct.unpack("<fffff", payload[:20])
             return {
                 "vx": vx, "vy": vy, "wz": wz,
                 "chassis_to_gimbal_yaw_deg": chassis_to_gimbal_yaw,
                 "gimbal_yaw_rate_imu": rate_imu,
+                "passage_flag": payload[20] if len(payload) == LEN_PASSAGE_FEEDBACK else None,
                 "legacy": False,
             }
         if len(payload) == LEN_CHASSIS_SPEED_V1:

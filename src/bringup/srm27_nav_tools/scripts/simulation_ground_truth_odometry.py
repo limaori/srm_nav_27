@@ -65,7 +65,7 @@ TWIST_STATIC_DISPLACEMENT = 0.010
 TWIST_STATIC_YAW = 0.030
 
 
-def load_lidar_extrinsic():
+def load_lidar_extrinsic(model=None, dongshao_mode=None, base_frame="base_link"):
     """从 srm27_robot_description 的几何 YAML 读取 base_link -> 雷达外参。
 
     外参只在几何 YAML 里定义一次，避免这里再写一份硬编码数值与模型漂移。
@@ -76,8 +76,14 @@ def load_lidar_extrinsic():
     from srm27_robot_description import load_geometry
     from srm27_robot_description.model_builder import yaw_origin
 
-    geometry = load_geometry()
-    return {**geometry["lidar"], "yaw_origin": yaw_origin(geometry)}
+    import xml.etree.ElementTree as ET
+    from srm27_robot_description.model_builder import build_urdf
+    from srm_robot_description import lidar_mounting
+
+    geometry = load_geometry(model=model, dongshao_mode=dongshao_mode)
+    robot = ET.fromstring(build_urdf(geometry))
+    mounting = lidar_mounting(robot, base_frame, geometry["lidar"]["link_name"])
+    return {**geometry["lidar"], **mounting, "yaw_origin": yaw_origin(geometry)}
 
 
 class SimulationGroundTruthOdometry(Node):
@@ -86,7 +92,12 @@ class SimulationGroundTruthOdometry(Node):
         # 导航速度参考系：
         #   base_link（旧链，底盘系）；gimbal_yaw（云台系，odom -> gimbal_yaw）。
         self.base_frame = self.declare_parameter("base_frame", "base_link").value
-        lidar_extrinsic = load_lidar_extrinsic()
+        from srm27_robot_description import default_model
+        import os
+        model = self.declare_parameter("robot_model", default_model()).value
+        posture = self.declare_parameter(
+            "dongshao_mode", os.getenv("SRM27_DONGSHAO_MODE", "normal")).value
+        lidar_extrinsic = load_lidar_extrinsic(model, posture, self.base_frame)
         self.lidar_frame = self.declare_parameter(
             "lidar_frame", lidar_extrinsic["link_name"]
         ).value
@@ -103,12 +114,8 @@ class SimulationGroundTruthOdometry(Node):
         # base_frame -> 雷达外参位姿。
         # **优先用 TF**（robot_state_publisher 从唯一 URDF 发出，云台角一变它自动跟着变）；
         # 几何 YAML 只作兜底：TF 还没起来时用同一批数值，保证启动第一帧不空转。
-        # 几何 YAML 的 lidar_xyz 是 base_link -> 雷达；base_frame 换成云台时要把
-        # 底盘顶面以上的那段高度扣掉（激光装在云台上，gimbal_yaw -> 雷达 不含它）。
+        # 从运行 URDF 解析所选 base_frame 到雷达的完整平移和旋转。
         fallback_xyz = tuple(lidar_extrinsic["xyz"])
-        if self.base_frame != "base_link":
-            fallback_xyz = tuple(value - pivot for value, pivot in
-                                 zip(fallback_xyz, lidar_extrinsic["yaw_origin"]))
         self.fallback_base_to_lidar = (
             fallback_xyz,
             rpy_to_quaternion(*lidar_extrinsic["rpy"]),

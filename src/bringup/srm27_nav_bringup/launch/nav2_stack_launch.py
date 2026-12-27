@@ -13,6 +13,10 @@
 # limitations under the License.
 
 import copy
+import math
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
 import os
 import sys
 
@@ -26,6 +30,7 @@ from launch.actions import (
     IncludeLaunchDescription,
     OpaqueFunction,
     SetEnvironmentVariable,
+    SetLaunchConfiguration,
 )
 from launch.conditions import (
     IfCondition,
@@ -37,6 +42,7 @@ from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import ReplaceString, RewrittenYaml
+from srm27_robot_description import check_prior_height, model_launch_actions, scan_context_height
 
 # 速度限幅的合并模块装在 lib/<包名> 下（scripts/srm_speed_limits.py），
 # 预检脚本与本 launch 共用同一份实现。
@@ -49,6 +55,106 @@ if _SCRIPTS_DIR not in sys.path:
 from srm_speed_limits import AUTO, SpeedLimitParams  # noqa: E402
 
 
+def _apply_real_geometry(config, settings):
+    from srm_robot_description import gravity_from_mounting, real_geometry
+
+    geometry = real_geometry(settings.get("lidar_xyz", ""), settings.get("lidar_rpy", ""),
+                             robot_model=settings.get("robot_model"),
+                             dongshao_mode=settings.get("dongshao_mode"))
+    offset = geometry["lidar"].get("real_pose_body_offset_xyz")
+    if offset is not None and "zlio_bridge" in config:
+        config["zlio_bridge"]["ros__parameters"]["pose_body_offset_xyz"] = offset
+    mapping = config.get("point_lio", {}).get("ros__parameters", {}).get("mapping")
+    if mapping is not None:
+        gravity = gravity_from_mounting(geometry["lidar"]["rpy"])
+        mapping.update(gravity=gravity, gravity_init=list(gravity))
+    # 按车模和姿态选取显式实车配置。未匹配时保留原 YAML 半径，
+    # 不设置 CAD 包络下限，也不从 CAD 推导导航半径。
+    profiles = config.pop("real_robot_geometry", {}).get("ros__parameters", {})
+    measured = None
+    if "dongshao" in geometry:
+        measured = profiles.get("dongshao", {}).get(geometry["dongshao"]["mode"])
+    if measured is not None:
+        radius = float(measured["robot_radius"])
+        clearance = float(measured["clearance_margin"])
+        costmap_radius = float(measured["costmap_radius"])
+        if (not all(math.isfinite(value) for value in (radius, clearance, costmap_radius))
+                or radius <= 0.0 or clearance < 0.0
+                or costmap_radius < radius + clearance):
+            raise ValueError("实车实测外形需要有限正半径、非负裕量，代价地图半径须覆盖二者之和")
+    if "dongshao" in geometry:
+        for name in ("terrain_analysis", "terrain_analysis_ext"):
+            terrain = config.get(name, {}).get("ros__parameters", {})
+            if "vehicleHeight" in terrain:
+                terrain["vehicleHeight"] = max(
+                    terrain["vehicleHeight"], geometry["collision"]["overall_height"])
+    follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
+    safety = follow.get("safety", {})
+    if "robot_radius" in safety:
+        if measured is not None:
+            safety.update(robot_radius=radius, clearance_margin=clearance)
+            planner = config.setdefault("planner_server", {}).setdefault("ros__parameters", {})
+            planner.setdefault("yastar", {})["minimum_clearance"] = radius + clearance
+        recovery = follow.get("recovery", {})
+        if "stuck_clearance" in recovery and "escaped_clearance" in recovery:
+            margin = (0.01 if measured is not None else
+                      max(0.01, recovery["escaped_clearance"] - recovery["stuck_clearance"]))
+            recovery["stuck_clearance"] = (radius + clearance if measured is not None else
+                                           max(safety["robot_radius"], recovery["stuck_clearance"]))
+            recovery["escaped_clearance"] = recovery["stuck_clearance"] + margin
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config.get(name, {}).get(name, {}).get("ros__parameters", {})
+        if "robot_radius" in costmap:
+            if measured is not None:
+                costmap["robot_radius"] = costmap_radius
+                costmap["footprint_padding"] = 0.0
+            inflation = costmap.get("inflation_layer", {})
+            if "inflation_radius" in inflation:
+                inflation["inflation_radius"] = max(costmap["robot_radius"], inflation["inflation_radius"])
+
+
+def _real_backend_profile(context):
+    settings = context.launch_configurations
+    if (settings.get("zlio_input_type") != "livox" or
+            settings.get("use_zlocalization_backend", "").lower() not in ("1", "true", "on", "yes")):
+        return []
+    from srm_robot_description import build_description, lidar_mounting, real_geometry
+
+    base = Path(get_package_share_directory("srm27_zlocalization_backend")) / "config/srm27_localization_real.yaml"
+    source = Path(settings.get("zlocalization_backend_config") or base).resolve()
+    if source != base.resolve():
+        # 只为脚本生成的起点提示补上车模；显式 --zloc-config 的标定优先。
+        overlay = yaml.safe_load(source.read_text(encoding="utf-8"))
+        if (not isinstance(overlay, dict) or set(overlay) != {"extends", "startup_hint"}
+                or Path(overlay["extends"]).resolve() != base.resolve()):
+            return []
+    xyz, rpy = settings.get("lidar_xyz", ""), settings.get("lidar_rpy", "")
+    xml, _ = build_description(settings["params_file"], xyz, rpy, gimbal_is_root=True,
+                               robot_model=settings.get("robot_model"),
+                               dongshao_mode=settings.get("dongshao_mode"))
+    # 后端接收的是 livox_imu 而不是雷达外壳坐标。沿实际 URDF 链求解，包含 IMU 杆臂。
+    robot = ET.fromstring(xml)
+    sensor = lidar_mounting(robot, "gimbal_yaw", "livox_imu")
+    imu_height = lidar_mounting(robot, "base_link", "livox_imu")["xyz"][2]
+    geometry = real_geometry(xyz, rpy, robot_model=settings.get("robot_model"),
+                             dongshao_mode=settings.get("dongshao_mode"))
+    height = (imu_height if xyz or rpy else
+              scan_context_height(geometry, real=True, imu_height=imu_height))
+    if settings.get("zlocalization_prior_enabled", "").lower() in ("1", "true", "on", "yes"):
+        check_prior_height(settings["zlocalization_prior_map"], height)
+    profile = {"extends": str(source), "common": {
+        "sensor_frame": "livox_imu", "scan_context": {"lidar_height": height},
+        "body": {
+            "frame": "gimbal_yaw",
+            "offset": dict(zip(("x", "y", "z"), (-v for v in sensor["xyz"]))),
+            "rotation": dict(zip(("roll_deg", "pitch_deg", "yaw_deg"), map(math.degrees, sensor["rpy"]))),
+        },
+    }}
+    with tempfile.NamedTemporaryFile(mode="w", prefix="srm27_real_zloc_", suffix=".yaml", delete=False) as out:
+        yaml.safe_dump(profile, out)
+    return [SetLaunchConfiguration("zlocalization_backend_config", out.name)]
+
+
 class MincoPlannerParams(RewrittenYaml):
     """在 topic 模式下将规划器与控制器绑定到同一条激活轨迹上。"""
 
@@ -56,21 +162,58 @@ class MincoPlannerParams(RewrittenYaml):
         path = super().perform(context)
         with open(path, encoding="utf-8") as stream:
             config = yaml.safe_load(stream)
+        settings = context.launch_configurations
+        real = settings.get("zlio_input_type") == "livox"
+        if real:
+            _apply_real_geometry(config, settings)
+        # 无全局约束时后端从单位 map→odom 开始；将出生点只并入一次首帧锚定，
+        # 让里程计、点云和后端观测共用同一个原点，不能再启动静态 TF。
+        def enabled(key):
+            return settings.get(key, "").lower() in ("true", "1", "yes", "on")
+
+        seed = (enabled("use_zlocalization_backend") and not enabled("zlocalization_prior_enabled")
+                and not enabled("zlocalization_uwb_enabled"))
+        if seed:
+            bridge = config.setdefault("zlio_bridge", {}).setdefault("ros__parameters", {})
+            bridge["initial_xyyaw"] = [float(settings.get("map_to_odom_" + key, 0.0))
+                                       for key in ("x", "y", "yaw")]
         follow = config.get("controller_server", {}).get("ros__parameters", {}).get("FollowPath", {})
-        if follow.get("trajectory_source") != "topic":
+        if follow.get("plugin") != "srm27_minco_controller::MincoMpcController":
+            if real or seed:
+                # RewrittenYaml 已生成临时副本，绝不改写源参数文件。
+                with open(path, "w", encoding="utf-8") as stream:
+                    yaml.safe_dump(config, stream)
             return path
+
+        if follow.get("trajectory_source", "topic") != "topic":
+            raise RuntimeError("Controller-side MINCO planning was removed. Use trajectory_source=topic.")
+        follow["trajectory_source"] = "topic"
+        validator = follow.setdefault("validator", {})
+        validator.setdefault("min_piece_duration", follow.get("minco", {}).get("min_piece_duration", 0.05))
 
         planner = config.get("planner_server", {}).get("ros__parameters", {})
         grid = planner.get("GridBased", {})
         yastar_plugin = "srm27_nav_planner::YAstarGlobalPlanner"
         minco_plugin = "srm27_minco_planner::MincoPlanner"
+        # Older MINCO configurations selected Theta* while local MINCO ran in
+        # the controller. The planning-layer MINCO plugin owns a YAstar frontend.
+        if grid.get("plugin") == "nav2_theta_star_planner/ThetaStarPlanner":
+            grid = {"plugin": yastar_plugin}
+            planner["GridBased"] = grid
         if (planner.get("planner_plugins") != ["GridBased"]
                 or grid.get("plugin") not in (yastar_plugin, minco_plugin)
                 or follow.get("plugin") != "srm27_minco_controller::MincoMpcController"):
             raise RuntimeError("MINCO topic mode requires GridBased YAstar/MINCO and FollowPath MINCO/MPC")
 
         if grid["plugin"] == yastar_plugin:
-            planner["yastar"] = grid
+            # Simulation scene overrides are applied after YAstar injection,
+            # so preserve that explicit yastar section when moving the
+            # frontend under MincoPlanner instead of replacing it with the
+            # temporary GridBased table.
+            yastar_params = copy.deepcopy(grid)
+            yastar_params.update(copy.deepcopy(planner.get("yastar", {})))
+            yastar_params["plugin"] = yastar_plugin
+            planner["yastar"] = yastar_params
             grid = dict(planner.pop("MincoPlanner", {}))
             planner["GridBased"] = grid
             grid["plugin"] = minco_plugin
@@ -80,12 +223,23 @@ class MincoPlannerParams(RewrittenYaml):
         for key in (
             "base_frame", "odom_topic", "planning_horizon", "path_centering_max_displacement",
             "terminal_reached_radius", "goal_change_tolerance", "state_timeout",
-            "limits", "safety", "minco", "validator",
+            "limits", "safety", "validator",
         ):
             if key in follow:
                 grid[key] = copy.deepcopy(follow[key])
+        # Passage geometry is assembled by the simulation launch before this
+        # MINCO wrapper runs. Preserve the shared speed tier copied above for
+        # the actual GridBased planner. Passage geometry changes collision and
+        # corridor constraints, but must not silently introduce a second speed cap.
+        # Keep legacy YAML input compatible, but expose optimizer parameters
+        # only on the planning node in the generated runtime configuration.
+        minco = copy.deepcopy(follow.pop("minco", {}))
+        # Explicit planner tuning takes precedence over legacy optimizer defaults.
+        minco.update(copy.deepcopy(grid.get("minco", {})))
+        if minco:
+            grid["minco"] = minco
         grid["state_timeout"] = max(0.3, grid.get("state_timeout", 0.5))
-        grid["opt_frequency"] = follow.get("replan_frequency", 10.0)
+        grid.setdefault("opt_frequency", follow.get("replan_frequency", 10.0))
         grid["output_frame"] = follow.get("planning_frame", "odom")
         grid["follow_path_topic"] = follow.get("path_request_topic", "planning/follow_path")
         grid["trajectory_topic"] = follow.get("trajectory_topic", "planning/minco_trajectory")
@@ -270,7 +424,7 @@ def generate_launch_description():
         default_value="point_lio",
         description=(
             "里程计前端: point_lio (默认, 旧行为) 或 zlio。"
-            "zlio 需要 use_lio_odometry:=True，且会同时起 zlio_bridge；"
+            "zlio 需要 use_lio_odometry:=True 或 slam:=True，且会同时起 zlio_bridge；"
             "回退方式就是改回 point_lio（方案 §9 的三级回退之一）"
         ),
     )
@@ -395,6 +549,16 @@ def generate_launch_description():
                     "autostart": autostart,
                     "use_respawn": use_respawn,
                     "params_file": params_file,
+                    "mapping_frontend": odometry_frontend,
+                    "zlio_config": zlio_config,
+                    "zlio_input_type": zlio_input_type,
+                    "zlio_lidar_topic": zlio_lidar_topic,
+                    "zlio_imu_topic": zlio_imu_topic,
+                    "zlio_point_time_field": zlio_point_time_field,
+                    "zlio_point_time_scale": zlio_point_time_scale,
+                    "zlio_point_time_absolute": zlio_point_time_absolute,
+                    "zlio_imu_acceleration_scale": zlio_imu_acceleration_scale,
+                    "zlio_body_frame": zlio_body_frame,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -463,7 +627,9 @@ def generate_launch_description():
     )
 
     # Create the launch description and populate
-    ld = LaunchDescription()
+    ld = LaunchDescription(model_launch_actions())
+    ld.add_action(DeclareLaunchArgument("lidar_xyz", default_value=""))
+    ld.add_action(DeclareLaunchArgument("lidar_rpy", default_value=""))
 
     # Set environment variables
     ld.add_action(stdout_linebuf_envvar)
@@ -519,17 +685,10 @@ def generate_launch_description():
             raise RuntimeError(
                 f"odometry_frontend 只支持 point_lio / zlio，收到 '{frontend}'"
             )
-        if frontend != "zlio":
-            return []
         truthy = ("1", "true", "yes", "on")
         lio = str(
             context.launch_configurations.get("use_lio_odometry", "False")
         ).strip().lower()
-        if lio not in truthy:
-            raise RuntimeError(
-                "odometry_frontend:=zlio 需要 use_lio_odometry:=True："
-                "ZLIO 只在纯 LIO 链路（--lio）启用；--gicp 支持见方案 §10（尚未接入）"
-            )
         slam = str(
             context.launch_configurations.get("slam", "False")
         ).strip().lower()
@@ -542,17 +701,15 @@ def generate_launch_description():
                 "slam 链路走 nav2_slam_launch.py，由 slam_toolbox 发 map->odom，"
                 "backend 模式不经过 localization_launch（同上：不能有两个 map->odom 所有者）"
             )
-        if slam in truthy:
+        if frontend == "zlio" and lio not in truthy and slam not in truthy:
             raise RuntimeError(
-                "odometry_frontend:=zlio 与 slam:=True 暂不兼容："
-                "slam 链路走 nav2_slam_launch.py，不经过 localization_launch，"
-                "zlio/zlio_bridge 不会被启动（方案 §10）。"
-                "建图请显式加 odometry_frontend:=point_lio（sim_slam_launch.py 已经这么做）"
+                "odometry_frontend:=zlio 需要 use_lio_odometry:=True 或 slam:=True"
             )
         return []
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(OpaqueFunction(function=_validate_odometry_frontend))
+    ld.add_action(OpaqueFunction(function=_real_backend_profile))
     ld.add_action(bringup_cmd_group)
 
     return ld

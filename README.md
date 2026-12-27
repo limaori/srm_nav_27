@@ -5,6 +5,7 @@
 （串口 / Gazebo）不同。
 
 - 唯一入口表：[`docs/architecture/launch_matrix.md`](docs/architecture/launch_matrix.md)
+- [导航调试台 v1.3 正式版](nav_debug/README.md)：运行 `./nav_debug/start_nav_debug.sh`，打开 `http://127.0.0.1:8765/`。仅离线回放可直接打开 `nav_debug/web/index.html`。
 - 包清点：[`docs/architecture/package_inventory.md`](docs/architecture/package_inventory.md)
 - 文档索引：[`docs/README.md`](docs/README.md)
 - 工作区清理记录：[`docs/records/2026-11-14-workspace-cleanup.md`](docs/records/2026-11-14-workspace-cleanup.md)
@@ -28,7 +29,7 @@ srm_cmd_mux ◄── rotation_cmd（决策层底盘自转，只取 angular.z）
           → sensor_scan_generation（odom→gimbal_yaw）→ 代价地图 / Nav2
 
 map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--slam）
-          | srm27_zlocalization_backend（--zloc-backend，实验、默认关闭）
+          | srm27_zlocalization_backend（仿真和实车 ZLIO 导航默认）
 ```
 
 关键点：
@@ -90,19 +91,23 @@ map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--sla
 完整默认值、参数文件、速度出口与 launch 状态见
 [`docs/architecture/launch_matrix.md`](docs/architecture/launch_matrix.md)。
 
+四个入口都支持 `--robot-model legacy|cos`，默认 `legacy`（老哨兵）。调试台在“启动选项 → 模式与地图”中选车。
+导航默认同时开 ZLIO 和 Z-Localization，先验/回环/UWB 单独选择。仿真默认开 Gazebo GUI，可用 `--no-gui` 关闭；实车不启动 Gazebo。
+
 常用示例：
 
 ```bash
-# 实车：默认 zlio + 静态 map->odom；GICP 重定位用 --reloc（需先验 PCD）
+# 实车：默认 ZLIO + Z-Localization；GICP 需要 Point-LIO 和先验 PCD
 ./scripts/bringup/start_real_nav.sh -m 227_1113
-./scripts/bringup/start_real_nav.sh -m 227_1113 --reloc --prior-pcd 227_1113
+./scripts/bringup/start_real_nav.sh -m 227_1113 --lio-frontend point_lio --reloc --prior-pcd 227_1113
 
 # 实车：Omni 回退链
 ./scripts/bringup/start_real_nav.sh --controller omni
 
-# 仿真：默认 Gazebo 真值里程计；接 LIO 用 --lio
+# 仿真：默认老哨兵；第二条切换到 COS 并使用配套先验包
 ./scripts/bringup/start_sim_nav.sh
-./scripts/bringup/start_sim_nav.sh --lio --lio-frontend zlio
+./scripts/bringup/start_sim_nav.sh -m rmul_2027 --robot-model cos --zloc-prior
+./scripts/bringup/start_sim_nav.sh --truth-odom
 
 # 规划插件：YAstar 全局规划器**已是默认**；退回 ThetaStar 用 --no-yastar-planner
 ./scripts/bringup/start_real_nav.sh --no-yastar-planner
@@ -126,21 +131,22 @@ map→odom：静态 TF（--lio）| small_gicp（--reloc）| slam_toolbox（--sla
 
 | 模式 | 命令 | 说明 |
 |---|---|---|
-| LIO + 静态 TF | `--lio`（未显式指定且前端为 `zlio` 时的默认） | ZLIO/Point-LIO 出里程计，`map→odom` 静态；不需要先验 PCD |
+| LIO + 静态 TF | `--lio`（显式选择） | ZLIO/Point-LIO 出里程计，`map→odom` 静态；不需要先验 PCD |
 | GICP 重定位 | `--reloc`（默认前端 `point_lio` 时） | small_gicp 与 `maps/pcd/<site>_mapframe.pcd` 配准 |
 | SLAM | `--slam` | `slam_toolbox` 发布 `map→odom`，边建图边导航 |
 | 静态地图 | `--static` | 只加载栅格图 + 静态 TF；仅当外部提供 `odom→base_link` 时可用 |
-| 定位后端 | `--zloc-backend --zloc-prior --zloc-map <目录>` | Z-Localization backend 用先验地图包发布 `map→odom`；**实验模式，默认关闭** |
+| 定位后端 | 默认；先验另加 `--zloc-prior --zloc-map <目录>` | Z-Localization backend 发布 `map→odom` |
 
 仿真导航：
 
 | 模式 | 命令 | 说明 |
 |---|---|---|
-| Gazebo 真值 | 默认 | 不接 LIO，验证控制/规划链路 |
-| ZLIO | `--lio`（默认前端） | `frontend` + `zlio_bridge` |
+| ZLIO + Z-Localization | 默认 | 无先验时从场景出生点对齐，不做全局配准 |
+| Gazebo 真值 | `--ground-truth`（别名 `--truth-odom`、`--no-lio`） | 用 Gazebo 里程计对照规划和控制 |
+| 纯 ZLIO | `--lio` | `frontend` + `zlio_bridge`，场景提供静态 `map→odom` |
 | Point-LIO | `--lio --lio-frontend point_lio` | 回退前端 |
 | GICP | `--gicp --prior-pcd <pcd>` | 先验点云重定位 |
-| 定位后端 | `--lio --zloc-backend --zloc-prior --zloc-map <目录>` | backend 用先验地图包发布 `map→odom`（实验，默认关闭） |
+| 自定义定位后端 | `--lio --zloc-backend --zloc-prior --zloc-map <目录>` | 显式覆盖先验地图包或选择回环、UWB 开关 |
 
 backend 模式的 TF 所有权、输入契约与 reset 语义见
 [`docs/architecture/localization_backend.md`](docs/architecture/localization_backend.md)。

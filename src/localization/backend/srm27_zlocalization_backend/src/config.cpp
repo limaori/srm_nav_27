@@ -201,7 +201,8 @@ void normalizeKeyframeNumerics(KeyframePolicy& config, const KeyframePolicy& def
 void normalizeRelocalizationNumerics(RelocalizationConfig& config,
                                      const RelocalizationConfig& defaults) {
     fields(config, defaults,
-           {&RelocalizationConfig::initial_relocalization_max_descriptor_distance,
+           {&RelocalizationConfig::initial_descriptor_max_rmse,
+            &RelocalizationConfig::initial_relocalization_max_descriptor_distance,
             &RelocalizationConfig::relocalization_descriptor_distance_limit,
             &RelocalizationConfig::relocalization_submap_radius},
            nonnegativeOr);
@@ -228,6 +229,13 @@ void normalizeObservationNumerics(Config& c, const Config& d) {
                    1e-12, 0.5);
     c.innovation.conflicts_before_suspect = std::max(1, c.innovation.conflicts_before_suspect);
     c.recovery.suspect_failures_before_lost = std::max(1, c.recovery.suspect_failures_before_lost);
+    auto& recovery = c.recovery;
+    if (recovery.confirmation_frames != 0)
+        recovery.confirmation_frames = std::clamp(recovery.confirmation_frames, 3, 30);
+    if (!(std::isfinite(recovery.confirmation_max_rmse) && recovery.confirmation_max_rmse > 0.0))
+        recovery.confirmation_max_rmse = d.recovery.confirmation_max_rmse;
+    if (!(recovery.confirmation_min_support > 0.0 && recovery.confirmation_min_support <= 1.0))
+        recovery.confirmation_min_support = d.recovery.confirmation_min_support;
     fields(c.recovery, d.recovery,
            {&RecoveryConfig::period, &RecoveryConfig::suspect_search_radius,
             &RecoveryConfig::lost_search_radius, &RecoveryConfig::max_translation_correction,

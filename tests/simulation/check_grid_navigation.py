@@ -36,19 +36,27 @@ def stamp(odometry):
 
 def wait_for_navigation_ready(node, namespace, wait):
     manager = node.create_client(Trigger, namespace.rstrip("/") + "/lifecycle_manager_navigation/is_active")
-    wait(manager.service_is_ready, 10, "Nav2 lifecycle manager")
-    state = manager.call_async(Trigger.Request())
+    state = None
+    retry_at = 0.0
 
     def active():
-        nonlocal state
-        if not state.done():
-            return False
-        if state.result().success:
+        nonlocal state, retry_at
+        if state is not None and state.done() and state.result().success:
             return True
-        state = manager.call_async(Trigger.Request())
+        now = time.monotonic()
+        if now >= retry_at:
+            # 发现服务后首个 DDS 响应仍可能丢失。保持总等待上限，每次只等一个响应。
+            if state is not None and not state.done():
+                manager.remove_pending_request(state)
+            state = manager.call_async(Trigger.Request())
+            retry_at = now + 1.0
         return False
 
-    wait(active, 25, "all Nav2 lifecycle nodes to activate")
+    try:
+        wait(manager.service_is_ready, 10, "Nav2 lifecycle manager")
+        wait(active, 25, "all Nav2 lifecycle nodes to activate")
+    finally:
+        node.destroy_client(manager)
 
 
 def main():

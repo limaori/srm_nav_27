@@ -19,6 +19,7 @@
 #include "minimumSnap.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "srm27_nav_smoother/remove_adjacent_duplicate_points.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
 #include "srm27_map_core/grid_snapshot.hpp"
 #include "srm27_map_core/sfc_grid.hpp"
@@ -373,7 +374,17 @@ bool MinimumSnapSmoother::smooth(
   smoother.setTL(10.0);
 
   // 3) 输入：直接使用规划器给出的稀疏路径，不切角、不加密（上游 main.cpp:152）。
-  const std::vector<Eigen::Vector2f> points = pointsFromPath(path);
+  const auto raw_points = pointsFromPath(path);
+  const std::vector<Eigen::Vector2f> points = detail::removeAdjacentDuplicatePoints(raw_points);
+  if (points.size() < 2) {
+    publishSfcMarkers(path, {}, {}, false);
+    return true;
+  }
+  if (points.size() != raw_points.size()) {
+    RCLCPP_DEBUG(
+      node->get_logger(), "MinimumSnapSmoother: removed %zu adjacent duplicate points",
+      raw_points.size() - points.size());
+  }
 
   // 诊断用：同一批路径点的**初始** getCorridor 方块（未经过碰撞迭代 shrink），
   // 这才是"实际还剩多少自由空间"。求解仍然只用 result.corridor。

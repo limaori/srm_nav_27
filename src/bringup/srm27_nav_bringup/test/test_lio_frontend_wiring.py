@@ -33,6 +33,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import yaml
+
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 LAUNCH_DIR = PACKAGE_ROOT / "launch"
 
@@ -349,7 +351,8 @@ def test_nav2_stack_frontend_validation():
 
     expect_failure("zlioo", "True", "只支持")
     expect_failure("zlio", "False", "需要 use_lio_odometry")
-    expect_failure("zlio", "True", "slam", slam="True")
+    # SLAM=true 时由 nav2_slam_launch 按前端选择启动前端/bridge，不再拒绝 ZLIO。
+    run_with("zlio", "False", slam="True")
 
     # 合法组合不得抛异常
     run_with("zlio", "True")
@@ -400,22 +403,64 @@ def test_frontend_defaults():
             f"{filename} 的 odometry_frontend 默认值应是 {want}, 实际 {found}",
         )
 
-    # 建图入口必须显式钉回 point_lio，否则会撞上 nav2_stack 的 slam+zlio 校验
-    slam_module = _load_launch_module("srm_defaults_sim_slam", "sim_slam_launch.py")
-    from launch.actions import IncludeLaunchDescription
 
-    includes = [
-        entity
-        for entity in slam_module.generate_launch_description().entities
-        if isinstance(entity, IncludeLaunchDescription)
-    ]
-    _assert(includes, "sim_slam_launch.py 里没找到 include")
-    forwarded = dict(includes[0].launch_arguments)
-    _assert(
-        forwarded.get("odometry_frontend") == "point_lio",
-        f"sim_slam_launch 必须透传 odometry_frontend:=point_lio, 实际 {forwarded.get('odometry_frontend')}",
-    )
+def test_sim_slam_entry():
+    """按实际入口展开参数，执行速度检查和场景解析返回的 launch actions。"""
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction
 
+    entry = _load_launch_module("srm_sim_slam", "sim_slam_launch.py")
+    sim = _load_launch_module("srm_slam_simulation", "nav_srm_simulation_launch.py")
+    for frontend in ("point_lio", "zlio"):
+        context = LaunchContext()
+        settings = context.launch_configurations
+        settings.update(robot_model="legacy", world="rmul_slalom", mapping_frontend=frontend)
+        for entity in entry.generate_launch_description().entities:
+            if isinstance(entity, DeclareLaunchArgument):
+                entity.execute(context)
+            if isinstance(entity, IncludeLaunchDescription):
+                settings.update({k: _render(v, context) for k, v in entity.launch_arguments})
+        reports = []
+        for entity in sim.generate_launch_description().entities:
+            if isinstance(entity, DeclareLaunchArgument):
+                entity.execute(context)
+            elif isinstance(entity, OpaqueFunction):
+                for action in entity.execute(context) or []:
+                    if isinstance(action, LogInfo):
+                        reports.append(_render(action.msg, context))
+                    action.visit(context)
+        _assert(any("srm_cmd_mux[cmd_vel_nav]" in m for m in reports), f"建图速度链错误: {reports}")
+        _assert(settings["odometry_frontend"] == frontend, "SLAM 未透传前端")
+        _assert(settings["use_lio_odometry"] == settings["use_zlocalization_backend"] == "False",
+                "建图不得启动独立的定位栈和 map->odom 后端")
+        _assert(settings["use_rviz"] == "true", "建图应默认启动 RViz")
+        rviz = yaml.safe_load(Path(settings["rviz_config_file"]).read_text())["Visualization Manager"]
+        _assert(rviz["Global Options"]["Fixed Frame"] == "map", "仿真建图 RViz 应固定在 map")
+        _assert(rviz["Views"]["Current"]["Target Frame"] == "<Fixed Frame>", "仿真建图视角不应锁车")
+        if frontend == "zlio":
+            config = yaml.safe_load(Path(settings["zlio_config"]).read_text())
+            _assert(config["map"]["voxel_size"] == 0.5, "老哨兵建图应使用 0.5 m 根体素")
+
+
+def test_slam_launch_frontend_ownership():
+    """SLAM must launch exactly the selected LIO frontend; ZLIO owns its bridge."""
+    module = _load_launch_module("srm_lio_slam", "nav2_slam_launch.py")
+    base = {
+        "namespace": "red_standard_robot1",
+        "params_file": str(PACKAGE_ROOT / "config" / "simulation" / "nav2_params_srm.yaml"),
+        "use_sim_time": "True",
+        "use_composition": "False",
+    }
+    point = _active_labels(module, {**base, "mapping_frontend": "point_lio"})
+    _assert("node:point_lio" in point, f"Point-LIO SLAM未启动前端: {sorted(point)}")
+    _assert("node:zlio" not in point and "node:zlio_bridge" not in point,
+            f"Point-LIO SLAM错误启动ZLIO: {sorted(point)}")
+
+    zlio = _active_labels(module, {**base, "mapping_frontend": "zlio"})
+    _assert("node:zlio" in zlio and "node:zlio_bridge" in zlio,
+            f"ZLIO SLAM未启动前端和bridge: {sorted(zlio)}")
+    _assert("node:point_lio" not in zlio,
+            f"ZLIO SLAM还启动了Point-LIO: {sorted(zlio)}")
 
 def main():
     tests = [
@@ -423,6 +468,8 @@ def main():
         test_navigation_launch_loam_interface_paths,
         test_nav2_stack_frontend_validation,
         test_frontend_defaults,
+        test_sim_slam_entry,
+        test_slam_launch_frontend_ownership,
     ]
     for test in tests:
         test()

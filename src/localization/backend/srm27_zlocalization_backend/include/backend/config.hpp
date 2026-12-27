@@ -83,6 +83,7 @@ struct RelocalizationConfig {
     int relocalization_submap_keyframes = 12;
     double relocalization_submap_radius = 12.0;
     RegistrationConfig point_to_plane_config;
+    double initial_descriptor_max_rmse = 0.0;  // m, 0 disables the extra startup gate
 };
 
 /// 回环几何验收和成对一致性检查参数。
@@ -207,6 +208,10 @@ struct RecoveryConfig {
     int global_fallback_candidates = 8;
     int suspect_failures_before_lost = 3;
     bool automatic_when_lost = true;
+    /// 0 沿用原策略。启用后，自动恢复需至少三个不重叠的配准窗口。
+    int confirmation_frames = 0;
+    double confirmation_max_rmse = 0.08;
+    double confirmation_min_support = 0.60;
     /// 自动恢复相对最后可信位姿允许的最大平移，m；0 关闭此门限。
     ///
     /// 恢复路径原先没有幅度上限：`applyRecoveryLocked` 直接把匹配结果装成 map->odom。

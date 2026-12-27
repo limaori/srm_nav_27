@@ -39,7 +39,10 @@ _srm27_strip_path_var() {
   local name="$1" value="${!1:-}" pattern="$2"
   [ -n "$value" ] || return 0
   local kept
-  kept=$(printf '%s' "$value" | tr ':' '\n' | grep -v -E "$pattern" | paste -sd:)
+  # When every entry matches (for example PATH contains only the stripped overlay),
+  # grep exits 1. Keep that normal empty-result case safe under callers using set -e
+  # and pipefail.
+  kept=$(printf '%s' "$value" | tr ':' '\n' | grep -v -E "$pattern" | paste -sd: || true)
   export "$name=$kept"
 }
 
@@ -98,7 +101,8 @@ fi
 _srm27_gtsam_prefix=""
 for _cand in "${SRM27_GTSAM_PREFIX:-}" "$HOME/.local/gtsam-4.2.0" \
              "$_SRM27_WS_DIR/.deps/gtsam-4.2.0" \
-             "$_SRM27_WS_DIR/.deps/gtsam-4.2.0/opt/ros/humble"; do
+             "$_SRM27_WS_DIR/.deps/gtsam-4.2.0/opt/ros/humble" \
+             "/opt/ros/humble"; do
   [ -n "$_cand" ] || continue
   if [ -f "$_cand/lib/cmake/GTSAM/GTSAMConfig.cmake" ]; then
     _srm27_gtsam_prefix="$_cand"

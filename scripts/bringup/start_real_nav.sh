@@ -10,12 +10,12 @@
 #   步骤 6: 手柄遥控 (可选, 默认关闭)
 #
 # 定位方式 (五者互斥, 区别只在 map->odom 由谁发布):
-#   --lio     (默认) Point-LIO 只提供里程计, map->odom 用静态 TF —— 实车推荐
+#   --lio     显式选择纯里程计，map->odom 用静态 TF
 #   --reloc   small_gicp 与先验 PCD 做 GICP 配准, 由它发布 map->odom (需要 --prior-pcd)
 #   --slam    slam_toolbox 边跑边建图, 由它发布 map->odom (不需要先验地图)
 #   --static  只加载先验栅格图 + 静态 map->odom, 没有任何里程计来源
 #             (仅当车体模块自己发 odom->base_link 时可用; 直接用本脚本起车不会动)
-#   --zloc-backend  实验模式: srm27_zlocalization_backend 发布 map->odom
+#   --zloc-backend  默认模式: srm27_zlocalization_backend 发布 map->odom
 #             (需要 --lio + --lio-frontend zlio；先验/回环/UWB 默认关，独立选择)
 #
 # 实车速度链路（2026-11-06 起与仿真同构；见 docs/仿真链迁移实车实施记录(ai).md）:
@@ -77,10 +77,11 @@
 #   ./scripts/bringup/start_real_nav.sh --no-yastar-planner     # 全局规划器退回 ThetaStar
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin 0.3     # 决策层小陀螺：rotation_cmd -> mux -> 底盘
 #   ./scripts/bringup/start_real_nav.sh --behavior rmul_2027  # 同时起决策行为树
-#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树: 导航中 -6 rad/s, 到点/无目标原地 -2 rad/s
+#   ./scripts/bringup/start_real_nav.sh --test-behavior       # 测试树启动后持续请求 -1 rad/s，到点/无目标也保持
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin --gimbal-spin   # 与仿真同一条命令（云台参数只告警）
 #   ./scripts/bringup/start_real_nav.sh --yaw-mode xy_only    # 默认值（导航只出平移）
 #   ./scripts/bringup/start_real_nav.sh --no-mux              # 不经 mux (出口 = cmd_vel_nav_body, 需自行重映射)
+#   ./scripts/bringup/start_real_nav.sh --dynamic-obstacles    # 开启 terrain_map 单帧速度场避障（需 MINCO 迁移链）
 #   ./scripts/bringup/start_real_nav.sh --lio-frontend zlio   # 定位前端换 ZLIO (实车参数在 config/real)
 #   ./scripts/bringup/start_real_nav.sh -m xjl0914            # 指定地图 (maps/ 下的名字)
 #   ./scripts/bringup/start_real_nav.sh -m 227_1113pro -pcd 227_1113pro_mapframe
@@ -109,6 +110,9 @@
 #   -pcd, --pcd, --prior-pcd <名字|路径>   重定位先验点云, 默认与地图同名
 #                               -pcd 227_1113pro_mapframe 会去 maps/pcd/ 下解析
 #                               (-pcd 是 --prior-pcd 的短写, 两者等价)
+#       --passage-profile <路径>  覆盖当前地图通道配置（默认自动查找 <地图目录>/passage_profile.yaml）
+#       --passage-geometry <路径> 覆盖实车几何配置（默认复用 srm27_robot_description 唯一车模）
+#       --no-passage              强制关闭过洞模式（即使地图目录存在 passage_profile.yaml）
 #   -p, --params <绝对路径>     Nav2 参数文件（实车默认 = 迁移链那份, 见 -c）
 #   -c, --controller <auto|minco>   控制器（实车另有 omni 可选, 见下）
 #       --minco                 等价于 --controller minco
@@ -123,7 +127,7 @@
 #       --prior-pcd-manifest <路径>   仿真专用, 实车只提示忽略
 #       --yaw-mode <auto|xy_only>    MINCO 航向策略（实车默认 xy_only；se2/spin 会被告警/拒绝）
 #       --behavior <树名>        同时起决策行为树（如 rmul_2027）；mux 要求决策许可
-#       --test-behavior [树名]   测试行为树模式：默认 test_spin_speed；mux 不要求
+#       --test-behavior [树名]   测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                决策许可，无裁判输入也能动（空场/架起车辆使用）
 #       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
 #       --no-behavior            不起决策行为树
@@ -143,7 +147,7 @@
 #       --map-to-odom X Y YAW   静态 map->odom 初值 (m, m, rad), 即"车现在停的位置
 #                               在地图坐标系里的位姿"; 默认 0 0 0 (车在 map 原点)
 #       --slam / --reloc / --static   其余定位方式（与 --lio/--gicp 同一组互斥开关）
-#       --zloc-backend          Z-Localization backend 实验模式（默认关闭）:
+#       --zloc-backend          Z-Localization backend（ZLIO 导航默认开启）:
 #                               backend_node 统一融合并发布 map->odom；
 #                               需要 --lio + --lio-frontend zlio；三项融合能力独立选择。
 #                               与 --reloc/--slam/--static 互斥（同一时刻只能有一个
@@ -157,7 +161,7 @@
 #                               起始位姿提示（车体 gimbal_yaw 在 map 的位姿，YAW 单位为度）:
 #                               配合先验时 backend 只在该位置附近做几何验证
 #                               (startup_hint.force_until_matched)，不再靠全局 Scan Context
-#                               碰运气；Z 缺省 0.2966（雷达离地高度）。与 --zloc-prior-once
+#                               碰运气；Z 缺省为所选车模的 gimbal_yaw 高度。与 --zloc-prior-once
 #                               一起用就是"在已知起点匹配一次，之后全走 zlio"。
 #                               传感器安装角（云台转角/倾斜）由 backend 取实时 odom 姿态，
 #                               不需要写进提示。
@@ -175,6 +179,7 @@
 #       --gimbal-joint-topic <话题>   云台关节角回传话题（中继成 /joint_states）
 #       --mux / --no-mux        是否串 srm_cmd_mux（默认串）
 #       --speed-limits <路径>   速度限幅覆盖层（默认 config/real/speed_limits.yaml）
+#       --dynamic-obstacles     启用实车点云动态速度场避障；保持规划速度档位，默认关闭
 #       --lidar-xyz / --lidar-rpy / --lidar-config / --namespace
 #       --robot-state-pub / --no-robot-state-pub, --chassis / --no-chassis, --joy / --no-joy
 #       --fake-vel-transform / --no-fake-vel-transform, --composition / --no-composition
@@ -225,6 +230,8 @@
 #   -n, --check                 只解析并打印将执行的命令 (等同 DRY_RUN=1)
 #       --list-maps             列出可选地图与先验 PCD
 #       --stop                  发零速后结束本链路进程 (不起新节点)
+#       --robot-model legacy|cos|dongshao  选择车模
+#       --dongshao-mode normal|passage  洞哨启动姿态
 #   -h, --help                  显示本帮助
 #
 # 环境变量 (同名参数均可由环境变量给默认值):
@@ -232,6 +239,7 @@
 #   START_SLAM START_RELOC START_LIO START_STATIC NO_RELOC
 #   USE_RVIZ USE_ROBOT_STATE_PUB USE_CHASSIS USE_JOY USE_COMPOSITION
 #   USE_VELOCITY_SMOOTHER USE_FAKE_VEL_TRANSFORM USE_CHASSIS_MUX
+#   DYNAMIC_OBSTACLES
 #   YAW_MODE CHASSIS_SPIN_WZ CHASSIS_SPIN_READY_TIMEOUT GIMBAL_JOINT_TOPIC
 #   LIO_FRONTEND ZLIO_CONFIG
 #   LIDAR_XYZ LIDAR_RPY MAP_TO_ODOM_X MAP_TO_ODOM_Y MAP_TO_ODOM_YAW LOG_LEVEL
@@ -275,6 +283,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 WS_DIR="${SRM27_WS_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 DATA_DIR="${SRM27_DATA_DIR:-$HOME/srm_nav_27_data}"
+
+# ~/.bashrc 可能先 source 了 srm_auto_sentry。它含有同名但较旧的
+# rm_decision_interfaces，若继续沿用 setup.bash 的嵌套 underlay，协议节点会加载
+# 旧 typesupport .so 并因 ProjectileAllowance / SwitchPosition 符号缺失而退出。
+# 每个新启动入口都先清理其它工作区，再只叠加本工作区。
+if [ -f "$WS_DIR/scripts/setup/env_srm27.sh" ]; then
+  # shellcheck disable=SC1091
+  set +u
+  source "$WS_DIR/scripts/setup/env_srm27.sh"
+  set -u
+fi
 
 # ---------- 环境消毒 ----------
 # 海康 MVS 客户端会把 /opt/MVS/lib/64 前置进 LD_LIBRARY_PATH，那里那份老 libusb-1.0
@@ -321,6 +340,8 @@ USE_CHASSIS="${USE_CHASSIS:-1}"
 USE_JOY="${USE_JOY:-0}"
 USE_COMPOSITION="${USE_COMPOSITION:-1}"
 USE_VELOCITY_SMOOTHER="${USE_VELOCITY_SMOOTHER:-1}"
+USE_MINISNAP_SMOOTHER="${USE_MINISNAP_SMOOTHER:-1}"
+DYNAMIC_OBSTACLES="${DYNAMIC_OBSTACLES:-false}"
 # fake_vel_transform 的默认值取决于控制器: Omni 沿用旧链路 (启用 legacy), MINCO 迁移链
 # **必须**启用 nav_se2 (它就是链路的一部分)。这里先记住"环境变量有没有显式给过", 解析
 # 参数文件之后再定默认值 —— 与定位方式的 MODE_GIVEN 是同一个思路。
@@ -376,7 +397,7 @@ BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
 BEHAVIOR_PARAMS_FILE=""
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
-TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_spin_speed}"
+TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_chassis_spin}"
 
 # 云台关节角回传话题：0x0010 第 4 个字段已改为 chassis_to_gimbal_yaw，
 # srm27_nav_protocol 会据此发出 gimbal_joint_angle（云台相对底盘、弧度）。
@@ -410,7 +431,7 @@ START_SLAM="${START_SLAM:-0}"
 START_RELOC="${START_RELOC:-0}"
 START_LIO="${START_LIO:-0}"
 START_STATIC="${START_STATIC:-0}"
-# Z-Localization backend 实验模式（默认关闭）。它是 map->odom 的第五个候选所有者，
+# Z-Localization backend（ZLIO 导航默认开启）。它是 map->odom 的第五个候选所有者，
 # 与其余四个互斥；backend 只吃 ZLIO 的 FrontendFrame，所以必须 --lio + zlio 前端。
 START_ZLOC="${START_ZLOC:-0}"
 # 三项能力仅由本次 CLI 显式开启，不继承环境变量中的历史开关。
@@ -425,8 +446,8 @@ ZLOC_CONFIG=""
 # 位置与航向，backend 用它做一次局部几何验证，不靠全局 Scan Context 碰运气。
 # 实现上是生成一份 extends 平台 profile 的临时 YAML，再走 --zloc-config 传下去。
 ZLOC_START_HINT=""
-# 传感器（livox_imu）离地高度，提示里的 z 默认取它；与先验地图关键帧的 z 一致（0.2966）。
-ZLOC_START_HINT_Z="${ZLOC_START_HINT_Z:-0.2966}"
+# 提示是 body 位姿，不是雷达或 IMU 的离地高度。
+ZLOC_START_HINT_Z="${ZLOC_START_HINT_Z:-}"
 # 先验地图包目录（必须绝对路径，且必须由 maps/pcd/<site>_mapframe.pcd 生成）。
 ZLOC_MAP="${ZLOC_MAP:-}"
 # 先验地图包的根目录: 没给 --zloc-map 时按"地图名"在这里找
@@ -476,6 +497,10 @@ MODE_GIVEN=0
 MAP_NAME="${MAP_NAME:-${MAP:-}}"
 PRIOR_PCD_FILE="${PRIOR_PCD_FILE:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
+PASSAGE_PROFILE=""
+PASSAGE_GEOMETRY=""
+NO_PASSAGE="0"
+PASSAGE_SOURCE=""
 # 参数文件是用户给的还是本脚本的默认值: -c 只在自己选默认文件时才去覆盖它。
 if [ -n "$PARAMS_FILE" ]; then PARAMS_FILE_GIVEN=1; else PARAMS_FILE_GIVEN=0; fi
 LIDAR_CONFIG_FILE="${LIDAR_CONFIG_FILE:-}"
@@ -716,8 +741,12 @@ is_spin_rate() {
   awk -v v="$1" 'BEGIN{ exit !(v == v + 0) }'
 }
 
+ROBOT_MODEL=""
+DONGSHAO_MODE="${SRM27_DONGSHAO_MODE:-normal}"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --robot-model) ROBOT_MODEL="${2:?--robot-model 需要 legacy、cos 或 dongshao}"; shift 2 ;;
+    --dongshao-mode) DONGSHAO_MODE="${2:?--dongshao-mode 需要 normal 或 passage}"; shift 2 ;;
     -m|--map)
       MAP_NAME="${2:?--map 需要地图名或绝对路径}"
       # 允许直接粘文件名/路径: -m 227_1113pro.yaml == -m 227_1113pro。
@@ -736,6 +765,9 @@ while [ $# -gt 0 ]; do
         *.pcd) PRIOR_PCD_FILE="${PRIOR_PCD_FILE%.pcd}" ;;
       esac
       shift 2 ;;
+    --passage-profile) PASSAGE_PROFILE="${2:?--passage-profile 需要 YAML 路径}"; shift 2 ;;
+    --passage-geometry) PASSAGE_GEOMETRY="${2:?--passage-geometry 需要 YAML 路径}"; shift 2 ;;
+    --no-passage) NO_PASSAGE="1"; shift ;;
     -p|--params)      PARAMS_FILE="${2:?--params 需要绝对路径}"; PARAMS_FILE_GIVEN=1; shift 2 ;;
     -c|--controller)  CONTROLLER="${2:?--controller 需要 auto|omni|minco}"
                       CONTROLLER_CLI_GIVEN=1; shift 2 ;;
@@ -745,14 +777,12 @@ while [ $# -gt 0 ]; do
     --no-yastar-planner) USE_YASTAR_PLANNER=0; YASTAR_CLI_GIVEN=1; shift ;;
     # 兼容旧命令：等价于 --yastar-planner（2026-11-24 插件改名后的过渡入口）。
     --tdt-planner)    USE_YASTAR_PLANNER=1; YASTAR_CLI_GIVEN=1; shift ;;
-    # 参数面与仿真脚本对齐：实车默认参数已固定使用 MinimumSnap 平滑器，
-    # 这两个开关只用于提示，不改变链路（仿真/实车共用同一套 start_* 习惯）。
+    # 参数面与仿真脚本对齐，允许调试台选择关闭 MinimumSnap 路径平滑器。
     --minisnap-smoother)
-      echo "[提示] 实车默认参数已使用 srm27_nav_smoother::MinimumSnapSmoother（无需开关）。" >&2
+      USE_MINISNAP_SMOOTHER=1
       shift ;;
     --no-minisnap-smoother)
-      echo "[警告] 实车没有 SimpleSmoother 的正式参数文件：忽略 --no-minisnap-smoother，" >&2
-      echo "[警告] 平滑器仍为 srm27_nav_smoother::MinimumSnapSmoother。" >&2
+      USE_MINISNAP_SMOOTHER=0
       shift ;;
     --map-to-odom)
       MAP_TO_ODOM_X="${2:?--map-to-odom 需要 X Y YAW}"
@@ -766,7 +796,7 @@ while [ $# -gt 0 ]; do
     --no-reloc)       START_RELOC=0; NO_RELOC=1; MODE_GIVEN=1; shift ;;
     --lio|--lio-only) START_LIO=1; MODE_GIVEN=1; shift ;;
     --static)         START_STATIC=1; MODE_GIVEN=1; shift ;;
-    --zloc-backend|--backend) START_ZLOC=1; MODE_GIVEN=1; shift ;;
+    --zloc-backend|--backend) START_ZLOC=1; START_LIO=1; MODE_GIVEN=1; shift ;;
     --zloc-prior) ZLOC_PRIOR=1; shift ;;
     # 先验只在初始化时匹配一次（隐含 --zloc-prior）：首次匹配建立 map->odom 后锁存，
     # 之后 backend 不再产生先验观测，定位全走前端 zlio 里程计。
@@ -776,7 +806,7 @@ while [ $# -gt 0 ]; do
     --zloc-uwb)   ZLOC_UWB=1; shift ;;
     --zloc-config) ZLOC_CONFIG="${2:?--zloc-config 需要配置文件}"; shift 2 ;;
     # 起始位姿提示: "x y yaw_deg [z]"。x/y 是车体（gimbal_yaw）在地图里的位置，
-    # yaw_deg 是车头在地图里的朝向（RViz 2D Pose Estimate 的读数即可），z 可选（默认 0.2966）。
+    # yaw_deg 是车头在地图里的朝向（RViz 2D Pose Estimate 的读数即可），z 可选（默认按模型的 yaw 原点高度）。
     # 只用来给先验匹配一个初值，匹配一次成功后仍按 --zloc-prior-once 锁存。
     --zloc-start-hint) ZLOC_START_HINT="${2:?--zloc-start-hint 需要 \"x y yaw_deg [z]\"}"; shift 2 ;;
     # 空路径交给启用先验时的自检统一报告，避免未设置 BUNDLE 时难以理解的 bash 错误。
@@ -870,6 +900,8 @@ while [ $# -gt 0 ]; do
     --rviz-config)    RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
     --gui|--no-gui)   shift ;;                                              # Gazebo 专用，忽略
     --run|--no-run)   shift ;;                                              # Gazebo 专用，忽略
+    --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
+    --ul-passage)     echo "[错误] --ul-passage 会选择仿真地图和预折叠姿态。实车请用 -m <实测地图名> --robot-model dongshao --dongshao-mode normal 及已标定的 passage_profile.yaml。" >&2; exit 2 ;;
     --verify-spin)    VERIFY_SPIN=1; shift ;;
     --zlio-config)    ZLIO_CONFIG="${2:?--zlio-config 需要路径}"; shift 2 ;;
     --speed-limits)   SPEED_LIMITS_FILE="${2:?--speed-limits 需要路径}"; shift 2 ;;
@@ -883,12 +915,19 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
+source "$SCRIPT_DIR/robot_model.sh"
+select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
 if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
   if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
     echo "[错误] --behavior-params 需要使用 --behavior/--test-behavior 并传入存在的绝对路径。" >&2
     exit 2
   fi
+fi
+
+if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
+  echo "[错误] test_rmul_avoidance 仅用于仿真" >&2
+  exit 2
 fi
 
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
@@ -1084,18 +1123,14 @@ if is_true "$NO_RELOC"; then
   START_RELOC=0
 fi
 
-# 一个模式都没给 (命令行没给、环境变量也没给) -> 默认 --reloc, 实车默认。
-# 前提是这张地图有先验点云 (maps/pcd/<地图名>_mapframe.pcd); 没有的话下面 resolve 会
-# 报错并告诉你缺哪份、怎么生成。想回到"静态 map->odom"用 --no-reloc 或 --lio。
+# 显式 --lio 保留纯里程计；只有未指定定位模式时默认启用 ZLIO 后端。
 if [ $((SLAM_ON + RELOC_ON + LIO_ON + STATIC_ON)) -eq 0 ] && [ "$MODE_GIVEN" = "0" ]; then
   if [ "$LIO_FRONTEND" = "zlio" ]; then
-    # ZLIO 只接在纯 LIO 链上（与 --reloc/--slam 互斥），所以默认方式跟着前端走。
     LIO_ON=1
     START_LIO=1
     NO_RELOC=1
-    echo "[提示] 未指定定位方式, 默认按 --lio 启动 (ZLIO 里程计 + 静态 map->odom)。"
-    echo "[提示] ZLIO 只接纯 LIO 链; 要用 GICP 重定位请: --lio-frontend point_lio --reloc。"
-    echo "[提示] 车必须停在 map 原点, 或用 --map-to-odom X Y YAW 给初值。"
+    ZLOC_ON=1
+    echo "[提示] 默认启用 ZLIO 前端和 Z-Localization 后端；纯里程计请显式指定 --lio。"
   else
     RELOC_ON=1
     START_RELOC=1
@@ -1213,6 +1248,10 @@ if [ "$ZLOC_ON" = "1" ]; then
   # 只覆盖 startup_hint。backend 的 startup_hint 只表达车体位置+航向，
   # 传感器安装角（云台转角/倾斜）由它从实时 odom 姿态取。
   if [ -n "$ZLOC_START_HINT" ]; then
+    if [ -z "$ZLOC_START_HINT_Z" ]; then
+      ZLOC_START_HINT_Z="$(PYTHONPATH="$WS_DIR/src/simulation/srm27_robot_description:${PYTHONPATH:-}" \
+        python3 -c 'from srm27_robot_description import load_geometry, yaw_origin; print(yaw_origin(load_geometry())[2])')" || exit 2
+    fi
     _hint_base="$ZLOC_CONFIG"
     if [ -z "$_hint_base" ]; then
       for _d in "$WS_DIR/install/srm27_zlocalization_backend/share/srm27_zlocalization_backend" \
@@ -1280,6 +1319,7 @@ LIO_ARG="$(bool_arg "$LIO_ON")"
 COMPOSITION_ARG="$(bool_arg "$USE_COMPOSITION")"
 RVIZ_ARG="$(bool_arg "$USE_RVIZ")"
 SMOOTHER_ARG="$(bool_arg "$USE_VELOCITY_SMOOTHER")"
+MINISNAP_ARG="$(bool_arg "$USE_MINISNAP_SMOOTHER")"
 
 case "$LOG_LEVEL" in
   debug|info|warn|error|fatal) ;;
@@ -1406,6 +1446,10 @@ if [ "$CONTROLLER" = "minco" ] && [ "$USE_FAKE_VEL_TRANSFORM" = "1" ] \
    && grep -qE "gimbal_yaw_fake|base_link_fake" "$PARAMS_FILE" 2>/dev/null; then
   MINCO_FAKEYAW_CHAIN=1
 fi
+if is_true "$DYNAMIC_OBSTACLES" && [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
+  echo "[错误] --dynamic-obstacles 需要 MINCO fakeyaw 迁移链（-c minco）。" >&2
+  exit 2
+fi
 if [ "$USE_YASTAR_PLANNER" = "1" ] && [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
   # YAstar 是默认值，但只挂在 MINCO/MPC 云台系链路上（它的 GridBased 参数与
   # 云台系速度出口是一套）。显式 --yastar-planner 仍然硬报错；只是在默认值时
@@ -1514,7 +1558,7 @@ if ! command -v ros2 >/dev/null 2>&1; then
   echo "[警告] 当前 shell 里找不到 ros2; 每个标签页都会 source install/setup.bash, 正常可继续。" >&2
 fi
 
-if [ "$DRY_RUN" != "1" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
+if [ "$DRY_RUN" != "1" ] && [ "$OPEN_MODE" != "direct" ] && ! command -v "$TERMINAL" >/dev/null 2>&1; then
   echo "[错误] 未找到终端程序: $TERMINAL" >&2
   echo "[提示] 可用 TERMINAL=konsole 或 TERMINAL=xfce4-terminal 指定。" >&2
   exit 1
@@ -1528,6 +1572,11 @@ fi
 # ---------- 参数 / 模型 / 地图 校验 ----------
 # 先查"是不是绝对路径": nav2 的参数文件会被 launch 多次重写落盘, 相对路径在不同 cwd 下
 # 会解析成不同文件, 报错也更难懂, 所以这里先给规则明确的那条错误。
+if [ "$NO_PASSAGE" = "1" ] && [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+  echo "[错误] --no-passage 不能与 --passage-profile / --passage-geometry 同时使用。" >&2
+  exit 2
+fi
+
 if [ "${PARAMS_FILE#/}" = "$PARAMS_FILE" ]; then
   echo "[错误] --params 必须是绝对路径: $PARAMS_FILE" >&2
   exit 1
@@ -1787,6 +1836,83 @@ if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
   exit 2
 fi
 
+# 过洞通道配置：默认随当前地图目录自动发现 passage_profile.yaml；车体几何默认复用唯一车模。
+if [ "$NO_PASSAGE" = "1" ]; then
+  PASSAGE_SOURCE="disabled"
+else
+  if [ -z "$PASSAGE_PROFILE" ] && [ "$SLAM_ON" != "1" ] &&
+     [[ "$SRM27_ROBOT_MODEL" == cos || "$SRM27_ROBOT_MODEL" == dongshao ]]; then
+    _auto_passage_profile="$(dirname "$MAP_YAML")/passage_profile.yaml"
+    if [ -f "$_auto_passage_profile" ]; then
+      if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
+        PASSAGE_PROFILE="$_auto_passage_profile"
+        PASSAGE_SOURCE="auto"
+      else
+        echo "[提示] 地图目录存在 $_auto_passage_profile，但当前非 MINCO 迁移链，已跳过自动过洞。" >&2
+      fi
+    fi
+  elif [ -n "$PASSAGE_PROFILE" ]; then
+    PASSAGE_SOURCE="cli"
+  fi
+
+  if [[ -n "$PASSAGE_PROFILE" || -n "$PASSAGE_GEOMETRY" ]]; then
+    if [ -z "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 指定了 --passage-geometry，但当前地图目录无 passage_profile.yaml，也未传 --passage-profile。" >&2
+      exit 2
+    fi
+    if [ ! -f "$PASSAGE_PROFILE" ]; then
+      echo "[错误] 通道配置文件不存在: $PASSAGE_PROFILE" >&2
+      exit 2
+    fi
+    if [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
+      echo "[错误] 过洞模式需要 MINCO 迁移链（当前控制器: $CONTROLLER）。" >&2
+      exit 2
+    fi
+    if [ "$USE_CHASSIS_MUX" != "1" ]; then
+      echo "[错误] 实车过洞需要底盘 mux 和独立自转话题。" >&2
+      exit 2
+    fi
+    PASSAGE_PROFILE="$(realpath -- "$PASSAGE_PROFILE")"
+    if [ -n "$PASSAGE_GEOMETRY" ]; then
+      if [ ! -f "$PASSAGE_GEOMETRY" ]; then
+        echo "[错误] 实车几何配置文件不存在: $PASSAGE_GEOMETRY" >&2
+        exit 2
+      fi
+      PASSAGE_GEOMETRY="$(realpath -- "$PASSAGE_GEOMETRY")"
+    fi
+    # 启动雷达、串口前用 launch 的同一函数验证。--check 也只读取文件，不连硬件。
+    if [ "$DRY_RUN" != "1" ]; then
+      require_pkg_from_ws srm27_passage
+      require_pkg_from_ws srm27_robot_description
+    fi
+    python3 - "$PARAMS_FILE" "$PASSAGE_PROFILE" "$MAP_YAML" "$SRM27_ROBOT_MODEL" \
+        "$SRM27_DONGSHAO_MODE" "$PASSAGE_GEOMETRY" <<'PY' || exit 2
+import sys
+from pathlib import Path
+
+import yaml
+from ament_index_python.packages import get_package_prefix
+
+sys.path.insert(0, str(Path(get_package_prefix("srm27_passage")) / "lib/srm27_passage"))
+from srm_passage import configure_real_passages
+
+try:
+    config = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    configure_real_passages(config, *sys.argv[2:])
+    passage = config["controller_server"]["ros__parameters"]["FollowPath"]["passage"]
+    terrain = config["terrain_analysis"]["ros__parameters"]
+    height = terrain.get("passage_vehicle_height", terrain["vehicleHeight"])
+    print(f"[过洞] 已校验 {len(passage['model']) // 9} 个洞，通行车高 {height * 1000:.1f} mm，"
+          f"自动压头 {passage['lower_gimbal']}，转向半径 {passage['turn_radius']:.3f} m")
+except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+    sys.exit(f"[错误] 实车过洞预检失败，{error}")
+PY
+    if [ "$USE_CHASSIS" != "1" ]; then
+      echo "[提示] --no-chassis 未启动串口，过洞需要外部提供真实底盘航向与压头反馈。" >&2
+    fi
+  fi
+fi
+
 # 先验点云: 仅重定位需要
 if [ "$RELOC_ON" = "1" ]; then
   [ -n "$PRIOR_PCD_FILE" ] || PRIOR_PCD_FILE="$MAP_NAME"
@@ -1875,7 +2001,7 @@ fi
 
 # 2) 车体 TF: 提供 base_link / livox_frame / livox_imu / livox_scan。
 #    缺了这些 frame, small_gicp 会在构造时一直等 TF 而卡住整个 launch。
-RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py"
+RSP_CMD="ros2 launch srm27_nav_bringup real_robot_state_publisher_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
 RSP_CMD="$RSP_CMD use_sim_time:=False"
 RSP_CMD="$RSP_CMD params_file:=$(q "$PARAMS_FILE")"
 RSP_CMD="$RSP_CMD lidar_config:=$(q "$LIDAR_CONFIG_FILE")"
@@ -1893,13 +2019,17 @@ fi
 # (TF 与 fixed 等价, 但结构就绪, 协议补上回传字段后只需加这个参数)。
 # ⚠ 千万别在没有 relay 的情况下单独传 revolute —— 那会让底盘那一支 TF 断开。
 RSP_CMD="$RSP_CMD gimbal_joint_type:=revolute"
-# 2026-11-08: TF 树反转 —— gimbal_yaw 当根、base_link(底盘) 挂在它下面。
-#   odom -> gimbal_yaw（sensor_scan_generation 直接发，固定外参） -> 雷达
+# 只有 MINCO fakeyaw 云台系链路才反转 TF 树：
+#   odom -> gimbal_yaw（sensor_scan_generation 直接发） -> 雷达
 #   gimbal_yaw --[关节角]--> base_link
-# 这样导航链路（odom -> gimbal_yaw_fake）完全不经过关节角；关节角只在树的末端，
-# 断了只丢 RViz 里的底盘。⚠ 关节角语义变成"底盘相对云台"，所以 srm27_nav_protocol
-# 的 gimbal_joint_sign 必须是 +1.0（协议 yaml 已改）。
-RSP_CMD="$RSP_CMD gimbal_is_root:=true"
+# Omni/旧链的 /odometry child_frame_id 是 base_link，必须保持 base_link 为根；
+# 若仍反转，sensor_scan_generation 的 odom->base_link 与 robot_state_publisher
+# 的 gimbal_yaw->base_link 会同时给 base_link 指定父节点，RViz 位姿会不稳定。
+if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
+  RSP_CMD="$RSP_CMD gimbal_is_root:=true"
+else
+  RSP_CMD="$RSP_CMD gimbal_is_root:=false"
+fi
 
 # 3) 底盘串口: cmd_vel_chassis 的唯一消费者, 把速度写进串口发给 C 板。
 CHASSIS_CMD="ros2 launch srm27_nav_protocol srm27_nav_protocol.launch.py"
@@ -1910,7 +2040,7 @@ CHASSIS_CMD="ros2 launch srm27_nav_protocol srm27_nav_protocol.launch.py"
 #   * Omni 旧链 / 非 fakeyaw 的 MINCO：仍走 nav2_stack_launch.py（与迁移前一致）。
 Z_MUX_ARG="$(bool_arg "$USE_CHASSIS_MUX")"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_real_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
   NAV_CMD="$NAV_CMD use_yastar_planner:=$(bool_arg "$USE_YASTAR_PLANNER")"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
@@ -1925,33 +2055,13 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   else
     NAV_CMD="$NAV_CMD use_lio_odometry:=True"
   fi
-  if [ "$ZLOC_ON" = "1" ]; then
-    # 唯一 map->odom 所有者 = backend_node。空的 backend 配置走包内默认 profile
-    # （localization_launch 会按平台选 real/sim 那份）。
-    NAV_CMD="$NAV_CMD use_zlocalization_backend:=True"
-    NAV_CMD="$NAV_CMD zlocalization_prior_enabled:=$ZLOC_PRIOR"
-    # 先验只做一次初始化匹配：backend 锁存首次匹配结果后不再产生先验观测。
-    NAV_CMD="$NAV_CMD zlocalization_prior_initialization_only:=$ZLOC_PRIOR_ONCE"
-    NAV_CMD="$NAV_CMD zlocalization_loop_enabled:=$ZLOC_LOOP"
-    NAV_CMD="$NAV_CMD zlocalization_uwb_enabled:=$ZLOC_UWB"
-    if [ -n "$ZLOC_CONFIG" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_backend_config:=$(q "$ZLOC_CONFIG")"
-    fi
-    if [ -n "$ZLOC_MAP" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_prior_map:=$(q "$ZLOC_MAP")"
-    fi
-    if [ -n "$ZLOC_TRAJECTORY_DIR" ]; then
-      NAV_CMD="$NAV_CMD zlocalization_trajectory_directory:=$(q "$ZLOC_TRAJECTORY_DIR")"
-    fi
-  else
-    NAV_CMD="$NAV_CMD use_zlocalization_backend:=False"
-  fi
   NAV_CMD="$NAV_CMD odometry_frontend:=$LIO_FRONTEND"
   NAV_CMD="$NAV_CMD zlio_config:=$(q "$ZLIO_CONFIG")"
   NAV_CMD="$NAV_CMD map:=$(q "$MAP_YAML")"
   NAV_CMD="$NAV_CMD prior_pcd_file:=$(q "$PRIOR_PCD")"
   NAV_CMD="$NAV_CMD params_file:=$(q "$PARAMS_FILE")"
   NAV_CMD="$NAV_CMD speed_limits_file:=$(q "$SPEED_LIMITS_FILE")"
+  NAV_CMD="$NAV_CMD cloud_avoidance:=$(bool_arg "$DYNAMIC_OBSTACLES")"
   NAV_CMD="$NAV_CMD use_sim_time:=False"
   NAV_CMD="$NAV_CMD autostart:=true"
   NAV_CMD="$NAV_CMD use_composition:=$COMPOSITION_ARG"
@@ -1961,6 +2071,12 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   # FollowPath.command_frame 一致，否则 launch 会直接报错。
   NAV_CMD="$NAV_CMD command_frame:=gimbal_yaw_fake"
   NAV_CMD="$NAV_CMD use_chassis_mux:=$Z_MUX_ARG"
+  if [[ -n "$PASSAGE_PROFILE" ]]; then
+    NAV_CMD="$NAV_CMD passage_profile:=$(q "$PASSAGE_PROFILE")"
+    if [[ -n "$PASSAGE_GEOMETRY" ]]; then
+      NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
+    fi
+  fi
   NAV_CMD="$NAV_CMD mux_nav_topic:=cmd_vel_nav_body"
   NAV_CMD="$NAV_CMD mux_output_topic:=cmd_vel_chassis"
   # 自动决策要求许可；--test-behavior 的测试树跳过许可门控（空场/台架没有裁判输入）。
@@ -1976,6 +2092,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     NAV_CMD="$NAV_CMD gimbal_joint_topic:=$(q "$GIMBAL_JOINT_TOPIC")"
   fi
   NAV_CMD="$NAV_CMD use_velocity_smoother:=$SMOOTHER_ARG"
+  NAV_CMD="$NAV_CMD use_minisnap_smoother:=$MINISNAP_ARG"
   NAV_CMD="$NAV_CMD cmd_vel_nav_topic:=$CMD_VEL_NAV_TOPIC"
   NAV_CMD="$NAV_CMD yaw_mode:=$YAW_MODE"
   NAV_CMD="$NAV_CMD map_to_odom_x:=$MAP_TO_ODOM_X"
@@ -1985,7 +2102,8 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD use_rviz:=False"   # RViz 由第 5 步单独拉（与旧链一致）
   # RViz 不需要两份：本入口的 rviz 由下面第 5 步起。
 else
-  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py"
+  NAV_CMD="ros2 launch srm27_nav_bringup nav2_stack_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE}"
+  NAV_CMD+=" zlio_input_type:=livox zlio_lidar_topic:=livox/lidar zlio_imu_acceleration_scale:=9.81 zlio_body_frame:=livox_imu"
   [ -n "$NS_ARG" ] && NAV_CMD="$NAV_CMD $NS_ARG"
   NAV_CMD="$NAV_CMD slam:=$SLAM_ARG"
   NAV_CMD="$NAV_CMD use_pcd_localization:=$RELOC_ARG"
@@ -2001,11 +2119,37 @@ else
   NAV_CMD="$NAV_CMD use_respawn:=false"
   NAV_CMD="$NAV_CMD use_fake_vel_transform:=$FAKE_ARG"
   NAV_CMD="$NAV_CMD use_velocity_smoother:=$SMOOTHER_ARG"
+  NAV_CMD="$NAV_CMD use_minisnap_smoother:=$MINISNAP_ARG"
   NAV_CMD="$NAV_CMD cmd_vel_nav_topic:=$CMD_VEL_NAV_TOPIC"
   NAV_CMD="$NAV_CMD map_to_odom_x:=$MAP_TO_ODOM_X"
   NAV_CMD="$NAV_CMD map_to_odom_y:=$MAP_TO_ODOM_Y"
   NAV_CMD="$NAV_CMD map_to_odom_yaw:=$MAP_TO_ODOM_YAW"
   NAV_CMD="$NAV_CMD log_level:=$LOG_LEVEL"
+fi
+
+# 两种控制器必须使用与 robot_state_publisher 相同的实车安装标定和定位链路。
+if [ -n "$LIDAR_XYZ" ]; then NAV_CMD+=" lidar_xyz:=$(q "$LIDAR_XYZ")"; fi
+if [ -n "$LIDAR_RPY" ]; then NAV_CMD+=" lidar_rpy:=$(q "$LIDAR_RPY")"; fi
+if [ "$ZLOC_ON" = "1" ]; then
+  # 唯一 map->odom 所有者 = backend_node。空的 backend 配置走包内默认 profile
+  # （localization_launch 会按平台选 real/sim 那份）。
+  NAV_CMD="$NAV_CMD use_zlocalization_backend:=True"
+  NAV_CMD="$NAV_CMD zlocalization_prior_enabled:=$ZLOC_PRIOR"
+  # 先验只做一次初始化匹配：backend 锁存首次匹配结果后不再产生先验观测。
+  NAV_CMD="$NAV_CMD zlocalization_prior_initialization_only:=$ZLOC_PRIOR_ONCE"
+  NAV_CMD="$NAV_CMD zlocalization_loop_enabled:=$ZLOC_LOOP"
+  NAV_CMD="$NAV_CMD zlocalization_uwb_enabled:=$ZLOC_UWB"
+  if [ -n "$ZLOC_CONFIG" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_backend_config:=$(q "$ZLOC_CONFIG")"
+  fi
+  if [ -n "$ZLOC_MAP" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_prior_map:=$(q "$ZLOC_MAP")"
+  fi
+  if [ -n "$ZLOC_TRAJECTORY_DIR" ]; then
+    NAV_CMD="$NAV_CMD zlocalization_trajectory_directory:=$(q "$ZLOC_TRAJECTORY_DIR")"
+  fi
+else
+  NAV_CMD="$NAV_CMD use_zlocalization_backend:=False"
 fi
 
 # 5) RViz
@@ -2140,8 +2284,25 @@ if [ "$RELOC_ON" != "1" ] && [ "$SLAM_ON" != "1" ] && [ "$ZLOC_ON" != "1" ]; the
 fi
 echo "  速度链路    : $VEL_CHAIN"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  if [ -n "$PASSAGE_PROFILE" ]; then
+    echo "  过洞模式    : 开 ($PASSAGE_PROFILE [${PASSAGE_SOURCE}], 车模: ${PASSAGE_GEOMETRY:-默认 srm27_robot_description})"
+    echo "  wz 归属     : 决策 rotation_cmd → passage_spin_guard → srm_cmd_mux   航向策略: $YAW_DESC"
+  elif [ "$PASSAGE_SOURCE" = "disabled" ]; then
+    echo "  过洞模式    : 关 (--no-passage 强制禁用)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  else
+    echo "  过洞模式    : 关 (地图目录无 passage_profile.yaml)"
+    if [ "$SRM27_ROBOT_MODEL" = dongshao ]; then
+      echo "  [提示] 新地图按 map 坐标标定洞位，见 scripts/mapping/calibrate_rmul_passages.py --help"
+    fi
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
+  if is_true "$DYNAMIC_OBSTACLES"; then
+    echo "  动态避障    : 开 (terrain_map 单帧检测 + 动态速度场，保持速度档位)"
+  else
+    echo "  动态避障    : 关 (启用请加 --dynamic-obstacles)"
+  fi
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"
     echo "                停转: ./scripts/manual/spin_control.sh off   (mux wz_max 仍会钳住峰值)"
@@ -2183,11 +2344,21 @@ open_term() {
   local title="$1"
   local cmd="$2"
   # 先 cd 到工作空间并 source 环境; 命令结束后保留 shell 便于查看输出。
-  local full_cmd="cd '$WS_DIR' && source install/setup.bash && ${cmd}; exec bash"
+  local full_cmd="cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}; exec bash"
 
   if [ "$DRY_RUN" = "1" ]; then
     echo "--- [dry-run] 标签页: $title"
     echo "$full_cmd"
+    return 0
+  fi
+
+  if [ "$OPEN_MODE" = "direct" ]; then
+    # 本地调试台/无桌面环境：不弹终端，将每个启动步骤托管到日志文件。
+    local direct_log_dir="$WS_DIR/.real_run/logs"
+    mkdir -p "$direct_log_dir"
+    local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
+    echo "[direct] $title -> $direct_log_file"
+    bash -c "cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}" >"$direct_log_file" 2>&1 &
     return 0
   fi
 
@@ -2233,7 +2404,14 @@ STEP_CMDS=()
 add_step() {
   STEP_TITLES+=("$1")
   STEP_PATTERNS+=("$2")
-  STEP_CMDS+=("$3")
+  local cmd="$3"
+  # 与仿真共用地形点云 UDP 缓冲，避免大帧丢包触发过洞点云超时。
+  # 只在已使用 UDPv4 的过洞环境生效，保留现场自定义传输和 DDS 配置。
+  if [ -n "$PASSAGE_PROFILE" ] && [ "${FASTDDS_BUILTIN_TRANSPORTS:-}" = UDPv4 ] &&
+     [ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ] && [ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ]; then
+    cmd="export FASTRTPS_DEFAULT_PROFILES_FILE=$(q "$SCRIPT_DIR/config/fastdds_sensor_udp.xml") && ${cmd}"
+  fi
+  STEP_CMDS+=("$cmd")
 }
 
 add_step "SRM27 雷达驱动 (Livox MID360)" "$LIVOX_PATTERN" "$DRIVER_CMD"

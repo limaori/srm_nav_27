@@ -98,6 +98,13 @@ class Selection:
     def origin(self):
         return self.scene.origin if self.paired else (0.0, 0.0, 0.0)
 
+    def prior_bundle(self, map_root):
+        # 只在通行图与三维场地配对时自动选择先验。
+        name = self.scene.data.get("zloc_bundle") if self.paired else None
+        if name and Path(name).name != name:
+            raise ValueError(f"zloc_bundle 必须是地图包名: {name}")
+        return Path(map_root) / "pcd" / "map_bundles" / name if name else None
+
 
 def select_scene(simulator_share, map_root, legacy_maps, *, world="", map_value="",
                  config_file="", behavior="", require_map=True):
@@ -112,6 +119,19 @@ def select_scene(simulator_share, map_root, legacy_maps, *, world="", map_value=
              if config_file and Path(config_file).resolve() != base.path.resolve() else None)
     if map_value and selected_map is None and scene is None:
         raise ValueError(f"找不到仿真地图: {map_value}")
+    # 显式同时指定世界和地图时，配套场景必须一致。否则 Gazebo 会启动一个世界，
+    # map_server 却加载另一块场地的地图，画面看似都正常但坐标、出生点和障碍物全错。
+    # 允许带 config_file 的高级用法继续显式组合自定义世界与地图。
+    if world and selected_map is not None and scene is None and not config_file:
+        paired_file = paired_config(selected_map)
+        if paired_file:
+            paired_scene = Scene.load(paired_file)
+            aliases = (paired_scene.world, paired_file.parent.parent.name)
+            if world not in aliases:
+                raise ValueError(
+                    f"世界 {world} 与地图 {selected_map} 的配套场景 "
+                    f"{paired_file} 不匹配，请同时使用同名 world/map"
+                )
     if scene is None:
         candidate = selected_map
         if not map_value:
@@ -184,7 +204,9 @@ def main():
             "world": selection.world,
             "config_world": scene.world,
             "config": scene.path,
+            "world_sdf": scene.resource("world_sdf") or "",
             "map": selection.map_file or "",
+            "prior_bundle": selection.prior_bundle(args.map_root) or "",
             "paired": "True" if selection.paired else "False",
             "trajectory_source": scene.data.get("trajectory_source", "") if selection.paired else "",
             "map_to_odom": " ".join(map(str, selection.origin)),

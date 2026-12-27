@@ -170,6 +170,39 @@ std::optional<RecoveryWork> Localization::captureRecovery() {
         // SUSPECT 只在最后可信位置附近召回；LOST 保持宽域或全局搜索。
         work.predicted_map_pose = poses_.trusted().mapSensorPose();
     }
+    if (config_.recovery.confirmation_frames > 0 && !manual_request_ &&
+        current != LocalizationStatus::Initializing && poses_.trusted().hasPose()) {
+        // 位置从最后可信帧召回。姿态从冻结的 map→odom 传播到本次扫描，云台仍在转。
+        work.predicted_map_pose = poses_.transform() * work.frame.odom_pose;
+        const auto& anchor = config_.correction_anchor;
+        RelocalizationPositionPrior prior;
+        prior.source = "local_recovery";
+        prior.map_point = poses_.trusted().mapSensorPose().block<3, 1>(0, 3);
+        prior.R_yawless_sensor = work.predicted_map_pose.block<3, 3>(0, 0);
+        prior.yaw_seed_rad = 0.0;  // 相对传播姿态的偏角，禁止无约束整周扫描。
+        prior.allow_yaw_sweep_fallback = false;
+        // 即便旧配置用 0 关闭了单次闸，局部搜索自身仍有有限的范围。
+        prior.search_radius = config_.recovery.max_translation_correction > 0.0
+                                  ? config_.recovery.max_translation_correction
+                                  : RecoveryConfig{}.max_translation_correction;
+        prior.local_rotation_limit_rad = config_.recovery.max_rotation_correction_rad > 0.0
+                                             ? config_.recovery.max_rotation_correction_rad
+                                             : RecoveryConfig{}.max_rotation_correction_rad;
+        prior.max_candidates = std::min(12, config_.relocalization.relocalization_max_candidates);
+        if (anchor.enabled && poses_.correctionAnchor().engaged()) {
+            const double cap =
+                anchor.release_enabled ? anchor.release_max_rotation_rad : anchor.max_rotation_rad;
+            if (cap > 0.0 && cap < prior.local_rotation_limit_rad)
+                prior.local_rotation_limit_rad = cap;
+        }
+        if (const auto seed = recovery_consensus_.seed(work)) {
+            prior.verify_local_seed = true;
+            prior.max_candidates = std::min(3, prior.max_candidates);
+            prior.map_point = seed->block<3, 1>(0, 3);
+            prior.R_yawless_sensor = seed->block<3, 3>(0, 0);
+        }
+        work.local_recovery_prior = prior;
+    }
     work.startup_hint_prior = makeStartupHintPriorLocked(frames_.latest());
     work.force_startup_hint =
         work.startup_hint_prior.has_value() && config_.startup_hint.force_until_matched;
@@ -186,7 +219,12 @@ std::optional<PoseCorrectionDelta> Localization::prospectiveRecoveryCorrectionLo
     }
     Eigen::Matrix4d output_pose_before = poses_.transform() * frames_.latest().odom_pose;
     if (poses_.trusted().hasPose()) {
-        output_pose_before = poses_.trusted().mapSensorPose();
+        // 单次平移仍受最后可信位置约束。旋转与同一时刻的里程计预测比较。
+        if (work.local_recovery_prior)
+            output_pose_before.block<3, 1>(0, 3) =
+                poses_.trusted().mapSensorPose().block<3, 1>(0, 3);
+        else
+            output_pose_before = poses_.trusted().mapSensorPose();
     }
     const Eigen::Matrix4d transform = result.pose * work.frame.odom_pose.inverse();
     const Eigen::Matrix4d correction =
@@ -214,7 +252,7 @@ PoseCorrectionDelta Localization::applyRecoveryLocked(const RecoveryWork& work,
                                                       const bool released) {
     PoseCorrectionDelta applied_correction;
     Eigen::Matrix4d output_pose_before = poses_.transform() * frames_.latest().odom_pose;
-    if (poses_.trusted().hasPose()) {
+    if (poses_.trusted().hasPose() && !work.local_recovery_prior) {
         output_pose_before = poses_.trusted().mapSensorPose();
     }
     // 恢复观测属于捕获帧，同状态代内的新帧继续使用校正后的全局规范。
@@ -285,6 +323,7 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
     bool anchor_released = false;
     PoseCorrectionDelta budget_delta;
     bool accepted = false;
+    bool allow_reset = true;
     if (!withOutputCommit([&] {
             if (!recoveryIsCurrentLocked(work.identity)) {
                 BACKEND_INFO_STREAM("discarding stale recovery result: runtime="
@@ -294,6 +333,22 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                                     << "->" << reset_coordinator_.lastSentTransactionId()
                                     << ", manual_request=" << work.identity.manual_request_id);
                 return false;
+            }
+            if (work.local_recovery_prior) {
+                // 在同一次失信期间只自动换代一次，未发出或被拒的事务可以重试。
+                // 输入中断、显式 reset 仍走独立路径。
+                allow_reset = poses_.trusted().epoch() == active_epoch_;
+                // 捕获期间里程计可能已经换代或继续运动，过期结果不能给确认窗口投票。
+                const double age = frames_.latest().timestamp - work.frame.timestamp;
+                if (!matched || age > 0.35 || age < 0.0) {
+                    recovery_consensus_.clear();
+                    transition = state_.onRecoveryRelocalizationFailure(
+                        config_.recovery.suspect_failures_before_lost,
+                        matched ? "stale local recovery" : result.source);
+                    return true;
+                }
+            } else {
+                recovery_consensus_.clear();
             }
             if (matched) {
                 const bool manual = work.identity.manual_request_id != 0;
@@ -311,7 +366,36 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                     anchor_decision.verdict != AnchorVerdict::Reject;
                 const bool released = anchor_decision.verdict == AnchorVerdict::Release;
                 const bool within_single_budget =
-                    !prospective || recoveryCorrectionWithinBudgetLocked(*prospective);
+                    prospective && recoveryCorrectionWithinBudgetLocked(*prospective);
+                if (work.local_recovery_prior) {
+                    const auto& limits = config_.correction_anchor;
+                    // 等待稳定证据不计失败，也不发 reset。越过累计上限仍须原有
+                    // Release 同意，并且本代所有独立窗口都必须彼此吻合。
+                    const bool pending_release = anchor_decision.verdict == AnchorVerdict::Reject &&
+                                                 limits.release_enabled &&
+                                                 anchor_decision.within_release_cap;
+                    if (within_single_budget && (within_anchor_budget || pending_release)) {
+                        const int required = released || pending_release
+                                                 ? std::max(config_.recovery.confirmation_frames,
+                                                            limits.release_frames)
+                                                 : config_.recovery.confirmation_frames;
+                        const int count =
+                            recovery_consensus_.observe(work, candidate_T_map_odom, limits);
+                        if (count == 0) {
+                            transition = state_.onRecoveryRelocalizationFailure(
+                                config_.recovery.suspect_failures_before_lost,
+                                "inconsistent local recovery");
+                            return true;
+                        }
+                        BACKEND_INFO_STREAM(
+                            "local recovery confirmation: "
+                            << count << "/" << required << ", epoch=" << work.identity.epoch
+                            << ", delta_t=" << prospective->translation
+                            << "m, delta_r_deg=" << radiansToDegrees(prospective->rotation_rad));
+                        if (count < required) return false;
+                    }
+                    recovery_consensus_.clear();
+                }
                 const bool within_budget = within_single_budget && within_anchor_budget;
                 if (prospective) {
                     budget_delta = *prospective;
@@ -321,7 +405,7 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                     anchor_delta.translation = anchor_decision.translation;
                     budget_delta = anchor_delta;
                 }
-                if (gated && !within_budget) {
+                if (!prospective || (gated && !within_budget)) {
                     // 恢复结果会把冻结位姿一次性搬走太远：判为一次失败，等更强的证据
                     // 或人工介入，而不是直接 commit —— 对称场景的 180° 混叠正是这样
                     // 靠"残差好看"骗过验收的（2026-11-26 实车：+45 / +11 / +30 m）。
@@ -413,8 +497,8 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
             }
         }
         BACKEND_WARN_STREAM("localization recovery pending: " << transition.reason);
-        if (transition.current == LocalizationStatus::Lost)
-            triggerFrontendReset();
+        if (transition.current == LocalizationStatus::Lost && allow_reset)
+            triggerFrontendReset(false, work.identity.epoch);
     }
 }
 /// 复核恢复身份与最新源帧，并按节流规则认领任务。
@@ -426,7 +510,7 @@ bool Localization::claim(RecoveryWork& work) {
         const auto current = state_.status();
         const bool same = recoveryIsCurrentLocked(work.identity) && sourceIsLatestLocked(work);
         if (!waiting) {
-            if (!same)
+            if (!same || (work.local_recovery_prior && !recovery_consensus_.independent(work)))
                 return false;
             if (current == LocalizationStatus::Lost && !config_.recovery.automatic_when_lost &&
                 work.identity.manual_request_id == 0)

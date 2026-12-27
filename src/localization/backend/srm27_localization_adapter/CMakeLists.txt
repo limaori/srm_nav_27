@@ -14,6 +14,7 @@ install(PROGRAMS
 # import，装在同一个 lib/<pkg> 目录下才能被 sys.path[0] 找到。
 install(FILES
   scripts/zlocalization_backend_adapter.py
+  scripts/sim_disturbance.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

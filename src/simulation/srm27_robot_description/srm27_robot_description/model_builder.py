@@ -19,13 +19,12 @@
 * **URDF 只有一份**：``urdf/srm27_sentry.urdf.xacro``。``build_urdf()`` 不自己拼
   XML，而是把几何 YAML 的数值灌进那份 xacro 再展开 —— 实车链路（建图/导航/独立
   调试）和仿真显示用的是同一个 XML 结构，只有坐标系契约参数不同
-  （实车 : 轮子与云台 fixed；仿真 : 轮子 continuous，关节名与 SDF 一致）。
+  （实车 : 轮子 fixed，云台按入口设置；仿真 : 轮子 continuous，关节名与 SDF 一致）。
 * SDF 仍由本文件的 ``build_sdf()`` 生成（Gazebo 需要插件、传感器、摩擦等 SDF 专属内容），
   几何数值同样只来自那份 YAML；URDF 与 YAML 的数值一致性由测试强制保证。
-* 底盘、四轮、云台和 MID360 默认使用 cos CAD 外观，碰撞体使用配置中的几何包络。
-* ``base_link`` 是与实际底盘刚性固定的根坐标系，随底盘自转，原点在地面；
-  导航速度参考系和 ``odom -> base_link`` 都使用它，模型里没有 ``base_footprint``、
-  ``gimbal_yaw_fake`` 这些中间坐标系。
+* 老哨兵使用简化外观，COS 使用 CAD 网格；碰撞体使用所选模型的几何包络。
+* ``base_link`` 随底盘自转，原点在地面。导航以 ``gimbal_yaw`` 为 URDF 根，
+  建图可用 ``base_link`` 为根；两种树的零位安装外参相同。
 * 雷达帧名保持 ``front_mid360``，传感器名保持 ``front_mid360_lidar`` /
   ``front_mid360_imu``，使现有 ros_gz_bridge、点云处理与定位链路无需改动。
 * 底盘速度执行由 ``srm27_gazebo_simulator`` 的 ``srm_velocity_system`` 插件负责。
@@ -38,9 +37,9 @@ from xml.sax.saxutils import escape
 
 import xacro
 
-from srm27_robot_description import get_share_directory, load_geometry
+from srm27_robot_description import get_share_directory, load_geometry, sim_control, yaw_origin
 
-__all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path"]
+__all__ = ["build_urdf", "build_sdf", "format_vector", "urdf_model_path", "urdf_mappings", "yaw_origin"]
 
 DEFAULT_PLUGIN_LIBRARY = "libsrm_velocity_system.so"
 DEFAULT_PLUGIN_NAME = "srm27::gazebo::systems::SrmVelocitySystem"
@@ -259,13 +258,6 @@ def yaw_link_name(config):
     return (config.get("yaw_envelope") or {}).get("link_name", "gimbal_yaw")
 
 
-def yaw_origin(config):
-    """云台 yaw 轴在底盘坐标系的原点。旧模型用简化底盘顶面。"""
-    chassis = config["chassis"]
-    return (config.get("yaw_envelope") or {}).get("origin_xyz", [
-        0.0, 0.0, float(chassis["center_z"]) + float(chassis["length"]) / 2.0])
-
-
 def yaw_is_movable(config):
     """仿真里云台是否建成可动关节（yaw_envelope.movable，默认 True）。"""
     return bool((config.get("yaw_envelope") or {}).get("movable", True))
@@ -364,7 +356,7 @@ def _yaw_visual_sdf(config, base_link, mesh_directory):
         inertial_block = ""
 
     collision = ""
-    if "collision_box" in yaw:
+    if yaw.get("collision_enabled", True) and "collision_box" in yaw:
         box = yaw["collision_box"]
         collision = f"""
       <collision name="gimbal_collision">
@@ -377,7 +369,7 @@ def _yaw_visual_sdf(config, base_link, mesh_directory):
     </link>"""
 
 
-def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
+def urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
     """把几何 YAML 的数值映射成唯一 xacro 的参数。
 
     仿真侧与实车侧只有坐标系契约不同（见 urdf/srm27_sentry.urdf.xacro 文件头）：
@@ -422,6 +414,7 @@ def _urdf_mappings(config, gimbal_is_root=False, gimbal_axis_sign=1.0):
         "chassis_collision_mesh": chassis.get("collision_mesh", ""),
         # 云台示意包络
         "use_yaw": "true" if yaw.get("enabled") else "false",
+        "yaw_collision_enabled": str(yaw.get("collision_enabled", True)).lower(),
         "use_cad_visuals": str(config.get("cad_visuals", False)).lower(),
         "cad_mesh_directory": config.get("cad_mesh_directory", "sentry/cos"),
         "yaw_origin_xyz": format_vector(yaw_origin(config)),
@@ -455,10 +448,32 @@ def build_urdf(geometry=None, gimbal_is_root=False, gimbal_axis_sign=1.0):
     Gazebo /joint_states 的"云台相对底盘"约定。
     """
     config = geometry or load_geometry()
+    if "dongshao" in config:
+        from .dongshao_runtime import build_runtime_urdf
+        return build_runtime_urdf(config, gimbal_is_root, gimbal_axis_sign)
     return xacro.process_file(
         str(urdf_model_path()),
-        mappings=_urdf_mappings(config, gimbal_is_root, gimbal_axis_sign),
+        mappings=urdf_mappings(config, gimbal_is_root, gimbal_axis_sign),
     ).toxml()
+
+
+def _imu_noise_sdf(config):
+    """生成三轴独立的白噪声和每次启动的随机零偏。"""
+    fields = []
+    for kind in ("angular_velocity", "linear_acceleration"):
+        if kind not in config:
+            continue
+        noise = config[kind]
+        values = {key: float(noise.get(key, 0.0))
+                  for key in ("mean", "stddev", "bias_mean", "bias_stddev")}
+        if any(not math.isfinite(value) for value in values.values()) or any(
+                values[key] < 0.0 for key in ("stddev", "bias_stddev")):
+            raise ValueError(f"无效的 IMU 噪声参数 {kind}: {values}")
+        parameters = "".join(f"<{key}>{value}</{key}>" for key, value in values.items())
+        axes = "".join(f'<{axis}><noise type="gaussian">{parameters}</noise></{axis}>'
+                       for axis in ("x", "y", "z"))
+        fields.append(f"<{kind}>{axes}</{kind}>")
+    return "<imu>" + "".join(fields) + "</imu>" if fields else ""
 
 
 def build_sdf(
@@ -474,6 +489,7 @@ def build_sdf(
     odom_link="",
     speed_response_time=None,
     max_drive_acceleration=None,
+    passage_alignment=False,
 ):
     """生成供 Gazebo Fortress 加载的完整 SRM 模型 SDF 文本。
 
@@ -483,8 +499,8 @@ def build_sdf(
     ``gimbal_driver``：云台转速由谁决定。
       * ``system``（默认）：SrmVelocitySystem 每步直接写关节角速度，等于``gimbal_spin_rate``
         的恒定值；0 = 锁定。适合真值里程计模式。
-      * ``external``：SrmVelocitySystem **不碰**云台关节，改由 gz 的 JointController
-        接收 ROS 话题 ``/<ns>/cmd_gimbal_vel``（经 bridge）来驱动，初始 0。适合 LIO 模式：
+      * ``external``：SrmVelocitySystem 接收经 bridge 转发的
+        ROS 话题 ``/<ns>/cmd_gimbal_vel`` 来驱动关节，初始 0。适合 LIO 模式：
         由 gimbal_spin_gate 节点在 LIO 初始化完成后才开始发转速。
 
     ``gimbal_spin_rate``：云台匀速自转角速度（rad/s，负值反向；0 = 不转）。
@@ -499,20 +515,42 @@ def build_sdf(
     ``odom_link``：真值里程计输出哪个 link 的位姿/速度。留空 = 底盘；
     云台系导航填 ``gimbal_yaw``，使 ``odom -> gimbal_yaw`` 与导航参考系一致。
     """
+    config = geometry or load_geometry()
+    if "dongshao" in config:
+        from copy import deepcopy
+        from .dongshao_runtime import adapt_sdf
+        shared = deepcopy(config)
+        shared.pop("dongshao")
+        shared["cad_visuals"] = False
+        passage = config["dongshao"]["mode"] == "passage"
+        scaffold = build_sdf(
+            shared, plugin_library, plugin_name, velocity_topic, odometry_topic,
+            command_timeout, 0.0 if passage else gimbal_spin_rate,
+            "system" if passage else gimbal_driver, command_in_gimbal_frame,
+            odom_link, speed_response_time, max_drive_acceleration, passage_alignment)
+        return adapt_sdf(scaffold, config)
+    control = sim_control(config)
+    dynamics = {
+        "speed_response_time": (control["sim_speed_response_time"] if speed_response_time is None
+                                else speed_response_time),
+        "max_drive_acceleration": (control["sim_max_drive_acceleration"] if max_drive_acceleration is None
+                                   else max_drive_acceleration),
+        "actuation_delay": control["sim_actuation_delay"],
+        "braking_deceleration": control["sim_braking_deceleration"],
+        "yaw_response_time": control["sim_yaw_response_time"],
+        "max_yaw_acceleration": control["sim_max_yaw_acceleration"],
+    }
     planar_drive_params = "".join(
-        f"\n      <{key}>{float(value)!r}</{key}>"
-        for key, value in (("speed_response_time", speed_response_time),
-                           ("max_drive_acceleration", max_drive_acceleration))
-        if value is not None
+        f"\n      <{key}>{float(value)!r}</{key}>" for key, value in dynamics.items()
     )
 
-    config = geometry or load_geometry()
     model_name = config["robot"]["name"]
     base_link = config["robot"]["base_link"]
     chassis = config["chassis"]
     wheel = config["wheel"]
     lidar = config["lidar"]
     imu = config["imu"]
+    lidar_imu = lidar.get("imu", {})
     cad_visuals = config.get("cad_visuals", False)
     mesh_directory = config.get("cad_mesh_directory", "sentry/cos") if cad_visuals else None
 
@@ -528,11 +566,9 @@ def build_sdf(
     lidar_visibility = (
         f"<visibility_mask>{LIDAR_VISIBILITY_MASK}</visibility_mask>" if cad_visuals else ""
     )
-    # 云台驱动：movable 时挂 Fortress 的 JointController（**速度**控制版，
-    # 订阅 <model>/joint/<joint>/0/cmd_vel，类型 ignition.msgs.Double）。
-    # initial_velocity=0 => 不收到命令就静止，改动对既有用法零影响。
-    # 云台自转由**自有速度插件**直接施加（不再挂 gz 的 JointController）：
-    # 单一所有者、不依赖 ROS 命令与桥接，小陀螺时仿真器自己就能让它匀速转。
+    # 云台驱动由 SrmVelocitySystem 独占。外部模式通过 Gazebo Transport
+    # <model>/gimbal_cmd_vel 接收 ROS 桥接后的决策请求，避免 JointController
+    # 在不同 Fortress 版本中的订阅路径差异。
     gimbal_external = gimbal_driver == "external"
     if gimbal_external and not yaw_is_movable(config):
         raise ValueError("gimbal_driver=external 需要 yaw_envelope.movable 为 true")
@@ -545,17 +581,7 @@ def build_sdf(
             f"\n      <gimbal_external_driver>"
             f"{'true' if gimbal_external else 'false'}</gimbal_external_driver>"
         )
-        yaw_external_plugin = (
-            f"""
-    <!-- external 驱动：云台转速由 ROS 话题 /<ns>/cmd_gimbal_vel 经 bridge 指定，
-         初始 0（不转）。LIO 模式下由 gimbal_spin_gate 在初始化完成后才开始发。 -->
-    <plugin filename="ignition-gazebo-joint-controller-system"
-            name="ignition::gazebo::systems::JointController">
-      <joint_name>{yaw_joint}</joint_name>
-      <initial_velocity>0.0</initial_velocity>
-    </plugin>"""
-            if gimbal_external else ""
-        )
+        yaw_external_plugin = ""
     else:
         yaw_driver_plugin = ""
         yaw_external_plugin = ""
@@ -686,11 +712,16 @@ def build_sdf(
         <pose>0 0 {chassis_collision_z!r} 0 0 0</pose>
         <geometry>{chassis_collision}</geometry>
       </collision>
+      <sensor name="chassis_contact" type="contact">
+        <always_on>1</always_on>
+        <contact><collision>chassis_collision</collision></contact>
+      </sensor>
 {chassis_marks}
       <sensor name="{imu['sensor_name']}" type="imu">
         <ignition_frame_id>{base_link}</ignition_frame_id>
         <always_on>1</always_on>
         <update_rate>{imu['update_rate']!r}</update_rate>
+        {_imu_noise_sdf(imu)}
       </sensor>
     </link>
 {''.join(wheel_blocks)}
@@ -711,7 +742,8 @@ def build_sdf(
       <sensor name="{lidar['link_name']}_imu" type="imu">
         <ignition_frame_id>{lidar['link_name']}</ignition_frame_id>
         <always_on>1</always_on>
-        <update_rate>200</update_rate>
+        <update_rate>{lidar_imu.get('update_rate', 200)!r}</update_rate>
+        {_imu_noise_sdf(lidar_imu)}
         <visualize>true</visualize>
       </sensor>
       <sensor name="{lidar['link_name']}_lidar" type="gpu_lidar">
@@ -755,6 +787,7 @@ def build_sdf(
       <command_topic>{velocity_topic}</command_topic>
       <odom_topic>{odometry_topic}</odom_topic>
       <odom_publish_frequency>50</odom_publish_frequency>
+      <passage_alignment>{str(passage_alignment).lower()}</passage_alignment>
       <command_timeout>{command_timeout!r}</command_timeout>{yaw_driver_plugin}{frame_plugin_params}{planar_drive_params}
     </plugin>
   </model>

@@ -72,6 +72,7 @@ def generate_launch_description():
                 "spin_topic": spin_topic,
                 "output_topic": output_topic,
                 "decision_required": LaunchConfiguration("decision_required"),
+                "wz_ramp": LaunchConfiguration("wz_ramp"),
             },
             convert_types=True,
         ),
@@ -123,6 +124,11 @@ def generate_launch_description():
                 ),
             ),
             DeclareLaunchArgument("decision_required", default_value="true"),
+            DeclareLaunchArgument(
+                "wz_ramp",
+                default_value="25.0",
+                description="wz 变化率上限（rad/s²），仿真入口按速度档位覆盖",
+            ),
             cmd_mux,
         ]
     )

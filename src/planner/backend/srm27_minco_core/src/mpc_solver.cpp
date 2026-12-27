@@ -99,6 +99,7 @@ bool MpcSolver::configure(
   const MpcModel::Config & _model, const MpcSolverConfig & _config, std::string * _reason)
 {
   configured_ = false;
+  reset();  // A new model or constraint layout invalidates the cached factorization.
   if (!_config.valid(_reason)) {
     return false;
   }
@@ -470,7 +471,13 @@ bool MpcSolver::solve(
     _solution.message = "non-finite QP data";
     return false;
   }
-  // qpOASES 默认按行优先读取矩阵。
+  // QProblem::hotstart(g, bounds) reuses the previous factorization. A is
+  // fixed by configure(), but H changes with the per-step tangent angles,
+  // including the transition from an unweighted warm-up to the first path.
+  // Compare before overwriting the row-major storage borrowed by qpOASES.
+  if (persistent_initialized_ && config_.use_tangent_normal_weight && h_row_major_ != h_) {
+    persistent_initialized_ = false;
+  }
   h_row_major_ = h_;
 
   const auto start_time = std::chrono::steady_clock::now();
@@ -482,14 +489,7 @@ bool MpcSolver::solve(
   std::unique_ptr<qpOASES::QProblem> cold_problem;
 
   if (config_.use_hot_start) {
-    // H 与 Ac 在 configure() 之后固定不变，每周期只有 g 与上下界变化，正是 hotstart() 的场景。
-    if (!persistent_problem_ || persistent_constraint_count_ != m_) {
-      persistent_problem_ = std::make_unique<qpOASES::QProblem>(n_, m_);
-      persistent_problem_->setPrintLevel(qpOASES::PL_NONE);
-      persistent_constraint_count_ = m_;
-      persistent_initialized_ = false;
-    }
-    if (persistent_initialized_) {
+    if (persistent_initialized_ && persistent_constraint_count_ == m_) {
       status = persistent_problem_->hotstart(
         g_.data(), lb_.data(), ub_.data(), (m_ > 0) ? lb_a_.data() : nullptr,
         (m_ > 0) ? ub_a_.data() : nullptr, nwsr);

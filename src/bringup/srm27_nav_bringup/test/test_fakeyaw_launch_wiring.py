@@ -59,11 +59,11 @@ def _sub(context, value):
     return perform_substitutions(context, normalize_to_list_of_substitutions(value))
 
 
-def _load_launch_module():
+def _load_launch_module(path=LAUNCH_FILE):
     """按路径加载 launch 模块（不通过 ament index，便于在源码树里直接跑）。"""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("srm_fakeyaw_launch", str(LAUNCH_FILE))
+    spec = importlib.util.spec_from_file_location(path.stem, str(path))
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -194,6 +194,7 @@ def test_params_file_topics_match_the_launch_wiring():
     fake = cfg["fake_vel_transform"]["ros__parameters"]
     nav2 = _nav2_include_arguments(includes, context)
     chassis = _chassis_include_arguments(includes, context)
+    _assert(chassis["decision_required"] == "false", "直接启动仿真应允许手动 Nav2 目标")
 
     _assert(fake["input_cmd_vel_topic"] == nav2["cmd_vel_nav_topic"],
             f"fake 输入 {fake['input_cmd_vel_topic']} != Nav2 输出 {nav2['cmd_vel_nav_topic']}")
@@ -292,18 +293,27 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
     tmp = TemporaryDirectory()
     scene = Path(tmp.name) / "sim.yaml"
 
-    def read_parameters(overrides):
+    def read_parameters(overrides, robot_model="legacy", dongshao_mode="normal"):
         scene.write_text(yaml.safe_dump(overrides))
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "robot_model": robot_model, "dongshao_mode": dongshao_mode,
+            "rviz_config_file": "",
         })
         path = _nav2_include_arguments(includes, context)["params_file"]
-        return yaml.safe_load(Path(path).read_text())
+        generated = yaml.safe_load(Path(path).read_text())
+        original = yaml.safe_load(FAKEYAW_PARAMS.read_text())
+        for name in ("local_costmap", "global_costmap"):
+            expected = original[name][name]["ros__parameters"]["inflation_layer"]
+            assert generated[name][name]["ros__parameters"]["inflation_layer"] == expected
+        return generated
 
     collision = load_geometry()["collision"]
     height = collision.get("terrain_vehicle_height", collision["overall_height"])
-    radius = collision["envelope_radius"]
-    for changes in ({}, {"terrain_vehicle_height": height + 0.05,
+    base = yaml.safe_load(FAKEYAW_PARAMS.read_text())
+    radius = base["controller_server"]["ros__parameters"]["FollowPath"]["safety"]["robot_radius"]
+    for changes in ({}, {"navigation_clearance_radius": radius - 0.04},
+                    {"terrain_vehicle_height": height + 0.05,
                          "navigation_clearance_radius": radius + 0.04,
                          "terrain_max_ground_slope_deg": 25.0}):
         parameters = read_parameters(changes)
@@ -313,6 +323,31 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
             assert terrain.get("maxGroundSlopeDeg") == changes.get("terrain_max_ground_slope_deg")
         follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
         assert follow["safety"]["robot_radius"] == changes.get("navigation_clearance_radius", radius)
+
+    import unittest
+    for invalid in (0.0, -0.35, float("nan"), float("inf"), True, "0.35", None):
+        with unittest.TestCase().assertRaisesRegex(ValueError, "finite positive"):
+            read_parameters({"navigation_clearance_radius": invalid})
+
+    lanes = [[2.55, 7.76, 4.60, 9.80, 0.35, 0.4, 2.1, 0.9, 1.3]]
+    parameters = read_parameters({"navigation_clearance_radius": 0.15,
+                                  "passage_model": lanes,
+                                  "passage_costmap_resolution": 0.02,
+                                  "passage_static_half_width": 0.385,
+                                  "passage_surfaces": [[0.0, height + 0.01]] * len(lanes)},
+                                 robot_model="dongshao", dongshao_mode="passage")
+    follow = parameters["controller_server"]["ros__parameters"]["FollowPath"]
+    assert follow["passage"]["model"] == lanes[0]
+    assert follow["safety"]["use_center_space_costmap"]
+    assert follow["safety"]["robot_radius"] == 0.15
+    assert "limits" not in follow
+    for name in ("local_costmap", "global_costmap"):
+        costmap = parameters[name][name]["ros__parameters"]
+        assert costmap["resolution"] == 0.02
+        assert costmap["plugins"][-2:] == ["inflation_layer", "passage_layer"]
+        assert costmap["passage_layer"]["model"] == lanes[0]
+        assert costmap["passage_layer"]["static_half_width"] == 0.385
+        assert costmap["passage_layer"]["route_exclusion"] == (name == "global_costmap")
 
 
 def test_optional_yastar_and_minisnap_injection():
@@ -427,6 +462,465 @@ def test_yastar_override_keeps_a_params_file_that_is_already_yastar():
     _assert(grid["simplify_epsilon"] == 0.25, "参数文件里的调参被硬编码值覆盖了")
     _assert(grid["mask_num_layers"] == 4, "文件里没写的规范键应该被补上")
     _assert(grid["treat_unknown_as_obstacle"] is False, "仿真档 unknown 不挡")
+
+
+def test_route_progress_is_not_throttled_with_global_planning():
+    from xml.etree import ElementTree
+
+    for variant, hz in (("route_aware", 3.0), ("slalom", 0.02),
+                        ("w_replanning_and_recovery", 3.0)):
+        name = f"navigate_through_poses_{variant}.xml"
+        root = ElementTree.parse(PACKAGE_ROOT / "nav2_bt" / name)
+        pipeline = root.find(".//PipelineSequence")
+        progress, rate = pipeline[:2]
+        assert progress.tag == "RemovePassedGoalsByRoute", name
+        assert progress.get("keep_last") == "true"
+        assert float(progress.get("radius")) == 0.40
+        assert progress.get("approach_radius") is None
+        assert progress.get("route_margin") is None
+        assert pipeline[-1].tag == "AllIntermediateGoalsReached"
+        assert pipeline[-1].get("goals") == "{goals}"
+        if variant == "slalom":
+            assert rate.find(".//SmoothPath") is not None
+        assert progress.get("input_goals") == progress.get("output_goals") == "{goals}"
+        assert rate.tag == "ReplanOnGoalUpdate" and float(rate.get("hz")) == hz
+        assert rate.get("goals") == "{goals}"
+        assert rate.get("planning_goals") == "{planning_goals}"
+        assert len(root.findall(".//RemovePassedGoalsByRoute")) == 1
+        assert rate.find(".//ComputePathThroughPoses").get("goals") == "{planning_goals}"
+        commit = rate.find(".//CommitRoutePath")
+        assert commit is not None and commit.get("goals") == "{goals}"
+        assert commit.get("planning_goals") == "{planning_goals}"
+        assert rate.find(".//PassageCommitted").get("goals") == progress.get(
+            "route_request") == "{route_request}"
+
+
+def test_smoothed_through_poses_uses_waypoints_only_to_shape_one_route():
+    from xml.etree import ElementTree
+
+    root = ElementTree.parse(
+        PACKAGE_ROOT / "nav2_bt" / "navigate_through_poses_w_smoothing.xml")
+    sequence = root.find(".//SequenceStar")
+    assert sequence is not None
+    compute = sequence.find("./RecoveryNode/ComputePathThroughPoses")
+    assert compute is not None and compute.get("goals") == "{goals}"
+    assert sequence.find("./SmoothPath") is not None
+    follow = sequence.find("./RecoveryNode[@name='FollowPath']/FollowPath")
+    assert follow is not None and follow.get("path") == "{smoothed_path}"
+    assert root.find(".//RemovePassedGoalsByRoute") is None
+    assert root.find(".//AllIntermediateGoalsReached") is None
+    assert root.find(".//ReplanOnGoalUpdate") is None
+
+
+def test_passage_lease_stays_inside_replan_rate_and_preserves_active_path():
+    from xml.etree import ElementTree
+
+    trees = PACKAGE_ROOT / "nav2_bt"
+    for name in (
+        "navigate_to_pose_w_replanning_and_recovery.xml",
+        "navigate_through_poses_w_replanning_and_recovery.xml",
+        "navigate_through_poses_route_aware.xml",
+        "navigate_through_poses_slalom.xml",
+        "navigate_to_pose_w_smoothing.xml",
+    ):
+        root = ElementTree.parse(trees / name)
+        rate = root.find(".//RateController")
+        if rate is None:
+            rate = root.find(".//ReplanOnGoalUpdate")
+        guard = rate.find("./ReactiveFallback")
+        assert guard[0].tag == "PassageCommitted", name
+        copy = guard.find(".//SetBlackboard")
+        commit = guard.find(".//CommitRoutePath")
+        active_path = root.find(".//FollowPath").attrib["path"]
+        if commit is not None:
+            assert commit.get("path") == active_path, name
+            assert commit.get("candidate") != active_path, name
+        else:
+            assert copy.attrib["output_key"] == active_path[1:-1], name
+            assert copy.attrib["value"] != active_path, name
+
+
+def test_slalom_scene_parameters_preserve_geometry_and_planner_ownership():
+    import yaml
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_slalom/simulation/sim.yaml"
+    _, context, includes, _ = _make_context(module, {
+        "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+        "robot_model": "dongshao", "dongshao_mode": "normal",
+        "use_zlocalization_backend": "False", "truth_odom": "True",
+        "use_lio_odometry": "False", "odometry_frontend": "point_lio",
+        "use_yastar_planner": "True", "use_minisnap_smoother": "True",
+        "rviz_config_file": "",
+    })
+    path = _nav2_include_arguments(includes, context)["params_file"]
+    stack = _load_launch_module(PACKAGE_ROOT / "launch" / "nav2_stack_launch.py")
+    merged = stack.MincoPlannerParams(source_file=path, param_rewrites={}).perform(context)
+    config = yaml.safe_load(Path(merged).read_text())
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    radius = yaml.safe_load(FAKEYAW_PARAMS.read_text())["controller_server"]["ros__parameters"]["FollowPath"]["safety"]["robot_radius"]
+    assert follow["safety"]["robot_radius"] == radius
+    assert follow["safety"]["clearance_margin"] == 0.02
+    assert config["controller_server"]["ros__parameters"]["general_goal_checker"]["xy_goal_tolerance"] == 0.18
+    assert follow["safety"]["project_braking_velocity"] is True
+    assert follow.get("trajectory_source") == "topic"
+    bt = config["bt_navigator"]["ros__parameters"]["default_nav_through_poses_bt_xml"]
+    assert bt.endswith("/navigate_through_poses_slalom.xml")
+    assert not follow["safety"].get("use_center_space_costmap", False)
+    assert "passage" not in follow or not follow["passage"].get("enabled", False)
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        assert costmap["resolution"] == 0.008
+        if name == "local_costmap":
+            assert min(costmap["width"], costmap["height"]) / 2 >= follow["esdf_crop_horizon"]
+        assert costmap["footprint_padding"] == 0.0
+        assert abs(costmap["robot_radius"] - radius - 0.02) < 1e-9
+        assert costmap["inflation_layer"]["inflation_radius"] == 0.30
+        assert "passage_layer" not in costmap["plugins"]
+    planner = config["planner_server"]["ros__parameters"]
+    assert planner["GridBased"]["plugin"] == "srm27_minco_planner::MincoPlanner"
+    assert "minco" not in follow
+    assert planner["GridBased"]["path_centering_max_displacement"] == 0.20
+    assert planner["GridBased"]["minco"]["w_obstacle"] == 24000.0
+    assert planner["GridBased"]["minco"]["w_jerk"] == 0.0
+    assert planner["GridBased"]["opt_frequency"] == 15.0
+    assert planner["GridBased"]["planning_horizon"] == follow["planning_horizon"] == 3.85
+    assert follow["mpc"]["cruise_feedforward"] == 0.065
+    assert planner["yastar"]["minimum_clearance"] == 0.453
+    smooth = config["smoother_server"]["ros__parameters"]["minimum_snap_smoother"]
+    assert smooth["strict_collision"] is True
+    assert smooth["minimum_clearance"] == 0.453
+    assert smooth["collision_iter"] >= 6
+    assert smooth["input_max_segment_length"] == 1.2
+    assert smooth["max_corridor_range"] == 0.085
+    assert planner["yastar"]["goal_recovery_radius"] == 0.15
+
+
+def test_slalom_limits_keep_sim_and_real_drive_profiles_explicit():
+    import yaml
+
+    real_dir = PACKAGE_ROOT / "config/real"
+    real = yaml.safe_load((real_dir / "nav2_params_srm_minco_fakeyaw.yaml").read_text())
+    real_follow = real["controller_server"]["ros__parameters"]["FollowPath"]
+    scene = yaml.safe_load((PACKAGE_ROOT.parents[2] / "maps/rmul_slalom/simulation/sim.yaml").read_text())
+    overrides = scene["navigation_overrides"]
+    sim_limits = yaml.safe_load((CONFIG_DIR / "speed_limits.yaml").read_text())
+    sim_linear = sim_limits["controller_server@minco"]["ros__parameters"]["FollowPath"]["limits"]
+    real_limits = yaml.safe_load((real_dir / "speed_limits.yaml").read_text())
+    real_linear = real_limits["controller_server@minco"]["ros__parameters"]["FollowPath"]["limits"]
+    assert sim_linear["max_linear_speed"] == 3.0
+    assert sim_linear["max_linear_accel"] == 10.0
+    assert sim_linear["max_angular_speed"] == 10.0
+    assert sim_linear["max_angular_accel"] == 30.0
+    assert real_linear["max_linear_speed"] == 3.0
+    assert real_linear["max_linear_accel"] == 10.0
+    assert real_linear["max_angular_speed"] == 10.0
+    assert real_linear["max_angular_accel"] == 30.0
+    assert "velocity_smoother" not in overrides and "srm_cmd_mux" not in overrides
+    follow = overrides["controller_server"]["ros__parameters"]["FollowPath"]
+    planner = overrides["planner_server"]["ros__parameters"]["MincoPlanner"]
+    for layer in (follow, planner):
+        assert "limits" not in layer
+        assert not {"braking_deceleration", "reaction_latency"} & layer.get("safety", {}).keys()
+    assert "minco" not in follow
+    assert "project_braking_velocity" not in real_follow["safety"]
+    assert real_follow["mpc"].get("cruise_feedforward", 0.0) == 0.0
+    smoother = overrides["smoother_server"]["ros__parameters"]["minimum_snap_smoother"]
+    assert smoother["max_speed"] == sim_linear["max_linear_speed"]
+    assert smoother["max_acc"] == sim_linear["max_linear_accel"]
+    recovery = overrides["controller_server"]["ros__parameters"]["FollowPath"]["recovery"]
+    assert recovery["escape_speed"] == real_follow["recovery"]["escape_speed"]
+
+
+def test_scene_overrides_are_ignored_for_mapping():
+    from tempfile import TemporaryDirectory
+    import yaml
+
+    module = _load_launch_module()
+    with TemporaryDirectory() as directory:
+        scene = Path(directory) / "sim.yaml"
+        scene.write_text(yaml.safe_dump({"navigation_overrides": {
+            "controller_server": {"ros__parameters": {"scene_test_marker": 42}},
+            "planner_server": {"ros__parameters": {"yastar": {"scene_test_marker": 42}}},
+        }}))
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene), "slam": "True",
+            "use_lio_odometry": "False", "odometry_frontend": "point_lio",
+            "use_zlocalization_backend": "False",
+        })
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        config = yaml.safe_load(Path(path).read_text())
+        assert "scene_test_marker" not in config["controller_server"]["ros__parameters"]
+        planner = config["planner_server"]["ros__parameters"]
+        assert "scene_test_marker" not in planner.get("yastar", {})
+
+
+def test_mesh_swept_circle_covers_dongshao_visual_and_collision_geometry():
+    import math
+    import numpy as np
+    from srm27_robot_description import load_geometry
+    from srm27_robot_description.dongshao_runtime import cad_transforms, vertices
+
+    module = _load_launch_module()
+    for mode in ("normal", "passage"):
+        geometry = load_geometry(model="dongshao", dongshao_mode=mode)
+        collision = geometry["collision"]
+        radius = collision["mesh_swept_radius"]
+        cad = geometry["dongshao"]["cad"]
+        frames = cad_transforms(cad, geometry["dongshao"]["positions"])
+        pivot = np.array(cad["joints"]["gimbal_yaw"]["xyz"][:2])
+        for name, link in cad["links"].items():
+            points = np.concatenate([vertices(link["collision_mesh"])] + [
+                vertices(visual["mesh"]) for visual in link["visuals"]])
+            points = (points @ frames[name][:3, :3].T + frames[name][:3, 3])[:, :2]
+            if name == "base_link" or name.startswith("wheel_"):
+                assert np.linalg.norm(points, axis=1).max() <= radius
+            else:
+                # Every yaw-bearing angle, including extrema between samples,
+                # is covered by the sum-of-radii bound used in the model.
+                assert np.linalg.norm(points - pivot, axis=1).max() + np.linalg.norm(pivot) <= radius
+                for yaw in np.linspace(-math.pi, math.pi, 13):
+                    rotation = np.array([[math.cos(yaw), -math.sin(yaw)],
+                                         [math.sin(yaw), math.cos(yaw)]])
+                    assert np.linalg.norm((points - pivot) @ rotation.T + pivot, axis=1).max() <= radius
+        scene = module._scene_for_robot({"navigation_use_mesh_envelope": True}, geometry)
+        assert "navigation_clearance_radius" not in scene
+        assert "navigation_clearance_radius" not in module._scene_for_robot({}, geometry)
+        explicit = module._scene_for_robot({"navigation_use_mesh_envelope": True,
+                                           "navigation_clearance_radius": 0.35}, geometry)
+        assert explicit["navigation_clearance_radius"] == 0.35
+
+
+def test_ulwzxt2_dongshao_uses_explicit_035m_radius():
+    import math
+    import yaml
+    from unittest.mock import patch
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/ULWZXT2/simulation/sim.yaml"
+    with patch.dict(os.environ):
+        os.environ["SRM27_ROBOT_MODEL"] = "dongshao"
+        os.environ["SRM27_DONGSHAO_MODE"] = "normal"
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "robot_model": "dongshao", "dongshao_mode": "normal",
+            "map": str(scene.parent.parent / "ULWZXT2.yaml"),
+            "world": "ULWZXT2", "use_yastar_planner": "True",
+            "rviz_config_file": "",
+            "use_zlocalization_backend": "False", "truth_odom": "True",
+            "use_lio_odometry": "False", "use_pcd_localization": "False",
+            "odometry_frontend": "point_lio",
+            "map_to_odom_x": "0.116657", "map_to_odom_y": "-0.066949",
+            "map_to_odom_yaw": "0.0",
+        })
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        stack = _load_launch_module(PACKAGE_ROOT / "launch/nav2_stack_launch.py")
+        path = stack.MincoPlannerParams(source_file=path, param_rewrites={}).perform(context)
+        config = yaml.safe_load(Path(path).read_text())
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    planner = config["planner_server"]["ros__parameters"]
+    assert follow["safety"]["robot_radius"] == 0.35
+    assert follow["safety"]["clearance_margin"] == 0.0146
+    assert planner["GridBased"]["safety"] == follow["safety"]
+    assert math.isclose(planner["yastar"]["minimum_clearance"], 0.3646)
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        assert costmap["robot_radius"] == 0.40
+        assert costmap["footprint_padding"] == 0.0
+        assert costmap["inflation_layer"]["inflation_radius"] == 0.50
+
+
+def test_old_mesh_envelope_option_cannot_validate_or_override_navigation_radius():
+    from srm27_robot_description import load_geometry
+
+    module = _load_launch_module()
+    for model in ("legacy", "dongshao"):
+        geometry = load_geometry(model=model)
+        for option in (True, False, "true", "auto"):
+            scene = module._scene_for_robot({"navigation_use_mesh_envelope": option,
+                                             "navigation_clearance_radius": 0.35}, geometry)
+            assert "navigation_use_mesh_envelope" not in scene
+            assert scene["navigation_clearance_radius"] == 0.35
+
+
+def test_truth_rolling_costmap_preserves_static_grid_alignment():
+    import copy
+    import math
+    from tempfile import TemporaryDirectory
+    import yaml
+
+    module = _load_launch_module()
+    with TemporaryDirectory() as directory:
+        metadata = Path(directory) / "map.yaml"
+        metadata.write_text(yaml.safe_dump({
+            "resolution": 0.05000000074505806,
+            "origin": [-5.8115562887333665, -6.55701324285113, 0.0],
+        }))
+        settings = {
+            "truth_odom": "True", "use_scene_odom_origin": "True", "map": str(metadata),
+            "map_to_odom_x": "0.116657", "map_to_odom_y": "-0.066949",
+            "map_to_odom_yaw": "0.0",
+        }
+        source = {"local_costmap": {"local_costmap": {"ros__parameters": {
+            "global_frame": "odom", "rolling_window": True,
+            "plugins": ["static_layer"], "resolution": 0.05,
+        }}}}
+        config = copy.deepcopy(source)
+        module._align_truth_costmap_grid(config, settings)
+        local = config["local_costmap"]["local_costmap"]["ros__parameters"]
+        assert local["resolution"] == 0.05000000074505806
+        assert math.isclose(local["origin_x"], -5.928213288733367, abs_tol=1e-12)
+        assert math.isclose(local["origin_y"], -6.49006424285113, abs_tol=1e-12)
+        # Costmap2D moves the window by whole cells. Both directions preserve
+        # the static cell centers after repeated rolling-window updates.
+        for axis, translation, origin in (("x", 0.116657, -5.8115562887333665),
+                                          ("y", -0.066949, -6.55701324285113)):
+            for steps in (-127, -1, 0, 1, 237):
+                moved = local["origin_" + axis] + steps * local["resolution"]
+                index = (moved + translation - origin) / local["resolution"]
+                assert math.isclose(index, steps, abs_tol=1e-10)
+        for changes in ({"truth_odom": "False"}, {"use_scene_odom_origin": "False"},
+                        {"slam": "True"}, {"use_lio_odometry": "True"},
+                        {"use_pcd_localization": "True"}, {"use_zlocalization_backend": "True"},
+                        {"map_to_odom_yaw": "0.1"}):
+            config = copy.deepcopy(source)
+            module._align_truth_costmap_grid(config, dict(settings, **changes))
+            assert config == source
+        finer = copy.deepcopy(source)
+        finer["local_costmap"]["local_costmap"]["ros__parameters"]["resolution"] = 0.01
+        expected = copy.deepcopy(finer)
+        module._align_truth_costmap_grid(finer, settings)
+        assert finer == expected
+        metadata.write_text(yaml.safe_dump({
+            "resolution": 0.05, "origin": [0.0, 0.0, 0.1],
+        }))
+        config = copy.deepcopy(source)
+        module._align_truth_costmap_grid(config, dict(settings, map_to_odom_yaw="0.1"))
+        assert config == source
+
+
+def test_ulwzxt2_parameters_use_configured_radius_and_publish_inflation_gradient():
+    import math
+    import yaml
+
+    module = _load_launch_module()
+    root = PACKAGE_ROOT.parents[2]
+    scene_path = root / "maps/ULWZXT2/simulation/sim.yaml"
+    scene = yaml.safe_load(scene_path.read_text())
+    _, context, includes, _ = _make_context(module, {
+        "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene_path),
+        "robot_model": "dongshao", "dongshao_mode": "normal",
+        "map": str(root / "maps/ULWZXT2/ULWZXT2.yaml"),
+        "truth_odom": "True", "use_scene_odom_origin": "True", "use_lio_odometry": "False",
+        "odometry_frontend": "zlio", "use_zlocalization_backend": "False", "rviz_config_file": "",
+        **{"map_to_odom_" + key: str(value) for key, value in scene["map_to_odom"].items()},
+    })
+    path = _nav2_include_arguments(includes, context)["params_file"]
+    config = yaml.safe_load(Path(path).read_text())
+    safety = config["controller_server"]["ros__parameters"]["FollowPath"]["safety"]
+    assert safety["robot_radius"] == scene["navigation_clearance_radius"] == 0.35
+    assert safety["clearance_margin"] == scene["navigation_clearance_margin"] == 0.0146
+    for name in ("local_costmap", "global_costmap"):
+        costmap = config[name][name]["ros__parameters"]
+        assert math.isclose(costmap["robot_radius"], 0.40)
+        assert costmap["footprint_padding"] == 0.0
+        assert costmap["inflation_layer"]["inflation_radius"] == 0.50
+    assert "origin_x" in config["local_costmap"]["local_costmap"]["ros__parameters"]
+
+
+def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
+    import yaml
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+    _, context, includes, _ = _make_context(module, {
+        "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+        "world": "rmul_2027", "cloud_avoidance": "true", "robot_model": "dongshao",
+        "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
+    })
+    path = _nav2_include_arguments(includes, context)["params_file"]
+    config = yaml.safe_load(Path(path).read_text())
+    for name in ("terrain_analysis", "terrain_analysis_ext"):
+        terrain = config[name]["ros__parameters"]
+        assert terrain["decayTime"] == terrain["noDecayDis"] == terrain["voxelTimeUpdateThre"] == 0.
+    for name, source in (("local_costmap", "terrain_map"), ("global_costmap", "terrain_map_ext")):
+        costmap = config[name][name]["ros__parameters"]
+        assert "static_layer" in costmap["plugins"]
+        layer = costmap["intensity_voxel_layer"]
+        assert layer["enabled"] and layer["observation_sources"] == source
+        assert layer["hold_time"] == layer[source]["observation_persistence"] == 0.
+    planner = config["planner_server"]["ros__parameters"]["MincoPlanner"]
+    assert planner["velocity_field_topic"] == "dynamic_velocity_field"
+
+
+def test_rmul_recovery_wiring_requires_continuous_prior_with_or_without_cars():
+    import struct
+    import tempfile
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+
+    # Exercise the real bundle-height check without requiring the locally generated PCDs.
+    with tempfile.TemporaryDirectory() as directory:
+        bundle = Path(directory)
+        height = module.scan_context_height(module.load_geometry(model="dongshao"))
+        (bundle / "clouds").mkdir()
+        (bundle / "keyframes.txt").touch()
+        (bundle / "sc_descriptors.bin").write_bytes(
+            struct.pack("<4sIIBBiiddd", b"YXCS", 1, 0, 0, 0, 0, 0, 0., 0., height))
+        _check_rmul_recovery(module, scene, bundle)
+        _check_rmul_recovery(module, PACKAGE_ROOT.parents[2] / "maps/rmuc_2027/simulation/sim.yaml", bundle)
+
+
+def _check_rmul_recovery(module, scene, bundle):
+    import yaml
+
+    for cars, initial_only in (("true", "false"), ("false", "false"), ("true", "true")):
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "world": scene.parents[1].name, "cloud_avoidance": cars, "robot_model": "dongshao",
+            "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
+            "use_lio_odometry": "True", "odometry_frontend": "zlio",
+            "use_zlocalization_backend": "True", "zlocalization_prior_enabled": "True",
+            "zlocalization_prior_initialization_only": initial_only,
+            "zlocalization_prior_map": str(bundle),
+        })
+        for action in module._resolve_simulation_scene(context):
+            action.execute(context)
+        profile = yaml.safe_load(Path(context.launch_configurations[
+            "zlocalization_backend_config"]).read_text())
+        from unittest.mock import patch
+        session = "sim_0123456789abcdef"
+        env = {"SRM27_SIM_DISTURBANCE_SESSION": session if cars == "true" else "",
+               "SRM27_SIM_DISTURBANCE_AUTO": "1"}
+        with patch.dict(module.os.environ, env):
+            path = _nav2_include_arguments(includes, context)["params_file"]
+        params = yaml.safe_load(Path(path).read_text())
+        bridge = params["zlio_bridge"]["ros__parameters"]
+        if cars == "true" and initial_only == "false":
+            assert bridge["sim_disturbance_session"] == session
+            assert bridge["sim_disturbance_auto"] is True
+        else:
+            assert "sim_disturbance_session" not in bridge
+        controller = params["controller_server"]["ros__parameters"]
+        assert controller["FollowPath"]["passage"]["approach_radius"] == 1.5
+        guard = controller["FollowPath"].get("localization_guard", {})
+        enabled = initial_only == "false"
+        assert bridge.get("sim_epoch_chassis_imu", False) is enabled
+        assert params["imu_saturation_guard"]["ros__parameters"].get(
+            "report_saturation_variance", False) is enabled
+        assert params["zlio"]["ros__parameters"].get("use_guard_accel_variance", False) is enabled
+        limit = params["zlio"]["ros__parameters"].get("impact_update_speed_mps", 0.)
+        assert limit == (4.5 if enabled and scene.parents[1].name == "rmuc_2027" else 0.)
+        assert guard.get("replan_on_recovery", False) is enabled
+        assert controller["general_goal_checker"].get("require_localization", False) is enabled
+        if enabled:
+            assert profile["recovery"]["confirmation_frames"] == 3
+            assert profile["recovery"]["automatic_when_lost"] is True
+            assert profile["tracking"]["max_body_angular_rate_deg"] == 180.
+        else:
+            assert "recovery" not in profile
 
 
 def _run_all():

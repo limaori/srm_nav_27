@@ -19,6 +19,21 @@ Imu stationaryImu(Time time) {
     return imu;
 }
 
+TEST(ImpactUpdate, RejectsOnlyNewImplausibleVelocityAfterSaturation) {
+    State prior, corrected;
+    prior.velocity = Vec3(3.1, .1, -.6);
+    corrected.velocity = Vec3(3.0, 0., -.1);
+    EXPECT_FALSE(impactUpdateOutlier(prior, corrected, 4.5));
+    corrected.velocity = Vec3(3., 0., -4.8);
+    EXPECT_TRUE(impactUpdateOutlier(prior, corrected, 4.5));
+    EXPECT_FALSE(impactUpdateOutlier(prior, corrected, 0.));
+    EXPECT_FALSE(impactUpdateOutlier(corrected, prior, 4.5));
+    Odometry odometry(Config{});
+    EXPECT_THROW(odometry.setImpactUpdateLimit(-1.), std::invalid_argument);
+    EXPECT_THROW(odometry.setImpactUpdateLimit(std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
+}
+
 TEST(InertialPropagation, StationarySpecificForceBalancesGravity) {
     Estimate estimate;
     estimate.state.time = nanoseconds(1);
@@ -31,6 +46,56 @@ TEST(InertialPropagation, StationarySpecificForceBalancesGravity) {
     EXPECT_LT(segment.at(nanoseconds(1.005)).position.norm(), 1e-12);
     EXPECT_TRUE(numericallyPositiveCovariance(estimate.covariance));
     EXPECT_LT((estimate.covariance - estimate.covariance.transpose()).norm(), 1e-12);
+}
+
+TEST(InertialPropagation, GuardedImpulseSharesBudgetAcrossInterpolatedSubsteps) {
+    const auto left = stationaryImu(0);
+    auto right = stationaryImu(nanoseconds(.01));
+    right.accel_variance_floor = 90000.;
+    const auto middle = interpolateImu(left, right, nanoseconds(.004));
+    EXPECT_EQ(middle.accel_variance_floor, right.accel_variance_floor);
+    Estimate full, split;
+    full.covariance = split.covariance = Mat15::Identity() * 1.e-6;
+    const Vec3 gravity(0, 0, -9.81);
+    propagateInertial(full, left, right, gravity, {});
+    propagateInertial(split, left, middle, gravity, {});
+    propagateInertial(split, middle, right, gravity, {});
+    EXPECT_NEAR(full.covariance(6, 6), 2.25, 1.e-5);
+    EXPECT_NEAR(split.covariance(6, 6), full.covariance(6, 6), 1.e-6);
+    EXPECT_LT(split.state.velocity.norm(), 1.e-12);
+    EXPECT_TRUE(numericallyPositiveCovariance(split.covariance));
+}
+
+TEST(InertialPropagation, LidarCorrectsVelocityAfterClippedImpact) {
+    // 碰撞使平移立即停止，饱和保护给出无冲击的比力。下一帧激光仅观测到位置。
+    const auto estimate = [](double variance) {
+        ErrorStateFilter filter;
+        State state;
+        state.velocity.x() = 2.5;
+        filter.reset(state, Mat15::Identity() * 1.e-6);
+        auto left = stationaryImu(0);
+        for (int i = 1; i <= 10; ++i) {
+            auto right = stationaryImu(nanoseconds(.005 * i));
+            if (i == 1)
+                right.accel_variance_floor = variance;
+            filter.predict(left, right, Vec3(0, 0, -9.81), {});
+            left = right;
+        }
+        EXPECT_NEAR(filter.state().velocity.x(), 2.5, 1.e-10);
+        const auto result = filter.update(
+            [](const State& current, const Mat15&) {
+                Linearization observation;
+                observation.information(0, 0) = 10000.;
+                observation.gradient[0] = 10000. * current.pose.position.x();
+                observation.count = 1;
+                return observation;
+            },
+            8, 1.e-8);
+        EXPECT_TRUE(result.accepted);
+        return filter.state().velocity.x();
+    };
+    EXPECT_GT(estimate(0.), 2.);
+    EXPECT_LT(std::abs(estimate(90000.)), .6);
 }
 
 TEST(InertialTrajectory, ConstantAccelerationMatchesAnalyticPositionAndVelocity) {

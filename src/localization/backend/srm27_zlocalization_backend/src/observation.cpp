@@ -25,7 +25,7 @@ namespace backend {
 /// 这里改成：
 ///   * 0.5 s 窗口内逐段求 |Δθ| 再求和（路径长度），反向不会把已转过的角度抵消；
 ///   * 采样容差放宽到 0.2 s，稀疏/抖动的前端帧不再让闸门静默失效；
-///   * 迟滞：超过阈值后至少锁 0.5 s，速度降到阈值一半以下且锁定到期才重新开闸。
+///   * 迟滞：最后一次超阈值后再锁 0.5 s。
 ///
 /// 调用方须持有 mutex_；读的是里程计历史（至少保留 2 s），不是会被裁剪的 frame_history。
 bool Localization::bodyRateGateLocked() {
@@ -76,12 +76,53 @@ bool Localization::bodyRateGateLocked() {
         body_rate_gate_until_ = newest.timestamp + kHoldoffSeconds;
         return true;
     }
-    // 迟滞：还在锁定期内且速度没有降到阈值一半以下，继续锁；否则按到期时间自然开闸。
-    if (newest.timestamp < body_rate_gate_until_ && rate > 0.5 * high) {
+    if (config_.recovery.confirmation_frames == 0 && newest.timestamp < body_rate_gate_until_ &&
+        rate > 0.5 * high) {
         body_rate_gate_until_ = newest.timestamp + kHoldoffSeconds;
         return true;
     }
+    // 多帧确认模式低于上限后只等待既有锁定期。否则 180°/s 的闸一旦触发，持续
+    // 150°/s 的云台会把截止时间逐帧推远，SUSPECT/LOST 永远得不到下一次配准。
     return newest.timestamp < body_rate_gate_until_;
+}
+
+void Localization::updatePassageLease(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    passage_lease_renewal_ = active ? clock_.nowSteadyTimestamp() : Timestamp{};
+}
+
+void Localization::updatePassageRegion(const std::array<Eigen::Vector2d, 4>& corners) {
+    if (!std::all_of(corners.begin(), corners.end(),
+                     [](const Eigen::Vector2d& corner) { return corner.allFinite(); }) ||
+        (corners[1] - corners[0]).norm() < 0.1 ||
+        (corners[3] - corners[0]).norm() < 0.1) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    passage_region_ = corners;
+}
+
+bool Localization::passageProtectionActiveLocked() {
+    if (!passage_lease_renewal_.isZero() &&
+        clock_.nowSteadyTimestamp() - passage_lease_renewal_ < 0.35) {
+        return true;
+    }
+    if (!passage_region_ || !frames_.hasLatest()) {
+        return false;
+    }
+    const Eigen::Matrix4d map_sensor = poses_.transform() * frames_.latest().odom_pose;
+    const Eigen::Vector2d position = map_sensor.block<2, 1>(0, 3);
+    const auto& corners = *passage_region_;
+    bool inside = position.allFinite();
+    for (std::size_t i = 0; inside && i < corners.size(); ++i) {
+        const Eigen::Vector2d edge = corners[(i + 1) % corners.size()] - corners[i];
+        const Eigen::Vector2d relative = position - corners[i];
+        inside = edge.x() * relative.y() - edge.y() * relative.x() >= 0.0;
+    }
+    if (!inside) {
+        passage_region_.reset();
+    }
+    return inside;
 }
 
 /// 冻结当前可信关键帧及其全局观测所需的因果输入。
@@ -102,7 +143,7 @@ std::optional<GlobalObservationWork> Localization::captureTracking() {
     // initialization_only：首次先验匹配验收后，先验不再参与任何全局观测；
     // 若同时启用了 UWB 等独立来源，跟踪周期仍可为它们运行。
     const bool prior_observations_allowed =
-        config_.prior_map_enabled && !spinning_too_fast &&
+        config_.prior_map_enabled && !spinning_too_fast && !passageProtectionActiveLocked() &&
         !(config_.prior_map_initialization_only && prior_initialization_only_done_);
     work.prior_input.configured =
         prior_observations_allowed && work.runtime.index != last_lidar_observation_runtime_index_;
@@ -450,6 +491,11 @@ GlobalObservationCommit Localization::commit(const GlobalObservationWork& work,
     GlobalObservationCommit commit;
     GlobalObservationTransaction transaction;
     withOutputCommit([&] {
+        // 配准在锁外运行。进洞后才完成的旧观测同样不能触发地图校正或重定位。
+        if (work.prior_input.configured && passageProtectionActiveLocked()) {
+            commit.stale = true;
+            return;
+        }
         const ObservationEvidence* invalid_evidence = nullptr;
         if (prior_observation.evidence.configured &&
             prior_observation.evidence.disposition == ObservationDisposition::ModelInvalid) {

@@ -13,6 +13,12 @@ find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MincoTrajectory.msg"
+  "msg/MovingObstacle.msg"
+  "msg/VelocityField.msg"
+  "msg/PassageHeading.msg"
+  "msg/PassageHeadingFeedback.msg"
+  "msg/PassageState.msg"
+  "msg/PassageCommand.msg"
   "msg/MincoPathRequest.msg"
   DEPENDENCIES std_msgs builtin_interfaces nav_msgs
 )

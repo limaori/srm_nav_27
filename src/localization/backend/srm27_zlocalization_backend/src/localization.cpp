@@ -198,6 +198,7 @@ void Localization::initialize() {
         odometry_connected_ = !config_.prior_map_enabled && !config_.uwb.enabled;
         active_epoch_ = 0;
         poses_.initialize();
+        recovery_consensus_.clear();
         // initialize() 会清掉锚点；阈值必须重新注入，否则累计预算会退化成默认值。
         poses_.setCorrectionAnchorConfig(config_.correction_anchor);
         // 现场第一件事是确认这道闸到底有没有生效，所以启动时把生效值打出来。
@@ -384,12 +385,13 @@ void Localization::execute(std::optional<Work> (Localization::*capture)(), Match
     if constexpr (std::is_same_v<Work, RecoveryWork>) {
         commit(*work, result);
     } else {
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                .count();
+        const auto computed = std::chrono::steady_clock::now();
         const auto committed = commit(*work, result);
         if constexpr (std::is_same_v<Work, GlobalObservationWork>) {
-            reportTracking(*work, result, committed, config_, elapsed);
+            const auto finished = std::chrono::steady_clock::now();
+            reportTracking(*work, result, committed, config_,
+                           std::chrono::duration<double, std::milli>(computed - start).count(),
+                           std::chrono::duration<double, std::milli>(finished - computed).count());
         } else
             reportLoop(*work, result, committed);
     }

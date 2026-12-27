@@ -21,7 +21,7 @@
 #      急停始终是第一手段。也可以单独发零速: 本脚本 --stop-only
 #
 # 协议一致性 (对应《SRM 校内赛导航通信协议》):
-#   上→下 (§2): 固定 19 字节 = 帧头 5 + 数据 12 + CRC16 2, data_length 必须为 12。
+#   上→下: 固定 24 字节 = 帧头 5 + 数据 17 + CRC16 2, data_length 必须为 17。
 #                本方向没有 cmd_id —— 帧头之后直接是数据段。
 #   下→上 (§4): 本脚本**只往下发, 不解析任何反馈** —— 收到什么直接丢掉,
 #                只是为了不让 tty 接收缓冲堆满。要看回传请用
@@ -76,13 +76,13 @@
 #   -y, --yes             跳过倒计时确认
 #   -h, --help            显示本帮助
 #
-# 帧格式 (上→下, 固定 19 字节):
-#   A5 | len=0C 00 | seq | crc8 | vx(f32) vy(f32) wz(f32) | crc16
-#   - len 字段 = 数据段字节数 = 12, 必须严格等于 12, 否则下位机整帧丢弃
-#     (即使 CRC 全对)。协议 §2.1 明确"只接受数据段长度为 12 的帧"。
+# 帧格式 (上→下, 固定 24 字节):
+#   A5 | len=11 00 | seq | crc8 | vx(f32) vy(f32) wz(f32) | passage_flag(u8) | yaw_delta(f32) | crc16
+#   - passage_flag: 0=普通/释放, 1=增量对齐, 2=保持过洞航向。
+#   - yaw_delta 仅 flag=1 有效，表示剩余有符号角差，单位 rad，逆时针为正。
 #   - 帧头 5 字节之后**直接**是数据段, 本方向没有 cmd_id, 不要插字节。
 #   - crc8 : CRC8_table, init 0xFF, 覆盖偏移 0-3, 放在偏移 4
-#   - crc16: wCRC_table, init 0xFFFF, 覆盖偏移 0-16 (17 字节), 小端放在 17-18
+#   - crc16: wCRC_table, init 0xFFFF, 覆盖偏移 0-21 (22 字节), 小端放在 22-23
 #   两张表逐字节取自 src/controller/srm27_nav_protocol/src/crc_func.c。
 #
 # 结果怎么读 (本脚本只看车动没动, 不读回传):
@@ -95,11 +95,11 @@
 #   注释掉了, 即接收回调从未注册 —— 那种情况下无论帧多正确车都不会动,
 #   必须先恢复该行并重新编译烧录 C 板。
 #
-# ✅ 一致性: 上位机 ROS 节点 src/controller/srm27_nav_protocol 发的也是同样的 19 字节帧
-#   (data_length=12)。两边的打包结果已逐字节比对一致, 且都等于协议 §5 的
+# ✅ 一致性: 上位机 ROS 节点 src/controller/srm27_nav_protocol 发的也是同样的 24 字节帧
+#   (data_length=17)。两边的打包结果已逐字节比对一致, 且都等于协议参考向量的
 #   三条参考向量 —— 所以"脚本能开车、ROS 节点也能开"。
 #   历史提醒: 该节点曾经多发一个 is_recovering 字节 (整帧 20 字节 / len=13),
-#   会被下位机静默丢弃; 现在 packet_typedef.hpp 里有 static_assert 钉死 19 字节,
+#   会被下位机静默丢弃; 现在 packet_typedef.hpp 里有 static_assert 钉死 24 字节,
 #   再往数据段里加字段会直接编译失败, 不会重演。
 #
 # 运行前记得先让底盘节点松开串口 (它独占该设备):
@@ -139,18 +139,20 @@ CRC16_TABLE = [int(CRC16_TABLE_HEX[i:i + 4], 16) for i in range(0, len(CRC16_TAB
 # 协议常量 (《SRM 校内赛导航通信协议》)
 # ---------------------------------------------------------------
 SOF = 0xA5
-DATA_LEN = 12                 # 上→下 数据段长度, 固定 12 (§2.1)
-FRAME_TOTAL = 19              # 上→下 整帧长度 = 5 + 12 + 2 (§2.1)
-CRC16_UPSTREAM_OFF = 17       # 上→下 crc16 偏移 = 5 + data_length (§2.1)
+DATA_LEN = 17                 # 上→下 数据段长度
+FRAME_TOTAL = 24              # 上→下 整帧长度 = 5 + 17 + 2
+CRC16_UPSTREAM_OFF = 22       # 上→下 crc16 偏移 = 5 + data_length
 
-# 协议 §5 参考向量 (seq = 0x01)
-REF_ZERO_FRAME = "A5 0C 00 01 26 00 00 00 00 00 00 00 00 00 00 00 00 18 9F"
+# 协议参考向量 (seq = 0x01)
+REF_ZERO_FRAME = "A5 11 00 01 7C 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 18 B7"
 REFERENCE_FRAMES = (
-    ("vx=1, vy=0, wz=0", 1.0, 0.0, 0.0,
-     "A5 0C 00 01 26 00 00 80 3F 00 00 00 00 00 00 00 00 6B A3"),
-    ("零速帧 vx=vy=wz=0", 0.0, 0.0, 0.0, REF_ZERO_FRAME),
-    ("vx=1, vy=-1, wz=3", 1.0, -1.0, 3.0,
-     "A5 0C 00 01 26 00 00 80 3F 00 00 80 BF 00 00 40 40 D3 96"),
+    ("普通 vx=1", 1.0, 0.0, 0.0, 0, 0.0,
+     "A5 11 00 01 7C 00 00 80 3F 00 00 00 00 00 00 00 00 00 00 00 00 00 E1 64"),
+    ("普通零速", 0.0, 0.0, 0.0, 0, 0.0, REF_ZERO_FRAME),
+    ("增量对齐 yaw=0.5", 0.0, 0.0, 0.0, 1, 0.5,
+     "A5 11 00 01 7C 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 3F 28 75"),
+    ("保持航向", 0.0, 0.0, 0.0, 2, 0.0,
+     "A5 11 00 01 7C 00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 90 A1"),
 )
 
 
@@ -190,22 +192,30 @@ def rebuild_tables():
     return table8, table16
 
 
-def build_frame(vx, vy, wz, seq):
-    """构造一帧 上→下 速度指令, 严格 19 字节 (协议 §2.1 / §2.3)。
+def build_frame(vx, vy, wz, seq, passage_flag=0, yaw_delta=0.0):
+    """构造一帧上→下速度与过洞指令，严格 24 字节。"""
 
-    布局: A5 | data_length=12 (u16 LE) | seq | crc8 | vx vy wz (f32 LE) | crc16
-    - 本方向没有 cmd_id, 帧头 5 字节之后直接是数据段。
-    - crc8  覆盖偏移 0-3; crc16 覆盖偏移 0-16, 不含自身。
+    if passage_flag not in (0, 1, 2):
+        raise ValueError("passage_flag 必须为 0、1 或 2")
+    if not math.isfinite(yaw_delta):
+        raise ValueError("yaw_delta 含 NaN/Inf")
+    if passage_flag == 1 and abs(yaw_delta) > math.pi:
+        raise ValueError("增量对齐 yaw_delta 范围必须在 [-pi, pi] rad")
+    if passage_flag != 1:
+        yaw_delta = 0.0
+
+    """布局为 A5 | data_length=17 | seq | crc8 | vx/vy/wz | passage_flag |
+    yaw_delta | crc16。本方向没有 cmd_id，CRC16 覆盖前 22 字节。
     """
     if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(wz)):
         raise ValueError("vx/vy/wz 含 NaN/Inf, 协议 §6.4 禁止发送")
-    body = struct.pack("<fff", float(vx), float(vy), float(wz))
-    assert len(body) == DATA_LEN, "数据段必须严格 12 字节"
+    body = struct.pack("<fffBf", float(vx), float(vy), float(wz), passage_flag, float(yaw_delta))
+    assert len(body) == DATA_LEN, "数据段必须严格 17 字节"
     header = struct.pack("<BH", SOF, len(body)) + bytes([seq & 0xFF])
     header += bytes([crc8(header)])                       # CRC8 覆盖帧头前 4 字节
     packet = header + body
-    assert len(packet) == CRC16_UPSTREAM_OFF, "帧头+数据段必须 17 字节"
-    return packet + struct.pack("<H", crc16(packet))      # CRC16 覆盖前 17 字节
+    assert len(packet) == CRC16_UPSTREAM_OFF, "帧头+数据段必须 22 字节"
+    return packet + struct.pack("<H", crc16(packet))      # CRC16 覆盖前 22 字节
 
 
 def hexs(data):
@@ -217,7 +227,7 @@ def hexs(data):
 # 协议自检 (协议 §2.2 自检值 + §5 参考向量)
 # ---------------------------------------------------------------
 def self_test(verbose=True):
-    """核对 CRC 自检值、三条 19 字节参考向量、以及反馈帧解析。返回是否全部通过。"""
+    """核对 CRC 自检值、24 字节上行参考向量、以及反馈帧解析。返回是否全部通过。"""
     failures = []
     lines = []
 
@@ -244,8 +254,8 @@ def self_test(verbose=True):
     if got16 != 0x6F91:
         failures.append("CRC16 自检值不符")
 
-    for label, vx, vy, wz, expect in REFERENCE_FRAMES:
-        frame = build_frame(vx, vy, wz, 1)                # 协议参考向量 seq=1
+    for label, vx, vy, wz, flag, yaw_delta, expect in REFERENCE_FRAMES:
+        frame = build_frame(vx, vy, wz, 1, flag, yaw_delta)
         ok = hexs(frame) == expect
         lines.append(f"  {label:<20} {hexs(frame)}  {'✓' if ok else '✗'}")
         if not ok:
@@ -493,6 +503,10 @@ def main():
     parser.add_argument("--vx", type=float, default=None)
     parser.add_argument("--vy", type=float, default=None)
     parser.add_argument("--wz", type=float, default=None)
+    parser.add_argument("--passage-flag", type=int, choices=(0, 1, 2), default=0,
+                        help="0=普通/释放, 1=增量对齐, 2=保持航向")
+    parser.add_argument("--yaw-delta", type=float, default=0.0,
+                        help="flag=1 时的剩余有符号角差, rad")
     parser.add_argument("--duration", type=float, default=2.0)
     parser.add_argument("--rate", type=float, default=100.0,
                         help="发送频率, 协议 §6.1 推荐 100 Hz (默认)")
@@ -562,6 +576,10 @@ def main():
     vx, vy, wz, dir_label = resolve_command(args)
     limit = None if args.max_speed is None else abs(args.max_speed)
     vx, vy, wz = clamp_or_die(vx, vy, wz, limit)
+    try:
+        move_frame = build_frame(vx, vy, wz, 1, args.passage_flag, args.yaw_delta)
+    except ValueError as error:
+        raise SystemExit(f"[错误] {error}") from error
 
     period = 1.0 / max(args.rate, 0.1)
 
@@ -574,17 +592,16 @@ def main():
     print(f"  时长      : {args.duration} s @ {args.rate} Hz   限幅 "
           f"{'关闭(原样下发)' if limit is None else format(limit, '.4f')}")
     print(f"  帧格式    : {FRAME_TOTAL} 字节, A5 | len={DATA_LEN:02X} 00 | seq | crc8 | "
-          f"vx vy wz | crc16   (协议 §2.1)")
+          f"vx vy wz | passage_flag={args.passage_flag} | yaw_delta={args.yaw_delta:+.4f} | crc16")
     if limit is None and max(abs(vx), abs(vy), abs(wz)) > 0.2:
         print("  ⚠ 无限幅  : 本次指令超过协议 §3.3 的起步建议 0.2, 且脚本/下位机都没有斜坡,")
         print("              轮子离地或留人守急停; 末尾若被 kill -9, 车会保持该速度。")
     if wz != 0.0:
         print("  注意      : 协议 §3.2 说 wz 目前被下位机忽略, 不产生转向。")
     zero_frame = build_frame(0.0, 0.0, 0.0, 1)
-    move_frame = build_frame(vx, vy, wz, 1)
     print(f"  零速帧    : {hexs(zero_frame)}")
     print(f"  运动帧    : {hexs(move_frame)}")
-    print(f"  零速帧核验: {'✓ 与协议 §5 参考向量逐字节一致' if hexs(zero_frame) == REF_ZERO_FRAME else '✗ 与协议不一致!'}")
+    print(f"  零速帧核验: {'✓ 与协议参考向量逐字节一致' if hexs(zero_frame) == REF_ZERO_FRAME else '✗ 与协议不一致!'}")
     print("  方向提示  : 协议 §3.2 存在 90° 轴向交叉 (vx→底盘 y, vy 取负→底盘 x),")
     print("              上面的 forward/right 描述的是协议字段, 实际运动方向需逐轴实测。")
     print("=" * 62)
@@ -683,7 +700,7 @@ def main():
 
     print("\n" + "=" * 62)
     print(f" 共发送 {sent} 帧 (最后 {max(args.hold_zero, 0.5):.1f} s 为零速)")
-    print(f" 上→下 每帧 {FRAME_TOTAL} 字节, 数据段 12 字节, @ {args.rate} Hz (协议 §2.1 / §6.1)")
+    print(f" 上→下 每帧 {FRAME_TOTAL} 字节, 数据段 {DATA_LEN} 字节, @ {args.rate} Hz")
     print(" 下→上: 不解析 (本脚本只往下发; 要看回传用 test_chassis_speed_feedback.py)")
     print("=" * 62)
     print(" 结果判读:")

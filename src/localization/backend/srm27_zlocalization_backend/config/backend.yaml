@@ -70,7 +70,7 @@ common:
   # 全局地图坐标系名称。
   map_frame: map
   # 后端维护调度周期，单位为秒。
-  maintenance_period: 0.2
+  maintenance_period: 0.05
 prior_map:
   # 是否加载并冻结不可变先验地图；入口 --zloc-prior 显式开启。
   enabled: false
@@ -106,8 +106,9 @@ trajectory:
 registration:
   # 共享点到面配准的输入体素边长，单位为米。
   voxel_resolution: 0.4
-  # 每个配准层允许的最大求解迭代次数。
-  max_iterations: 16
+  # 每层求解预算。稀疏低墙的法向对应会反复更新，16 次耗尽时仍可能未收敛。
+  # 保持原收敛判据，易配准场景仍按步长提前退出。
+  max_iterations: 32
   # 点到目标平面锚点的最大对应距离，单位为米。
   max_correspondence_distance: 1.0
   # 平面邻域最远点允许的最大距离，单位为米；0 表示不限制。
@@ -201,6 +202,8 @@ recovery:
     max_rotation_deg: 0.0
   # 初始化阶段允许的最大描述子距离；0 表示不设门。
   initial_max_descriptor_distance: 0.8
+  # 无位置先验的首次描述子定位额外 RMSE 上限，米。0 仅使用 registration.max_rmse。
+  initial_descriptor_max_rmse: 0.0
   # SUSPECT/LOST 恢复允许的最大描述子距离；0 表示不设门。
   descriptor_distance_limit: 0.8
   # 无可信航向时一周内均匀生成的 yaw 假设数量。
@@ -221,6 +224,11 @@ recovery:
   suspect_failures_before_lost: 3
   # LOST 状态是否持续自动尝试全局恢复。
   automatic_when_lost: true
+  # 0 沿用原恢复策略。启用后，自动 SUSPECT/LOST 恢复至少需要 3 个独立窗口。
+  # 仅有先验地图、可信历史且非人工请求时生效，不改变单次闸和累计闸的上限。
+  confirmation_frames: 0
+  confirmation_max_rmse: 0.08
+  confirmation_min_support: 0.60
 correction_anchor:
   # ★ 本工作区新增：map→odom 的**累计**修正预算。
   #

@@ -19,7 +19,7 @@ namespace srm27_behavior
 
 PublishGimbalAbsolute::PublishGimbalAbsolute(
   const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
-: RosTopicPubStatefulActionNode(name, config, params)
+: GimbalPublisher(name, config, params)
 {
 }
 

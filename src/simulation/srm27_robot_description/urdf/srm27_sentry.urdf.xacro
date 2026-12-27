@@ -1,13 +1,11 @@
 <?xml version="1.0"?>
 <!--
   ============================================================================
-  srm27_sentry.urdf.xacro —— SRM 哨兵**唯一**车体模型（所有链路共用这一份）
+  srm27_sentry.urdf.xacro —— SRM 哨兵共享结构模板（所有链路共用这一份）
   ============================================================================
 
-  几何数值全部取自 SRM全向轮哨兵.STEP 的 CAD 实测。数值的**权威来源**是
-  config/srm27_sentry_geometry.yaml（仿真 SDF 由它生成）；
-  两者的数值一致性由 test/test_model_builder.py 的一致性用例强制保证 ——
-  改尺寸必须两处一起改，否则测试会直接失败。
+  启动时由所选几何 YAML 注入尺寸与外参。legacy 对应 srm27_sentry_geometry.yaml，
+  cos 对应 srm27_sentry_cos_geometry.yaml；裸展开默认值仅兼容老哨兵实车。
 
   谁在用这一份:
     · 实车建图   real_mapping_launch.py
@@ -146,6 +144,7 @@
   <xacro:arg name="chassis_collision_mesh" default=""/>
   <xacro:arg name="yaw_origin_xyz"    default=""/>
   <xacro:arg name="yaw_box_size"      default=""/>
+  <xacro:arg name="yaw_collision_enabled" default="true"/>
   <xacro:arg name="yaw_box_center"    default="0 0 0"/>
   <xacro:arg name="yaw_radius"        default="0.150"/>
   <xacro:arg name="yaw_length"        default="0.110"/>
@@ -521,18 +520,18 @@
           <material name="yaw_yellow"><color rgba="0.95 0.80 0.25 0.45"/></material>
         </visual>
       </xacro:unless>
-      <xacro:if value="${bool('$(arg yaw_box_size)')}">
+      <xacro:if value="${'$(arg yaw_collision_enabled)' == 'true' and bool('$(arg yaw_box_size)')}">
         <collision>
           <origin xyz="$(arg yaw_box_center)" rpy="0 0 0"/>
           <geometry><box size="$(arg yaw_box_size)"/></geometry>
         </collision>
       </xacro:if>
-      <xacro:unless value="${bool('$(arg yaw_box_size)')}">
+      <xacro:if value="${'$(arg yaw_collision_enabled)' == 'true' and not bool('$(arg yaw_box_size)')}">
         <collision>
           <origin xyz="0 0 ${yaw_length/2}" rpy="0 0 0"/>
           <geometry><cylinder radius="${yaw_radius}" length="${yaw_length}"/></geometry>
         </collision>
-      </xacro:unless>
+      </xacro:if>
       <!-- 旋转标记不在这里，见下面单独的 gimbal_mark link（同 chassis_mark 的理由） -->
     </xacro:if>
   </link>

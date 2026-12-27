@@ -39,6 +39,10 @@ struct RelocalizationPositionPrior {
     double search_radius = 0.0;
     /// 位置检索保留的先验关键帧数量上限。
     int max_candidates = 0;
+    /// 冻结后的局部重捕获。除当前预测外还从邻近关键帧位置出发，限制航向偏差。
+    double local_rotation_limit_rad = 0.0;
+    /// 后续独立窗口只需复核上一帧的局部解，失败后重新召回全部假设。
+    bool verify_local_seed = false;
 };
 
 /// 单次重定位的输入快照；引用的数据须在检索期间有效。

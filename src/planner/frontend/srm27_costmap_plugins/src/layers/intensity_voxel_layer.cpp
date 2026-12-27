@@ -100,6 +100,7 @@ void IntensityVoxelLayer::onInitialize()
   }
 
   // 残影保持：0（默认）＝旧语义（每周期重建、无记忆）；> 0 ＝超过该时长未再被观测才擦除。
+  retain_point_bounds_ = read_parameter("retain_point_bounds", false);
   hold_time_ = read_parameter("hold_time", 0.0);
   const auto hold_max_cells = read_parameter("hold_max_cells", 200000);
   if (!std::isfinite(hold_time_) || hold_time_ < 0.0) {
@@ -155,6 +156,7 @@ void IntensityVoxelLayer::matchSize()
     std::abs(hold_resolution_ - resolution_) > 1.0e-12)
   {
     last_seen_.clear();
+    held_bounds_.clear();
     cell_offset_x_ = 0;
     cell_offset_y_ = 0;
     hold_size_x_ = size_x_;
@@ -166,6 +168,7 @@ void IntensityVoxelLayer::matchSize()
 void IntensityVoxelLayer::reset()
 {
   ObstacleLayer::reset();
+  last_observation_time_ = 0.0;
   // Nav2 脱困会重置整个代价地图，即使图层声明不可清除也会进入这里。
   // 感知缓存仍按观测时限过期，避免脱困结束后抢在下一帧点云前驶向同一障碍。
 }
@@ -187,6 +190,7 @@ void IntensityVoxelLayer::enforceHoldCap()
     hold_cap_warned_ = true;
   }
   last_seen_.clear();
+  held_bounds_.clear();
 }
 
 std::uint64_t IntensityVoxelLayer::cellKey(long _ix, long _iy)
@@ -226,6 +230,7 @@ bool IntensityVoxelLayer::pointInFootprint(
 
 void IntensityVoxelLayer::resetMaps()
 {
+  observed_bounds_.clear();
   ObstacleLayer::resetMaps();
   // This layer publishes a binary obstacle map. The base Costmap2D reset uses
   // its default value (often NO_INFORMATION), which would leave stale or
@@ -270,8 +275,10 @@ void IntensityVoxelLayer::updateBounds(
   const bool keep_history = hold_time_ > 0.0 && costmap_ != nullptr;
   if (!keep_history) {
     last_seen_.clear();
+    held_bounds_.clear();
   } else if (std::abs(hold_resolution_ - resolution_) > 1.0e-12) {
     last_seen_.clear();
+    held_bounds_.clear();
     hold_resolution_ = resolution_;
   }
 
@@ -287,6 +294,16 @@ void IntensityVoxelLayer::updateBounds(
   bool current = true;
   std::vector<Observation> observations;
   current = getMarkingObservations(observations) && current;
+  for (const auto & obs : observations) {
+    if (obs.cloud_) {
+      // updateBounds() runs on the costmap timer, which is not synchronized with
+      // the point-cloud callback. Keep the newest valid stamp across empty ticks.
+      // The passage controller applies a strict age limit, so a stopped sensor
+      // still causes a safe hold once this retained stamp expires.
+      last_observation_time_ = std::max(
+        last_observation_time_, rclcpp::Time(obs.cloud_->header.stamp).seconds());
+    }
+  }
 
   // update the global current status
   current_ = current;
@@ -363,6 +380,14 @@ void IntensityVoxelLayer::updateBounds(
       }
 
       // 判定收紧：同一格至少命中 min_obstacle_points 个点才标致命格（默认 1 = 旧行为）。
+      if (retain_point_bounds_) {
+        auto & bounds = observed_bounds_.try_emplace(
+          getIndex(mx, my), std::array<double, 4>{px, py, px, py}).first->second;
+        bounds[0] = std::min(bounds[0], px);
+        bounds[1] = std::min(bounds[1], py);
+        bounds[2] = std::max(bounds[2], px);
+        bounds[3] = std::max(bounds[3], py);
+      }
       bool mark = false;
       if (min_obstacle_points_ <= 1) {
         mark = voxel_grid_.markVoxelInMap(mx, my, mz, mark_threshold_);
@@ -388,8 +413,12 @@ void IntensityVoxelLayer::updateBounds(
           }
           if (!in_footprint) {
             // 记"世界格"，而不是图层格：滚动窗口移动后图层格会整体平移。
-            last_seen_[cellKey(cell_offset_x_ + static_cast<long>(mx),
-                               cell_offset_y_ + static_cast<long>(my))] = now;
+            const auto key = cellKey(cell_offset_x_ + static_cast<long>(mx),
+                                     cell_offset_y_ + static_cast<long>(my));
+            last_seen_[key] = now;
+            if (retain_point_bounds_) {
+              held_bounds_[key] = observed_bounds_.at(getIndex(mx, my));
+            }
           }
         }
       }
@@ -400,6 +429,7 @@ void IntensityVoxelLayer::updateBounds(
     // 1) 超过 hold_time 没再被观测到的格作废（这就是"残影"的寿命）。
     for (auto it = last_seen_.begin(); it != last_seen_.end();) {
       if (now < it->second || now - it->second > hold_time_) {
+        held_bounds_.erase(it->first);
         it = last_seen_.erase(it);
       } else {
         ++it;
@@ -426,6 +456,17 @@ void IntensityVoxelLayer::updateBounds(
       }
       costmap_[getIndex(static_cast<unsigned int>(mx), static_cast<unsigned int>(my))] =
         LETHAL_OBSTACLE;
+      const auto bounds = held_bounds_.find(entry.first);
+      if (bounds != held_bounds_.end()) {
+        const auto index = getIndex(static_cast<unsigned int>(mx), static_cast<unsigned int>(my));
+        auto [it, inserted] = observed_bounds_.try_emplace(index, bounds->second);
+        if (!inserted) {
+          for (int k = 0; k < 4; ++k) {
+            it->second[k] = k < 2 ? std::min(it->second[k], bounds->second[k]) :
+                                   std::max(it->second[k], bounds->second[k]);
+          }
+        }
+      }
       touch(wx, wy, &current_min_x, &current_min_y, &current_max_x, &current_max_y);
     }
 

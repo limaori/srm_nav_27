@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -18,6 +19,11 @@ namespace zlio::ros {
 class InputQueue {
 public:
     using Event = std::variant<Imu, Scan>;
+    struct QueuedEvent {
+        Event value;
+        std::chrono::steady_clock::time_point enqueued;
+        std::size_t pending = 0;
+    };
     enum class CloseMode { Drain, Cancel };
 
     /// 在作用域内持有一次输入准入，退出时自动归还在途计数。
@@ -48,7 +54,7 @@ public:
     /// 接收已获准回调产生的事件；超出容量时抛出异常。
     void push(Event event);
     /// 取得下一事件；正常排空完成或失败取消后返回空值。
-    std::optional<Event> take();
+    std::optional<QueuedEvent> take();
     /// 等待在途回调结束并释放剩余事件，调用前应先关闭准入。
     void finish();
 
@@ -62,7 +68,7 @@ private:
     const std::size_t maximum_events_, maximum_points_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    std::deque<Event> events_;
+    std::deque<QueuedEvent> events_;
     State state_ = State::Open;
     std::size_t active_inputs_ = 0, queued_points_ = 0;
 };

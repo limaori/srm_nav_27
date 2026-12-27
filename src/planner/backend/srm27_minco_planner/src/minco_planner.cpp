@@ -22,8 +22,12 @@
 
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "srm27_minco_core/kinematics.hpp"
+#include "srm27_minco_pipeline/local_path.hpp"
 #include "tf2/exceptions.h"
 #include "tf2/time.h"
+#include "tf2/utils.h"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 namespace srm27_minco_planner
 {
@@ -92,6 +96,8 @@ void MincoPlanner::configure(
   }
 
   srm27_map_adapter::CostmapConfig costmap_config;
+  // 与控制器保持同一障碍语义：机器人半径由 ESDF footprint offset 计入，
+  // 这里只把致命原始障碍作为距离场种子，避免 253 膨胀带封死过洞中心线。
   costmap_config.occupied_cost_threshold = 253;
   if (!costmap_adapter_.configure(costmap_ros_, costmap_config, &reason)) {
     throw std::runtime_error("MincoPlanner: costmap adapter: " + reason);
@@ -135,6 +141,7 @@ void MincoPlanner::loadParameters()
   declare("follow_path_topic", std::string(""));
   declare("smooth_path_topic", smoothed_topic_);
   declare("odom_topic", odom_topic_);
+  declare("velocity_field_topic", velocity_field_topic_);
   declare("trajectory_topic", trajectory_topic_);
   declare("path_topic", path_topic_);
   declare("diagnostics_topic", diagnostics_topic_);
@@ -142,6 +149,7 @@ void MincoPlanner::loadParameters()
   declare("planning_horizon", 3.0);
   declare("path_centering_max_displacement", 0.01);
   declare("validity_window", 1.0);
+  declare("esdf_crop_margin", 0.0);
   declare("terminal_reached_radius", 0.20);
   declare("goal_change_tolerance", 0.10);
   declare("diagnostics_period", 0.5);
@@ -190,6 +198,7 @@ void MincoPlanner::loadParameters()
   declare("safety.robot_radius", 0.33);
   declare("safety.clearance_margin", 0.05);
   declare("safety.unknown_is_obstacle", true);
+  declare("safety.use_center_space_costmap", false);
   declare("safety.braking_deceleration", 0.0);
   declare("safety.reaction_latency", 0.0);
 
@@ -204,6 +213,7 @@ void MincoPlanner::loadParameters()
   get("follow_path_topic", follow_path_topic_);
   get("smooth_path_topic", smoothed_topic_);
   get("odom_topic", odom_topic_);
+  get("velocity_field_topic", velocity_field_topic_);
   get("trajectory_topic", trajectory_topic_);
   get("path_topic", path_topic_);
   get("diagnostics_topic", diagnostics_topic_);
@@ -211,6 +221,7 @@ void MincoPlanner::loadParameters()
   get("planning_horizon", planning_horizon_);
   get("path_centering_max_displacement", path_centering_max_displacement_);
   get("validity_window", validity_window_);
+  get("esdf_crop_margin", esdf_crop_margin_);
   get("terminal_reached_radius", terminal_reached_radius_);
   get("goal_change_tolerance", goal_change_tolerance_);
   get("diagnostics_period", diagnostics_period_);
@@ -258,6 +269,10 @@ void MincoPlanner::loadParameters()
   get("safety.robot_radius", minco_config_.robot_radius);
   get("safety.clearance_margin", minco_config_.clearance_margin);
   get("safety.unknown_is_obstacle", esdf_config_.unknown_is_seed);
+  bool use_center_space_costmap = false;
+  get("safety.use_center_space_costmap", use_center_space_costmap);
+  esdf_footprint_offset_ =
+    use_center_space_costmap ? minco_config_.robot_radius + minco_config_.clearance_margin : 0.0;
 
   double braking = 0.0;
   double reaction = 0.0;
@@ -299,8 +314,14 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
   if (!(opt_frequency_ > 0.0) || !std::isfinite(opt_frequency_)) {
     return fail("opt_frequency must be positive");
   }
+  if (!(state_timeout_ > 0.0) || !std::isfinite(state_timeout_)) {
+    return fail("state_timeout must be positive");
+  }
   if (!(planning_horizon_ > 0.0) || !std::isfinite(planning_horizon_)) {
     return fail("planning_horizon must be positive");
+  }
+  if (!std::isfinite(esdf_crop_margin_) || esdf_crop_margin_ < 0.0) {
+    return fail("esdf_crop_margin must be finite and nonnegative");
   }
   if (!limits_.valid()) {
     return fail("limits.* must be finite and positive");
@@ -317,6 +338,7 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
 
 void MincoPlanner::activate()
 {
+  path_progress_.reset();
   auto node = node_.lock();
   if (!node) {
     return;
@@ -355,13 +377,20 @@ void MincoPlanner::activate()
         }
         std::lock_guard<std::mutex> lock(mutex_);
         const double now = steadyNow();
-        if (!follow_path_request_ || request->goal_epoch != follow_path_request_->goal_epoch ||
-          now - follow_path_received_ > state_timeout_)
+        const bool new_goal = !follow_path_request_ ||
+          request->goal_epoch != follow_path_request_->goal_epoch ||
+          now - follow_path_received_ > state_timeout_;
+        const bool changed = new_goal || request->path_version != follow_path_request_->path_version;
+        if (new_goal)
         {
           has_warm_start_ = false;
         }
         follow_path_received_ = now;
         follow_path_request_ = std::move(request);
+        if (changed) {
+          plan_pending_ = true;
+          plan_ready_.notify_one();
+        }
       });
   }
   odom_sub_ = node->create_subscription<nav_msgs::msg::Odometry>(
@@ -372,6 +401,22 @@ void MincoPlanner::activate()
       has_odom_ = true;
     });
 
+  if (!velocity_field_topic_.empty()) {
+    field_sub_ = node->create_subscription<Field>(
+      velocity_field_topic_, 1, [this](Field::ConstSharedPtr field) {
+        if (field->header.frame_id != output_frame_) {return;}
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (field_ && field->epoch == field_->epoch &&
+          rclcpp::Time(field->header.stamp) <= rclcpp::Time(field_->header.stamp))
+        {
+          return;
+        }
+        if (field_ && field_->epoch != field->epoch) {
+          has_warm_start_ = false;
+        }
+        field_ = std::move(field);
+      });
+  }
   yastar_.activate();
   active_.store(true);
   running_.store(true);
@@ -398,10 +443,16 @@ void MincoPlanner::deactivate()
   smoothed_sub_.reset();
   follow_path_sub_.reset();
   odom_sub_.reset();
+  field_sub_.reset();
   std::lock_guard<std::mutex> lock(mutex_);
+  field_.reset();
   follow_path_request_.reset();
+  plan_pending_ = false;
+  esdf_.reset();
   has_goal_ = false;
   has_odom_ = false;
+  last_odom_stamp_ = 0.0;
+  odom_velocity_.setZero();
   has_warm_start_ = false;
 }
 
@@ -410,6 +461,7 @@ void MincoPlanner::cleanup()
   stopLoop();
   active_.store(false);
   yastar_.cleanup();
+  esdf_.reset();
   costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
   costmap_ros_.reset();
   tf_.reset();
@@ -418,7 +470,11 @@ void MincoPlanner::cleanup()
 
 void MincoPlanner::stopLoop()
 {
-  running_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_.store(false);
+  }
+  plan_ready_.notify_one();
   if (loop_.joinable()) {
     loop_.join();
   }
@@ -449,6 +505,10 @@ nav_msgs::msg::Path MincoPlanner::createPlan(
   latest_plan_ = plan;
   latest_plan_stamp_ = rclcpp::Time(plan.header.stamp).seconds();
   ++path_version_;
+  if (new_goal) {
+    plan_pending_ = true;
+    plan_ready_.notify_one();
+  }
   return plan;
 }
 
@@ -469,88 +529,103 @@ std::vector<Eigen::Vector2d> MincoPlanner::selectInputPath(std::uint64_t & _path
   return pathToPoints(latest_plan_);
 }
 
-bool MincoPlanner::updateOdometryVelocity()
-{
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!has_odom_) {
-    return false;
-  }
-  const double stamp = rclcpp::Time(last_odom_.header.stamp).seconds();
-  const double age = clock_->now().seconds() - stamp;
-  if (stamp <= 0.0 || age < 0.0 || age > state_timeout_) {
-    last_odom_stamp_ = 0.0;
-    odom_velocity_.setZero();
-    return false;
-  }
-  const Eigen::Vector2d position(
-    last_odom_.pose.pose.position.x, last_odom_.pose.pose.position.y);
-  if (last_odom_stamp_ > 0.0 && stamp > last_odom_stamp_) {
-    const double dt = stamp - last_odom_stamp_;
-    Eigen::Vector2d velocity = (position - previous_odom_position_) / dt;
-    // 里程计速度在 odom 系，旋到 map 系（map->odom 只有旋转影响方向）。
-    try {
-      const auto tf_map_odom = tf_->lookupTransform(
-        map_frame_, output_frame_, tf2::TimePointZero, tf2::durationFromSec(0.1));
-      const double yaw = std::atan2(
-        2.0 * (tf_map_odom.transform.rotation.w * tf_map_odom.transform.rotation.z +
-               tf_map_odom.transform.rotation.x * tf_map_odom.transform.rotation.y),
-        1.0 - 2.0 * (tf_map_odom.transform.rotation.y * tf_map_odom.transform.rotation.y +
-                     tf_map_odom.transform.rotation.z * tf_map_odom.transform.rotation.z));
-      const Eigen::Vector2d rotated(
-        std::cos(yaw) * velocity.x() - std::sin(yaw) * velocity.y(),
-        std::sin(yaw) * velocity.x() + std::cos(yaw) * velocity.y());
-      odom_velocity_ = rotated;
-    } catch (const tf2::TransformException &) {
-      return false;
-    }
-  }
-  previous_odom_position_ = position;
-  last_odom_stamp_ = stamp;
-  return true;
-}
-
-bool MincoPlanner::currentState(srm27_minco_core::State2D & _state, std::string * _reason)
+bool MincoPlanner::currentState(
+  srm27_minco_core::State2D & _state, Eigen::Isometry2d & _map_from_odom,
+  std::string * _reason)
 {
   const auto fail = [&_reason](const std::string & _message) {
-    if (_reason != nullptr) {
-      *_reason = _message;
+      if (_reason != nullptr) {
+        *_reason = _message;
+      }
+      return false;
+    };
+  nav_msgs::msg::Odometry odom;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!has_odom_) {
+      return fail("no odometry received");
     }
-    return false;
-  };
-  geometry_msgs::msg::TransformStamped map_base;
+    odom = last_odom_;
+  }
+  const double stamp = rclcpp::Time(odom.header.stamp).seconds();
+  const double now = clock_->now().seconds();
+  if (stamp <= 0.0 || stamp > now || now - stamp > state_timeout_) {
+    last_odom_stamp_ = 0.0;
+    return fail("invalid or stale odometry stamp");
+  }
+  if (odom.header.frame_id != output_frame_) {
+    return fail("unexpected odometry frame: " + odom.header.frame_id);
+  }
+
+  // 与控制器使用同一里程计。不要取 map->base 的最新公共时间，再把旧位置
+  // 与新速度拼成一帧：TF 停更时会连续从已经走过的弯前生成轨迹。
+  const auto & pose = odom.pose.pose;
+  const Eigen::Vector2d position(pose.position.x, pose.position.y);
+  if (!position.allFinite()) {
+    return fail("non-finite odometry position");
+  }
+  Eigen::Vector2d base_position = position;
+  double yaw = tf2::getYaw(pose.orientation);
+  double sample_stamp = stamp;
+  double correction_yaw = 0.0;
   try {
-    map_base = tf_->lookupTransform(
-      map_frame_, base_frame_, tf2::TimePointZero,
-      tf2::durationFromSec(std::max(0.05, state_timeout_)));
+    const auto correction = tf_->lookupTransform(map_frame_, output_frame_, tf2::TimePointZero);
+    const double correction_stamp = rclcpp::Time(correction.header.stamp).seconds();
+    // 仿真真值的 map->odom 是静态变换（时间戳为零）。动态定位不可无限沿用。
+    if (correction_stamp != 0.0 && std::abs(now - correction_stamp) > state_timeout_) {
+      return fail("stale map-to-odometry transform");
+    }
+    const auto & offset = correction.transform.translation;
+    correction_yaw = tf2::getYaw(correction.transform.rotation);
+    _map_from_odom.setIdentity();
+    _map_from_odom.linear() = Eigen::Rotation2Dd(correction_yaw).toRotationMatrix();
+    _map_from_odom.translation() = Eigen::Vector2d(offset.x, offset.y);
+    if (odom.child_frame_id != base_frame_) {
+      // 非同一参考点时不能把传感器位置当成车体位置，只接受新鲜的车体 TF。
+      const auto base = tf_->lookupTransform(output_frame_, base_frame_, tf2::TimePointZero);
+      const double tf_stamp = rclcpp::Time(base.header.stamp).seconds();
+      if (tf_stamp <= 0.0 || tf_stamp > now || now - tf_stamp > state_timeout_) {
+        return fail("invalid or stale base transform");
+      }
+      sample_stamp = std::min(stamp, tf_stamp);
+      base_position = {base.transform.translation.x, base.transform.translation.y};
+      yaw = tf2::getYaw(base.transform.rotation);
+    }
   } catch (const tf2::TransformException & exception) {
     return fail(std::string("tf ") + exception.what());
   }
-
-  const auto & q = map_base.transform.rotation;
-  const double yaw = std::atan2(
-    2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-
-  if (!updateOdometryVelocity()) {
-    return fail("odometry is not available");
+  if (!std::isfinite(yaw) || !base_position.allFinite() || !_map_from_odom.matrix().allFinite()) {
+    return fail("non-finite planning pose");
   }
 
+  // 在 odom 系做差分，定位修正的跳变不应产生虚假车速。缓存仅由规划线程写。
+  const double dt = stamp - last_odom_stamp_;
+  if (last_odom_stamp_ <= 0.0 || dt < 0.0 || dt > state_timeout_) {
+    odom_velocity_.setZero();
+  } else if (dt > 0.0) {
+    odom_velocity_ = (position - previous_odom_position_) / dt;
+  }
+  previous_odom_position_ = position;
+  last_odom_stamp_ = stamp;
+
+  const Eigen::Vector2d map_position = _map_from_odom * base_position;
   _state.valid = true;
-  _state.x = map_base.transform.translation.x;
-  _state.y = map_base.transform.translation.y;
-  _state.velocity = odom_velocity_;
-  _state.yaw = yaw;
+  _state.x = map_position.x();
+  _state.y = map_position.y();
+  _state.velocity = _map_from_odom.linear() * odom_velocity_;
+  _state.yaw = srm27_minco_core::normalizeAngle(yaw + correction_yaw);
   _state.omega = 0.0;
   _state.acceleration_valid = false;
-  _state.sample_stamp = clock_->now().seconds();
+  _state.sample_stamp = sample_stamp;
   _state.received_stamp = steadyNow();
-  _state.source = "tf+odom";
+  _state.source = odom.child_frame_id == base_frame_ ? "odom+map_tf" : "tf+odom";
   return true;
 }
 
 void MincoPlanner::publishTrajectory(
   const srm27_minco_core::Trajectory2D & _trajectory,
   const srm27_minco_core::VersionSet & _versions, double _stamp, double _terminal_speed,
-  const std::string & _terminal_reason)
+  const std::string & _terminal_reason, const Eigen::Isometry2d & _map_from_odom)
 {
   // 1) 采样（规划系 = map）。
   std::vector<double> times;
@@ -566,24 +641,10 @@ void MincoPlanner::publishTrajectory(
   positions.push_back(_trajectory.endPosition());
   velocities.push_back(_trajectory.endVelocity());
 
-  // 2) map -> odom（控制器只认 odom 系的轨迹，契约不变）。
-  Eigen::Vector2d translation = Eigen::Vector2d::Zero();
-  double yaw = 0.0;
-  try {
-    const auto tf_out = tf_->lookupTransform(output_frame_, map_frame_, tf2::TimePointZero);
-    const auto & q = tf_out.transform.rotation;
-    yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-    translation = Eigen::Vector2d(tf_out.transform.translation.x, tf_out.transform.translation.y);
-  } catch (const tf2::TransformException & exception) {
-    RCLCPP_WARN_THROTTLE(
-      node_.lock()->get_logger(), *clock_, 2000,
-      "MincoPlanner: 拿不到 %s->%s，轨迹不发布: %s", map_frame_.c_str(), output_frame_.c_str(),
-      exception.what());
-    return;
-  }
-  const double c = std::cos(yaw);
-  const double s = std::sin(yaw);
-  const Eigen::Matrix2d rotation = (Eigen::Matrix2d() << c, -s, s, c).finished();
+  // 2) 用本次取状态时的同一份定位修正反变换，避免优化期间 TF 更新平移整条轨迹。
+  const Eigen::Isometry2d odom_from_map = _map_from_odom.inverse();
+  const Eigen::Matrix2d rotation = odom_from_map.linear();
+  const Eigen::Vector2d translation = odom_from_map.translation();
 
   srm27_minco_interfaces::msg::MincoTrajectory message;
   message.header.stamp = rclcpp::Time(static_cast<int64_t>(_stamp * 1e9), clock_->get_clock_type());
@@ -649,18 +710,22 @@ void MincoPlanner::publishTrajectory(
 
 void MincoPlanner::runLoop()
 {
-  const double period = 1.0 / std::max(1.0, opt_frequency_);
-  double next = steadyNow();
+  using Clock = std::chrono::steady_clock;
+  const auto period = std::chrono::duration<double>(1.0 / std::max(1.0, opt_frequency_));
+  auto next = Clock::now();
+  std::unique_lock<std::mutex> lock(mutex_);
   while (running_.load()) {
-    next += period;
-    tick();
-    const double now = steadyNow();
-    const double sleep_for = next - now;
-    if (sleep_for > 0.0) {
-      std::this_thread::sleep_for(std::chrono::duration<double>(sleep_for));
-    } else {
-      next = now;  // 落后太多就重新对齐，避免补偿式狂跑
+    plan_ready_.wait_until(lock, next, [this] {return plan_pending_ || !running_.load();});
+    if (!running_.load()) {
+      break;
     }
+    plan_pending_ = false;
+    const auto began = Clock::now();
+    lock.unlock();
+    tick();
+    next = std::max(Clock::now(), began +
+        std::chrono::duration_cast<Clock::duration>(period));
+    lock.lock();
   }
 }
 
@@ -699,13 +764,23 @@ void MincoPlanner::tick()
   const double begin = steadyNow();
   std::string reason;
   srm27_minco_core::State2D state;
-  if (!currentState(state, &reason)) {
+  Eigen::Isometry2d map_from_odom;
+  if (!currentState(state, map_from_odom, &reason)) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000, "MincoPlanner: 状态不可用: %s", reason.c_str());
     return;
   }
 
+  // Keep the route branch across local replans. A nearest-point search over
+  // the whole slalom can otherwise skip an entire loop at a crossing.
+  path = path_progress_.update(
+    path, state.position(), srm27_minco_pipeline::pathGeometryId(path), versions.goal_epoch);
+  if (path.empty()) {
+    return;
+  }
+
   // 距离场快照（放到请求里给工作线程只读使用）。
+  const double snapshot_begin = steadyNow();
   srm27_map_core::GridSnapshot snapshot;
   std::uint64_t map_version = 0;
   if (!costmap_adapter_.snapshot(state.sample_stamp, snapshot, map_version, &reason)) {
@@ -713,10 +788,39 @@ void MincoPlanner::tick()
       node->get_logger(), *clock_, 2000, "MincoPlanner: 代价地图快照失败: %s", reason.c_str());
     return;
   }
-  auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
-  if (!esdf->build(snapshot, esdf_config_)) {
+  const double esdf_begin = steadyNow();
+  if (esdf_crop_margin_ > 0.0) {
+    srm27_map_core::GridSnapshot cropped;
+    if (!srm27_minco_pipeline::cropUpcomingPlanningSnapshot(
+        snapshot, path, state.position(), planning_horizon_,
+        std::max(esdf_crop_margin_, minco_config_.robot_radius +
+        minco_config_.clearance_margin + path_centering_max_displacement_), cropped))
+    {
+      return;
+    }
+    snapshot = std::move(cropped);
+  }
+  const bool reuse_esdf = esdf_ && map_version == map_version_ &&
+    esdf_->originX() == snapshot.originX() && esdf_->originY() == snapshot.originY() &&
+    esdf_->sizeX() == snapshot.sizeX() && esdf_->sizeY() == snapshot.sizeY() &&
+    state.sample_stamp >= esdf_->stamp() &&
+    state.sample_stamp - esdf_->stamp() < 0.5 * validator_config_.map_timeout;
+  if (!reuse_esdf) {
+    auto esdf = std::make_shared<srm27_map_core::Esdf2D>();
+    if (!esdf->build(snapshot, esdf_config_, esdf_footprint_offset_)) {
+      RCLCPP_WARN_THROTTLE(
+        node->get_logger(), *clock_, 2000, "MincoPlanner: 距离场构建失败");
+      return;
+    }
+    esdf_ = std::move(esdf);
+  }
+  const double esdf_ms = (steadyNow() - esdf_begin) * 1.0e3;
+  // Distance-field construction can outlast an odometry period on a fine map.
+  // Use the latest measured state for the trajectory boundary conditions. The
+  // map keeps its original timestamp and remains subject to map-age checks.
+  if (!currentState(state, map_from_odom, &reason)) {
     RCLCPP_WARN_THROTTLE(
-      node->get_logger(), *clock_, 2000, "MincoPlanner: 距离场构建失败");
+      node->get_logger(), *clock_, 2000, "MincoPlanner: 建图后状态不可用: %s", reason.c_str());
     return;
   }
   {
@@ -728,6 +832,7 @@ void MincoPlanner::tick()
   srm27_minco_pipeline::PlanningRequest request;
   request.versions = versions;
   request.path = path;
+  request.path_starts_at_progress = true;
   request.state = state;
   request.limits = limits_;
   request.minco_config = minco_config_;
@@ -747,10 +852,12 @@ void MincoPlanner::tick()
   request.path_centering_max_displacement = path_centering_max_displacement_;
   request.validity_window = validity_window_;
   request.terminal_reached_radius = terminal_reached_radius_;
-  request.esdf = esdf;
+  request.esdf = esdf_;
   request.replan_type = 0;
+  Field::ConstSharedPtr field;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    field = field_;
     if (use_warm_start_ && has_warm_start_) {
       request.use_warm_start = true;
       request.warm_inner_points = warm_inner_points_;
@@ -758,9 +865,35 @@ void MincoPlanner::tick()
     }
   }
 
+  // Use exactly the map correction used for ego state. Translation applies
+  // only to centers. A missed scan can contribute soft risk, never lethal cells.
+  double field_age = -1.0;
+  if (field) {
+    field_age = state.sample_stamp - rclcpp::Time(field->header.stamp).seconds();
+    if (field_age >= -0.05 && field_age <= 0.25) {
+      for (const auto & target : field->obstacles) {
+        const Eigen::Vector2d center(target.x, target.y);
+        const Eigen::Vector2d velocity(target.vx, target.vy);
+        if (!center.allFinite() || !velocity.allFinite() || velocity.norm() > 3.51 ||
+          !(target.confidence > 0.0 && target.confidence <= 1.0) ||
+          !(target.age >= 0.0 && target.age + field_age <= 0.55) ||
+          !(target.radius > 0.0 && target.radius <= 1.0))
+        {
+          continue;
+        }
+        request.velocity_field.targets.push_back({
+          map_from_odom * (center + velocity * field_age), map_from_odom.linear() * velocity,
+          target.radius, target.confidence});
+      }
+    }
+  }
+
   const auto result = srm27_minco_pipeline::PlanningWorker::runOnce(request);
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (field && field_ && field->epoch != field_->epoch) {return;}
+    last_field_age_ = field_age;
+    last_moving_targets_ = request.velocity_field.targets.size();
     if (follow_path) {
       if (!follow_path_request_ || follow_path_request_->path_version != versions.path_version ||
         follow_path_request_->goal_epoch != versions.goal_epoch ||
@@ -772,13 +905,16 @@ void MincoPlanner::tick()
       return;
     }
     last_result_ = result;
+    last_snapshot_ms_ = (esdf_begin - snapshot_begin) * 1.0e3;
+    last_esdf_ms_ = esdf_ms;
+    last_esdf_reused_ = reuse_esdf;
     has_result_ = true;
     last_result_stamp_ = state.sample_stamp;
 
     if (result.success) {
       publishTrajectory(
         result.trajectory, versions, state.sample_stamp, result.terminal_speed,
-        result.terminal_reason);
+        result.terminal_reason, map_from_odom);
       if (use_warm_start_) {
         const int pieces = result.trajectory.pieceCount();
         warm_inner_points_.clear();
@@ -837,6 +973,11 @@ void MincoPlanner::publishDiagnostics()
     add_text("planning_result", last_result_.status);
     add_text("terminal_reason", last_result_.terminal_reason);
     add_number("planning_time_ms", last_result_.total_time_ms);
+    add_number("velocity_field_targets", static_cast<double>(last_moving_targets_));
+    add_number("velocity_field_age_s", last_field_age_);
+    add_number("costmap_snapshot_ms", last_snapshot_ms_);
+    add_number("esdf_build_ms", last_esdf_ms_);
+    add_text("esdf_reused", last_esdf_reused_ ? "true" : "false");
     add_number("frontend_time_ms", last_result_.frontend_time_ms);
     add_number("pre_time_ms", last_result_.pre_time_ms);
     add_number("finely_time_ms", last_result_.finely_time_ms);

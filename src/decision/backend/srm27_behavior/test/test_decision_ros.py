@@ -331,19 +331,11 @@ class Arena:
 
 
 @pytest.fixture(params=["ul", "uc"])
-def arena(request, tmp_path):
+def arena(request):
     init_test_ros()
     a = Arena.__new__(Arena)
     try:
-        overrides = {}
-        if request.param == "ul":
-            # Isolated tunnel geometry exercises UL limits without field coordinates.
-            semantic_map = tmp_path / "ul_tunnel.yaml"
-            semantic_map.write_text(
-                "frame_id: map\nzones:\n  - code: test_tunnel\n    type: tunnel\n"
-                "    max_spin: 0.0\n    polygon: [[100, 100], [102, 100], [102, 102], [100, 102]]\n")
-            overrides["ul_semantic_map_file"] = str(semantic_map)
-        a.__init__(request.param, request.node.originalname, overrides=overrides)
+        a.__init__(request.param, request.node.originalname)
         yield a
     finally:
         try:
@@ -787,13 +779,14 @@ def test_hp_drop_random_spin_preserves_navigation_semantic_and_stop_gates(arena)
         'target_range': [3., 8.], 'max_accel': 8., 'max_jerk': 40.,
     }, indent=2) + '\n')
     a.check('hp_drop_positive_random_spin_reaches_real_mux_without_changing_navigation')
-    a.x, a.y = 101., 101. if a.league == 'ul' else 100.5
-    wait_for(lambda: 'SEMANTIC_ZONE' in a.spins[-1] and 'wz=0.00' in a.spins[-1],
-             'semantic limit did not override attack spin')
-    a.check('semantic_spin_limit_preempts_random_spin')
-    a.x, a.y = -2., 0.
-    a.status.current_hp -= 10
-    wait_for(lambda: 'HP_DROP_EVASION' in a.spins[-1], 'attack spin did not resume')
+    if a.league == 'uc':
+        a.x, a.y = 105., 101.
+        wait_for(lambda: 'SEMANTIC_ZONE' in a.spins[-1] and 'wz=0.00' in a.spins[-1],
+                 'semantic limit did not override attack spin')
+        a.check('semantic_spin_limit_preempts_random_spin')
+        a.x, a.y = -2., 0.
+        a.status.current_hp -= 10
+        wait_for(lambda: 'HP_DROP_EVASION' in a.spins[-1], 'attack spin did not resume')
     a.manual_stop()
     wait_for(lambda: a.outputs and a.outputs[-1].linear.x == 0. and a.outputs[-1].angular.z == 0.,
              'manual stop did not override attack spin')

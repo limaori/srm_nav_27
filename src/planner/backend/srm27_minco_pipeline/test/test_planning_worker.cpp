@@ -21,6 +21,7 @@
 
 #include "srm27_minco_pipeline/planning_worker.hpp"
 #include "srm27_map_core/grid_snapshot.hpp"
+#include "srm27_minco_core/trajectory_validator.hpp"
 
 namespace pipeline = srm27_minco_pipeline;
 namespace map = srm27_map_core;
@@ -122,8 +123,23 @@ TEST(PlanningWorkerTest, ShortGoalTrajectoryCanHoldAtRestForMpc)
   ASSERT_TRUE(result.success) << result.status << ": " << result.reason;
   EXPECT_TRUE(result.trajectory.terminal_requires_stop);
   EXPECT_TRUE(result.validation.coverage_ok);
-  EXPECT_LT(result.trajectory.totalDuration(), 0.6);
+  EXPECT_LE(result.trajectory.totalDuration(), 0.6 + 1.0e-6);
   EXPECT_GE(result.validation.effective_prefix_duration, 0.6);
+}
+
+TEST(PlanningWorkerTest, MovingGoalApproachReservesPhysicalStoppingTime)
+{
+  auto input = request(0.65);
+  input.state.velocity = Eigen::Vector2d(1.7, 0.0);
+  input.limits.max_linear_speed = 2.6;
+  input.limits.max_linear_accel = 7.0;
+  input.validator_config.reaction_latency = 0.30;
+  input.validator_config.braking_deceleration = 3.0;
+  const auto result = runPlan(input);
+  ASSERT_TRUE(result.success) << result.reason;
+  EXPECT_GE(result.trajectory.totalDuration() + 1.0e-6, result.validation.required_stop_time);
+  EXPECT_NEAR(result.trajectory.startVelocity().x(), 1.7, 1.0e-6);
+  EXPECT_LT(result.trajectory.endVelocity().norm(), 1.0e-6);
 }
 
 TEST(PlanningWorkerTest, LowSpeedHorizonWithFixedNonzeroBoundaryUsesFeasibleTiming)
@@ -143,6 +159,43 @@ TEST(PlanningWorkerTest, LowSpeedHorizonWithFixedNonzeroBoundaryUsesFeasibleTimi
   EXPECT_GT(result.trajectory.endVelocity().norm(), 0.0);
   EXPECT_LE(result.max_speed, 0.408);
   EXPECT_LE(result.max_acceleration, 1.02);
+}
+
+TEST(PlanningWorkerTest, MovingHorizonCoversBrakingTimeWithoutAddingAStop)
+{
+  auto input = request(5.0);
+  input.local_path_horizon = 3.0;
+  // The controller may observe a higher speed by the time this moving horizon
+  // arrives. Its acceptance check must still have sufficient stopping coverage.
+  input.state.velocity = Eigen::Vector2d(1.2, 0.0);
+  input.limits.max_linear_speed = 4.0;
+  input.limits.max_linear_accel = 14.0;
+  input.initializer_config.terminal_speed = 1.2;
+  input.validator_config.reaction_latency = 0.10;
+  input.validator_config.braking_deceleration = 5.0;
+  input.minco_config.w_jerk = 0.0;
+  input.minco_config.w_time = 100.0;
+  const auto result = runPlan(input);
+  ASSERT_TRUE(result.success) << result.status << ": " << result.reason;
+  EXPECT_GE(result.trajectory.totalDuration() + 1.0e-6, 0.90);
+  EXPECT_NEAR(result.trajectory.startVelocity().x(), 1.2, 1.0e-6);
+  EXPECT_NEAR(result.trajectory.endVelocity().norm(), 1.2, 1.0e-6);
+  EXPECT_FALSE(result.trajectory.terminal_requires_stop);
+  EXPECT_TRUE(result.validation.coverage_ok);
+
+  srm27_minco_core::TrajectoryValidator validator;
+  std::string reason;
+  auto controller_validator_config = input.validator_config;
+  controller_validator_config.max_linear_speed = input.limits.max_linear_speed;
+  controller_validator_config.max_linear_accel = input.limits.max_linear_accel;
+  ASSERT_TRUE(validator.configure(controller_validator_config, &reason)) << reason;
+  auto controller_state = input.state;
+  controller_state.velocity = Eigen::Vector2d(4.0, 0.0);
+  srm27_minco_core::TrajectoryValidationReport controller_report;
+  ASSERT_TRUE(validator.validate(
+    result.trajectory, *input.esdf, controller_state, input.request_stamp, controller_report))
+    << controller_report.reason;
+  EXPECT_TRUE(controller_report.coverage_ok);
 }
 
 TEST(PlanningWorkerTest, VeryLowSpeedCanReachAStopWithinLimits)
@@ -179,4 +232,26 @@ TEST(PlanningWorkerTest, ClearDiscardsTheResultOfAnAlreadyRunningTask)
   EXPECT_FALSE(worker.takeResult(result));
   EXPECT_GE(worker.discardedStaleCount(), 1u);
   worker.stop();
+}
+
+TEST(PlanningWorkerTest, ExecutionFenceSurvivesEveryResultBranch)
+{
+  auto input = request(5.0);
+  input.versions.goal_epoch = 8;
+  input.versions.path_version = 41;
+  const auto success = runPlan(input);
+  ASSERT_TRUE(success.success);
+  input.state.x = 5.0;
+  const auto arrived = runPlan(input);
+  EXPECT_EQ(arrived.status, "already_at_goal");
+  input.path.clear();
+  const auto failure = runPlan(input);
+  EXPECT_EQ(failure.status, "no_path");
+  // Same goal after loss of localization: even non-motion results must carry the old token.
+  ++input.versions.path_version;
+  for (const auto * result : {&success, &arrived, &failure}) {
+    EXPECT_EQ(result->versions.goal_epoch, input.versions.goal_epoch);
+    EXPECT_EQ(result->versions.path_version, 41u);
+    EXPECT_NE(result->versions.path_version, input.versions.path_version);
+  }
 }

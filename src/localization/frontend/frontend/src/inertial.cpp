@@ -4,6 +4,7 @@
  */
 #include "zlio/inertial.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "zlio/state.hpp"
@@ -92,7 +93,7 @@ Imu interpolateImu(const Imu& left, const Imu& right, Time time) {
     const double ratio = seconds(time - left.time) / seconds(right.time - left.time);
     return {time, left.angular_velocity + ratio * (right.angular_velocity - left.angular_velocity),
             left.acceleration + ratio * (right.acceleration - left.acceleration), begin,
-            begin + interval};
+            begin + interval, std::max(left.accel_variance_floor, right.accel_variance_floor)};
 }
 
 /// 积分名义轨迹并按原始 IMU 区间预算传播一阶协方差。
@@ -106,8 +107,16 @@ ImuSegment propagateInertial(Estimate& estimate, const Imu& left, const Imu& rig
     const auto gain = noiseJacobian(estimate.state);
 
     // 一阶白增量近似：虚拟切段共享同一个原始测量区间的预算。
-    const auto variances =
-        (duration * noise.varianceRates(seconds(originalImuInterval(left, right)))).eval();
+    const double interval = seconds(originalImuInterval(left, right));
+    ImuNoise effective = noise;
+    // 饱和保护替换的采样丢失了冲量。增大该区间速度方差，让下一次有效的
+    // 激光观测校正速度。每个原始区间的额外速度标准差上限为 1.5 m/s。
+    const double floor = std::max(left.accel_variance_floor, right.accel_variance_floor);
+    if (floor > 0.) {
+        effective.accel_sample_variance =
+            std::max(noise.accel_sample_variance, std::min(floor, 2.25 / (interval * interval)));
+    }
+    const auto variances = (duration * effective.varianceRates(interval)).eval();
     Mat15 covariance = transition * estimate.covariance * transition.transpose() +
                        gain * variances.asDiagonal() * gain.transpose();
     estimate.state = segment.end();

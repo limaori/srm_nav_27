@@ -12,16 +12,15 @@
 namespace srm27_nav_planner
 {
 
-/// 同一请求目标在重规划之间保持已吸附的终点：
-/// 该点后来被占据时规划失败，而不是静默换到另一个格，避免下游把路径刷新当成新目标。
+/// 同一请求目标在重规划之间保持已吸附的终点。启用邻近恢复时，只在该点失效后重选。
 class StableGoal
 {
 public:
   std::optional<Eigen::Vector2f> resolve(
     const srm27_map_core::GridSnapshot & map, const Eigen::Vector2f & requested,
-    float max_radius, bool unknown_is_obstacle = true);
+    float max_radius, bool unknown_is_obstacle = true, float recovery_radius = 0.0f);
 
-  void reset() { resolved_.reset(); }
+  void reset() {resolved_.reset();}
 
 private:
   Eigen::Vector2f requested_{Eigen::Vector2f::Zero()};

@@ -68,6 +68,30 @@ inline Eigen::Vector2d velocityInCommandFrame(
   return _velocity_odom;
 }
 
+/// Compensate steady tracking loss only near cruise. Keep the MPC direction,
+/// fade out on a slowing or turning reference and never raise the speed limit.
+/// The controller applies acceleration and braking checks to the result.
+inline Eigen::Vector2d compensateCruiseSpeed(
+  const Eigen::Vector2d & command, const Eigen::Vector2d & future_reference, double speed_limit,
+  double feedforward)
+{
+  const double speed = command.norm();
+  if (
+    !(feedforward > 0.0) || !(speed_limit > 0.0) || !std::isfinite(speed_limit) ||
+    !std::isfinite(feedforward) || !future_reference.allFinite() ||
+    !(speed > 0.9 * speed_limit && speed < speed_limit)) {
+    return command;
+  }
+  const Eigen::Vector2d direction = command / speed;
+  const double forward = direction.dot(future_reference);
+  if (forward < 0.995 * future_reference.norm()) {
+    return command;
+  }
+  const double cruise = std::min(speed, forward) / speed_limit;
+  const double blend = std::clamp((cruise - 0.9) / 0.075, 0.0, 1.0);
+  return direction * std::min(speed_limit, speed + blend * feedforward);
+}
+
 struct PlanarCommandLimits
 {
   double speed;
@@ -81,11 +105,11 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
   const Eigen::Vector2d & _velocity, const Eigen::Vector2d & _gradient, double _distance,
   double _required_clearance, double _braking_deceleration, double _reaction_latency)
 {
-  if (!_velocity.allFinite() || !_gradient.allFinite() || !std::isfinite(_distance) ||
+  if (
+    !_velocity.allFinite() || !_gradient.allFinite() || !std::isfinite(_distance) ||
     !std::isfinite(_required_clearance) || _required_clearance < 0.0 ||
     !std::isfinite(_braking_deceleration) || _braking_deceleration <= 0.0 ||
-    !std::isfinite(_reaction_latency) || _reaction_latency < 0.0)
-  {
+    !std::isfinite(_reaction_latency) || _reaction_latency < 0.0) {
     return Eigen::Vector2d::Zero();
   }
   const double norm = _gradient.norm();
@@ -98,7 +122,8 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
   const Eigen::Vector2d normal = _gradient / norm;
   const double inward = -_velocity.dot(normal);
   const double room = std::max(0.0, _distance - _required_clearance);
-  const double denominator = _reaction_latency +
+  const double denominator =
+    _reaction_latency +
     std::sqrt(_reaction_latency * _reaction_latency + 2.0 * room / _braking_deceleration);
   const double allowed = denominator > 0.0 ? 2.0 * room / denominator : 0.0;
   if (inward > allowed) {
@@ -110,14 +135,19 @@ inline Eigen::Vector2d clearanceLimitedVelocity(
 /// Limit a command against obstacles along its reaction and braking path.
 Eigen::Vector2d brakingPathLimitedVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _velocity, double _required_clearance,
-  double _braking_deceleration, double _reaction_latency);
+  const Eigen::Vector2d & _velocity, double _required_clearance, double _braking_deceleration,
+  double _reaction_latency);
+
+Eigen::Vector2d projectBrakingVelocity(
+  const srm27_map_core::Esdf2D & esdf, const Eigen::Vector2d & position,
+  const Eigen::Vector2d & requested, const Eigen::Vector2d & measured, double clearance,
+  double deceleration, double latency);
 
 /// Account for existing motion when limiting an approach to an obstacle.
 Eigen::Vector2d limitExecutionVelocity(
   const srm27_map_core::Esdf2D & _esdf, const Eigen::Vector2d & _position,
-  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured,
-  double _required_clearance, double _braking_deceleration, double _reaction_latency);
+  const Eigen::Vector2d & _requested, const Eigen::Vector2d & _measured, double _required_clearance,
+  double _braking_deceleration, double _reaction_latency);
 
 /// \brief 命令系语义的名字（诊断用；具体的 frame 名以 `command_frame` 参数为准）。
 inline const char * toString(const CommandFrameMode _mode)

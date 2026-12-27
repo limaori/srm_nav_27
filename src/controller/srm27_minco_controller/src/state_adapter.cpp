@@ -118,12 +118,30 @@ void StateAdapter::odometryCallback(const nav_msgs::msg::Odometry::SharedPtr _me
     return;
   }
 
+  bool pose_reset = false;
   if (has_latest_) {
     const double dx = _message->pose.pose.position.x - latest_.pose.pose.position.x;
     const double dy = _message->pose.pose.position.y - latest_.pose.pose.position.y;
     const double dyaw = srm27_minco_core::normalizeAngle(
       tf2::getYaw(_message->pose.pose.orientation) - tf2::getYaw(latest_.pose.pose.orientation));
-    if (std::hypot(dx, dy) > config_.max_position_jump || std::abs(dyaw) > config_.max_yaw_jump) {
+    const double dt = incoming_stamp - rclcpp::Time(latest_.header.stamp).seconds();
+    Eigen::Vector2d predicted = Eigen::Vector2d::Zero();
+    double predicted_yaw = 0.0;
+    // A dropped frame can span more than 0.75 m during ordinary motion.
+    // Detect discontinuities against the preceding measured twist, while
+    // retaining the raw jump guard outside the usable sample interval.
+    if (dt > 1.0e-6 && dt <= config_.max_sample_gap) {
+      const Eigen::Vector2d velocity(
+        latest_.twist.twist.linear.x, latest_.twist.twist.linear.y);
+      predicted = dt * (config_.twist_in_child_frame ?
+        srm27_minco_core::bodyToOdomVelocity(
+          tf2::getYaw(latest_.pose.pose.orientation), velocity) : velocity);
+      predicted_yaw = latest_.twist.twist.angular.z * dt;
+    }
+    pose_reset =
+      (Eigen::Vector2d(dx, dy) - predicted).norm() > config_.max_position_jump ||
+      std::abs(srm27_minco_core::normalizeAngle(dyaw - predicted_yaw)) > config_.max_yaw_jump;
+    if (pose_reset) {
       // 位姿跳变按定位重置处理，计数变化会让控制器作废旧轨迹。
       reset_count_.fetch_add(1);
       has_previous_ = false;
@@ -132,7 +150,7 @@ void StateAdapter::odometryCallback(const nav_msgs::msg::Odometry::SharedPtr _me
     }
   }
   previous_ = latest_;
-  has_previous_ = has_latest_;
+  has_previous_ = has_latest_ && !pose_reset;
   latest_ = *_message;
   has_latest_ = true;
   latest_received_steady_ = received;

@@ -49,9 +49,8 @@ void RecoveryDecider::configure(const RecoveryConfig & _config)
   config_.cooldown_sec = (std::isfinite(_config.cooldown_sec) && _config.cooldown_sec >= 0.0)
                            ? _config.cooldown_sec
                            : 0.0;
-  config_.window_sec = (std::isfinite(_config.window_sec) && _config.window_sec > 0.0)
-                         ? _config.window_sec
-                         : 0.5;
+  config_.window_sec =
+    (std::isfinite(_config.window_sec) && _config.window_sec > 0.0) ? _config.window_sec : 0.5;
   config_.escape_speed = (std::isfinite(_config.escape_speed) && _config.escape_speed > 0.0)
                            ? _config.escape_speed
                            : 0.4;
@@ -131,11 +130,11 @@ bool RecoveryDecider::shouldSuppressRepeat(
     return false;
   }
   if (!(config_.repeat_guard_radius > 0.0)) {
-    return false;   // 判据被显式关掉
+    return false;  // 判据被显式关掉
   }
-  if (!_position.allFinite() || !_direction.allFinite() || _direction.norm() < 1e-9 ||
-    last_end_direction_.norm() < 1e-9)
-  {
+  if (
+    !_position.allFinite() || !_direction.allFinite() || _direction.norm() < 1e-9 ||
+    last_end_direction_.norm() < 1e-9) {
     return false;
   }
   // 车已经离开上一处：这可能是新的处境，交给正常脱困。
@@ -143,7 +142,7 @@ bool RecoveryDecider::shouldSuppressRepeat(
     return false;
   }
   if (!(config_.repeat_guard_angle_deg > 0.0)) {
-    return true;   // 角度门限关闭 = 只要还在同一处就不再脱困
+    return true;  // 角度门限关闭 = 只要还在同一处就不再脱困
   }
   const Eigen::Vector2d now_direction = _direction.normalized();
   const double cosine = std::clamp(now_direction.dot(last_end_direction_), -1.0, 1.0);
@@ -217,7 +216,8 @@ RecoveryDecision RecoveryDecider::decide(
   double best_clearance = -1.0;
   used_circular_search_ = false;
   circular_best_clearance_ = -1.0;
-  if (!planEscapeDirection(_esdf, _position, config_, &direction, &best_clearance, true, preferred_direction_)) {
+  if (!planEscapeDirection(
+        _esdf, _position, config_, &direction, &best_clearance, true, preferred_direction_)) {
     // 没有方向的脱困等于停车。这里必须让状态"可自愈"：
     //  * 不开会话（否则 shouldStartRecovery 恒为 false，参考实现在这一分支返回
     //    ENTER_EMER_STOP 且把 recovery_active_ 永久锁死，是同一个坑）；
@@ -266,7 +266,6 @@ RecoveryDecision RecoveryDecider::decide(
 // 2) 脱困方向规划
 // -----------------------------------------------------------------------------
 
-
 void RecoveryDecider::setPreferredDirection(const Eigen::Vector2d & _direction)
 {
   preferred_direction_.setZero();
@@ -289,7 +288,9 @@ bool RecoveryDecider::isEscapeSegmentSafe(
     return false;
   }
   const double length = (_end - _start).norm();
-  if (!std::isfinite(length)) { return false; }
+  if (!std::isfinite(length)) {
+    return false;
+  }
   const int steps = std::max(1, static_cast<int>(std::ceil(length / (0.5 * _esdf.resolution()))));
   double previous = start.distance;
   bool left_obstacle = !start.insideObstacle();
@@ -306,7 +307,6 @@ bool RecoveryDecider::isEscapeSegmentSafe(
     previous = sample.distance;
   }
   return true;
-
 }
 
 bool RecoveryDecider::planEscapeDirection(
@@ -362,12 +362,12 @@ bool RecoveryDecider::planEscapeDirection(
       const auto sample = _esdf.query(point.x(), point.y());
       const double extent = _config.stuck_clearance;
       const bool covered = _esdf.query(point.x() - extent, point.y()).valid &&
-        _esdf.query(point.x() + extent, point.y()).valid &&
-        _esdf.query(point.x(), point.y() - extent).valid &&
-        _esdf.query(point.x(), point.y() + extent).valid;
+                           _esdf.query(point.x() + extent, point.y()).valid &&
+                           _esdf.query(point.x(), point.y() - extent).valid &&
+                           _esdf.query(point.x(), point.y() + extent).valid;
       if (
-        !sample.valid || sample.insideObstacle() || !std::isfinite(sample.distance) ||
-        !covered || sample.distance + 1e-6 < previous) {
+        !sample.valid || sample.insideObstacle() || !std::isfinite(sample.distance) || !covered ||
+        sample.distance + 1e-6 < previous) {
         increasing = false;
         break;
       }
@@ -381,7 +381,6 @@ bool RecoveryDecider::planEscapeDirection(
       return true;
     }
   }
-
 
   if (here.gradient_valid && here.gradient.allFinite()) {
     const double norm = here.gradient.norm();

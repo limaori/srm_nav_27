@@ -8,6 +8,7 @@ ament_python_install_package(${PROJECT_NAME})
 
 install(PROGRAMS
   scripts/generate_robot_model.py
+  scripts/dongshao_joint_state_publisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -16,6 +17,7 @@ install(DIRECTORY
   launch
   meshes
   urdf
+  rviz
   DESTINATION share/${PROJECT_NAME}
 )
 

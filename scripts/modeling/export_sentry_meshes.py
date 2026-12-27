@@ -147,15 +147,21 @@ def geometry_meshes(parts, specs, wheel_paths, geometry, deflection):
     return meshes
 
 
-def stl_data(name, triangles):
-    budget = DECIMATION_TARGETS.get(name, 8_000)
+def stl_data(name, triangles, simplification_scale=1.0, triangle_budget=None):
+    # Some CAD meshes need millimetre-scale coordinates during QEM.
+    # The output and vertex-welding tolerance remain in metres.
+    if not np.isfinite(simplification_scale) or simplification_scale <= 0:
+        raise ValueError("simplification_scale must be positive and finite")
+    budget = DECIMATION_TARGETS.get(name, 8_000) if triangle_budget is None else triangle_budget
     if len(triangles) > budget:
         # 二次误差简化（QEM）前先焊接 STEP 面之间的共享顶点。
         vertices, index = np.unique(triangles.reshape(-1, 3).round(6), axis=0, return_inverse=True)
         faces = index.reshape(-1, 3)
         faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
         if len(faces) > budget:
-            vertices, faces = simplify(vertices, faces, target_count=budget)
+            vertices, faces = simplify(
+                vertices * simplification_scale, faces, target_count=budget)
+            vertices /= simplification_scale
         triangles = vertices[faces]
     normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     area = np.linalg.norm(normals, axis=1)

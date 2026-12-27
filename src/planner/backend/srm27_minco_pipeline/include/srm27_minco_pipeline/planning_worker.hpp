@@ -42,6 +42,8 @@ struct PlanningRequest
   srm27_minco_core::VersionSet versions{};
   /// \brief 局部参考折线（规划坐标系，m）。调用方已完成裁剪与坐标系转换。
   std::vector<Eigen::Vector2d> path{};
+  /// Ordered callers have already selected the current route branch.
+  bool path_starts_at_progress{false};
   /// \brief 请求时刻的状态（规划坐标系）。
   srm27_minco_core::State2D state{};
   /// \brief 有效约束快照。
@@ -77,6 +79,7 @@ struct PlanningRequest
   double terminal_reached_radius{0.20};
   /// \brief 地图/距离场快照（由控制线程在锁内复制后建立，工作线程只读）。
   std::shared_ptr<const srm27_map_core::Esdf2D> esdf{};
+  srm27_minco_core::VelocityField velocity_field{};
   /// \brief 是否使用热启动初值。
   bool use_warm_start{false};
   /// \brief 热启动内部路标点（不含首末点）。

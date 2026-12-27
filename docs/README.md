@@ -24,6 +24,8 @@
 
 ## operations
 
+- [导航调试台 v1.2 正式版](../nav_debug/README.md) —— 实时监控、回放、路径点和启动服务，程序位于工作区根目录 `nav_debug/`。
+
 - [导航恢复与仿真验证](recovery.md)：两层恢复的职责、安全约束、参数入口与一键验证。
 
 - [MID360 使用指南](operations/mid360使用指南.md) —— 网络配置与驱动启动。
@@ -35,6 +37,7 @@
 
 ## design
 
+- [SRM27 导航能力升级与仿真验收方案](design/SRM27导航能力升级与仿真验收方案.md) —— 对照北理工哨兵导航 V2，分阶段验证启动配置、普通导航定位恢复、5 cm 断边与规划控制性能。
 - [MINCO 与 MPC 局部规划控制器从零详解](design/MINCO与MPC局部规划控制器从零详解.md) —— 面向初学者的原理与源码讲解。
 - [MINCO 迁移实施方案](design/迁移minco实施方案%28ai%29.md) —— 目标架构、阶段与验收（AI 生成）。
 - [局部规划器迁移 MINCO/MPC 方案](design/局部规划器迁移MINCO_MPC方案%28ai%29.md) —— 早期分阶段方案。
@@ -60,6 +63,11 @@
 - [2026-11-24 云台点云平移绕圈定位记录](records/2026-11-24-云台点云平移绕圈%28ai%29.md) —— yaw 稳定但世界点云 R≈9.6 cm 绕圈；`pose_body_offset` 被带到点云，`apply_to_cloud` 改 false。
 - [2026-11-27 map→odom 累计修正预算](records/2026-11-27-map-odom-累计修正预算.md) —— 换图后 `map→odom` 跳着转：描述子实测不可分（任意两处≈0.000）+ 逐次上限挡不住累计旋转；新增锚定累计闸与端到端用例。
 - [2026-11-26 仓库清理：诊断目录与样例图](records/2026-11-26-repo-cleanup.md) —— `.diag_tmp`/`.dsh_run` 等一次性诊断目录出索引、零引用示例图删除、`.gitignore` 去重分栏；索引 1442 → 1246。
+- [2026-12-14 导航 P0–P2 实施与离线验收](records/2026-12-14-nav-upgrade.md) —— 安装阻塞、定位执行许可、断边盲测、规划与 MPC 耗时。
+- [2026-12-15 控制器编译、Gazebo 闭环与整栈性能验收](records/2026-12-15-nav-acceptance.md) —— 无通道静态场地、断流停车与续行、两种轨迹来源和 50/100 Hz 对照。
+- [2026-12-19 老哨兵仿真：Gazebo 车动、RViz 几乎不动](records/2026-12-19-legacy-zlio-voxel.md) —— ZLIO 沿墙位移低估，导航默认根体素从 0.2 m 调至 0.5 m，用户复测确认恢复。
+- [2026-12-19 实车启动定位偏离](records/2026-12-19-zloc-startup.md) —— ul_wzxt 首次重定位疑似误匹配，绕桩任务中止。
+- [2026-12-26 洞哨 RMUL2027 过洞调优与实车接入](records/2026-12-26-dongshao-passage.md) —— 四向计时、转向与归中、实车新图标定和反馈排查。
 - [MINCO 迁移实施记录](records/minco迁移实施记录%28ai%29.md)
 - [MINCO 实车迁移实施记录与上电验收清单](records/minco实车迁移实施记录%28ai%29.md)
 - [MINCO 脱困机制迁移实施记录](records/minco脱困机制迁移实施记录%28ai%29.md)

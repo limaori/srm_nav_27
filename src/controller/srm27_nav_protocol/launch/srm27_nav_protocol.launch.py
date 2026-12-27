@@ -20,6 +20,7 @@ def generate_launch_description():
         output="screen",  # 原为 log: 调试期需要在终端看到串口/链路状态
         emulate_tty=True,
         parameters=[config],
+        remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
     )
 
     return LaunchDescription([srm27_nav_protocol_node])

@@ -2,22 +2,38 @@
 
 > 状态：当前有效
 > 适用范围：本工作区 `src/bringup/srm27_nav_bringup`
-> 最后核对：2026-11-14
+> 最后核对：2026-12-16
 >
 > 本文件是 launch 入口的**唯一权威表**。新增/修改入口时先改这里，再改代码；
 > 其他文档里的入口说明若与本表冲突，以本表为准。
 >
-> 定位后端实验模式（`--zloc-backend`，默认关闭）的接口与所有权契约见
+> 定位后端的接口与所有权契约见
 > [localization_backend.md](localization_backend.md)；它不改变本表的四个正式入口。
 
 ## 1. 四个正式入口
 
 | # | 用途 | 推荐命令 | 入口 launch | 默认控制器 | 默认定位/前端 | 默认参数 | 速度出口 |
 |---|---|---|---|---|---|---|---|
-| 1 | 实车导航 | `./scripts/bringup/start_real_nav.sh` | `nav_srm_real_launch.py` | MINCO (`srm27_minco_controller::MincoMpcController`) | 未显式指定时走 `--lio`：`zlio` + 静态 `map->odom`；`--reloc` 才用 small_gicp + 先验 PCD；`--zloc-backend` 用 backend（实验） | `config/real/current/nav2_params_srm_minco_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_chassis → srm27_nav_protocol` |
-| 2 | 仿真导航 | `./scripts/bringup/start_sim_nav.sh` | `nav_srm_simulation_launch.py` | MINCO（唯一支持；`-c omni` 已拒绝） | 默认 Gazebo 真值里程计；`--lio` 切 ZLIO（默认前端）或 `--lio-frontend point_lio`；`--gicp` 用先验 PCD；`--zloc-backend --zloc-prior --zloc-map <dir>`（可叠加 `--zloc-loop` / `--zloc-uwb`）用 backend（实验） | `config/simulation/current/nav2_params_srm_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_sim → 适配器 → Gazebo` |
+| 1 | 实车导航 | `./scripts/bringup/start_real_nav.sh` | `nav_srm_real_launch.py` | MINCO (`srm27_minco_controller::MincoMpcController`) | 默认 ZLIO + Z-Localization；`--lio` 纯里程计；`--lio-frontend point_lio --reloc` 使用 small_gicp | `config/real/current/nav2_params_srm_minco_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_chassis → srm27_nav_protocol` |
+| 2 | 仿真导航 | `./scripts/bringup/start_sim_nav.sh` | `nav_srm_simulation_launch.py` | MINCO | 默认 ZLIO + Z-Localization；`--ground-truth` 跑真值对照；`--lio` 跑纯里程计；`--gicp --prior-pcd <pcd>` 跑旧先验点云链 | `config/simulation/current/nav2_params_srm_fakeyaw.yaml` | `cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body → srm_cmd_mux → cmd_vel_sim → 适配器 → Gazebo` |
 | 3 | 实车建图 | `./scripts/bringup/start_real_slam.sh` | `real_mapping_launch.py` | 不涉及（建图链路） | `zlio`（`--lio-frontend point_lio` 回退） | `config/real/current/mapping_params.yaml` + `zlio_mid360.yaml` | 不涉及导航；底盘串口由 `srm27_nav_protocol` 单独启动 |
 | 4 | 仿真建图 | `./scripts/bringup/start_sim_slam.sh` | `sim_slam_launch.py` | 不涉及（建图链路） | Point-LIO | `config/simulation/current/nav2_params_srm.yaml` + Point-LIO `mid360.yaml` | 不涉及导航；Gazebo 由脚本单独拉起 |
+
+### 机器人模型和定位
+
+四个入口和调试台共用 `--robot-model legacy|cos`，直接 launch 用 `robot_model:=legacy` 或 `robot_model:=cos`。
+未选择时默认老哨兵。手动分开启动 Gazebo、实车 TF、导航时各进程要传同一个值。切换模型前先停止当前实例。
+仿真默认开 Gazebo GUI，`--no-gui` 可关闭窗口；实车不启动 Gazebo。
+
+| 车模 | 几何配置（`srm27_robot_description/config/`） | yaw 原点离地 | 雷达壳体离地 | 仿真 / 实车 roll | 仿真线数 |
+|---|---|---:|---:|---|---:|
+| 老哨兵 `legacy` | `srm27_sentry_geometry.yaml` | 0.26805 m | 0.346388 m | +30° / −30° | 32 |
+| COS `cos` | `srm27_sentry_cos_geometry.yaml` | 0.07335 m | 0.208768 m | 0° / 0°（CAD） | 48 |
+
+- 老哨兵沿用 `80f20a3` 的简化几何。COS 实车尚未标定，禁用老哨兵专属的 ZLIO 位姿补偿；可用 `--lidar-xyz` / `--lidar-rpy` 覆盖安装参数。实车后端按 `gimbal_yaw ← livox_imu` 求外参，仿真用 `gimbal_yaw ← front_mid360`。
+- 导航默认启用前后端，**不默认启用先验、回环或 UWB**。无先验和 UWB 时，首次锚定计入场景出生点（实车可给 `--map-to-odom X Y YAW`），不等于全局重定位。显式 `--lio` 不启动后端。
+- 当前 UC/UL 2027 仿真包按 COS 高度 0.208768 m 生成；老哨兵仿真需独立建包，不能直接复用。老哨兵实车的既有 219/227 包保留 0.2966 m 建包标定。默认 profile 会检查描述子高度；显式 `--zloc-config` 由使用者保证配套。
+- 老哨兵高于现有低通道，仿真导航在临时栅格副本中封闭这些门洞，不覆盖原地图；COS 保留原场地通道配置。
 
 ### 入口细节与默认值
 
@@ -27,7 +43,7 @@
   参数文件 `config/real/current/nav2_params_srm.yaml`，但它与当前 fakeyaw/mux 链不是同一条，
   现场切换前先看脚本 `--help` 里的提示。
 - `LIO_FRONTEND` 默认 `zlio`。未给 `--slam/--reloc/--lio/--static` 时，脚本按前端选择默认：
-  `zlio → --lio`（静态 `map->odom`），`point_lio → --reloc`（需要先验 PCD）。
+  `zlio → --lio --zloc-backend`，`point_lio → --reloc`（需要先验 PCD）。
 - 地图未给 `-m` 时，从包内 `map/real|simulation/` 与工作区 `maps/` 里选**最近修改**的一份，
   并在终端打印实际选择；实车请优先显式 `-m <site>`。
 - `--reloc` 需要 `maps/pcd/<site>_mapframe.pcd`；`point_lio` + `--reloc` 是实车 GICP 组合。
@@ -43,8 +59,16 @@
 **2）仿真导航**
 
 - 脚本默认场地 `rmuc_2027`，按 `simulation/sim.yaml` 加载世界和通行图；参数文件固定 `nav2_params_srm_fakeyaw.yaml`（MINCO + fakeyaw）。
-- 默认不使用 LIO（Gazebo 真值里程计）；`--lio` 才接 ZLIO/Point-LIO。仿真里控制器只出平移，
-  底盘 `wz` 由 `rotation_cmd` 在 `srm_cmd_mux` 合成。
+- 默认由 ZLIO、IMU 饱和保护与 `zlio_bridge` 提供里程计，后端独占 `map→odom`。
+  独立真值话题 `chassis_odometry_gt` 使用 `gazebo_world`。真值对照传 `--ground-truth`（别名 `--truth-odom`、`--no-lio`），
+  直接 launch 用 `truth_odom:=True`。
+- `simulation/sim.yaml` 的 `zloc_bundle` 选择先验地图包。两张官方图的重建命令见
+  [先验地图包](../../maps/pcd/map_bundles/README.md)。
+- 控制器输出平移。有通道配置的场地由 `passage_rotation` 仲裁通道对正与 `rotation_cmd`，再由 `srm_cmd_mux` 合成底盘角速度。
+  默认云台门控在 LIO 稳定且后端提供 `map→odom` 后释放，`--no-gimbal-spin` 锁定云台。
+- COS 车模 YAML 的 `control` 提供执行延迟、制动减速度、反应余量和 yaw 响应。
+  `fake_vel_transform` 用同一个执行延迟外推云台方向，Gazebo 在物理步应用到期指令，
+  Nav2 制动模型使用执行延迟加反应余量。
 - 默认命名空间 `red_standard_robot1`；Gazebo 与导航分两个标签页启动。
 - 规划插件：全局规划器**默认** `srm27_nav_planner::YAstarGlobalPlanner`
   （`--no-yastar-planner` 回 ThetaStar）；平滑器默认 `SimpleSmoother`，
@@ -75,15 +99,15 @@
 
 | 模式 | 命令开关 | `map -> odom` 发布者 | 状态 |
 |---|---|---|---|
-| LIO + 静态 TF | `--lio`（zlio 前端时的默认） | `tf2_ros static_transform_publisher` | current |
+| LIO + 静态 TF | 显式 `--lio` | `tf2_ros static_transform_publisher` | current |
 | GICP 重定位 | `--reloc` / `--gicp` | `small_gicp_relocalization` | current |
 | SLAM | `--slam` | `slam_toolbox` | current |
 | 静态地图 | `--static` | `tf2_ros static_transform_publisher`（无里程计） | current |
-| 定位后端 | `--zloc-backend --zloc-prior --zloc-map <绝对目录>`（回环/UWB 另加 `--zloc-loop` / `--zloc-uwb`） | `srm27_zlocalization_backend_node` | **experimental（默认关闭）** |
+| 定位后端 | `--zloc-backend --zloc-prior --zloc-map <绝对目录>`（回环/UWB 另加 `--zloc-loop` / `--zloc-uwb`） | `srm27_zlocalization_backend_node` | **ZLIO 导航默认开启，先验可选** |
 
 约束（三层检查，任何一层不满足都在启动前失败，不会出现两个发布者抢 TF）：
 
-1. `start_*_nav.sh`：开关互斥；backend 还要求 `--lio` + `--lio-frontend zlio` + 绝对路径的地图包。
+1. `start_*_nav.sh`：开关互斥；backend 需要 ZLIO；只有启用先验时才需要配套地图包。
 2. `nav2_stack_launch.py`：backend 与 `slam:=True` 互斥。
 3. `localization_launch.py`：backend 与 `use_pcd_localization` 互斥，且静态 `map->odom`
    的 `IfCondition` 会同时排除 `use_pcd_localization` 与 `use_zlocalization_backend`。
@@ -139,7 +163,7 @@ start_real_nav.sh
     ├── real_robot_state_publisher_launch.py   (可选，脚本分步启动时)
     ├── nav2_stack_launch.py
     │   ├── localization_launch.py  (slam:=False)
-    │   │   └── srm27_zlocalization_backend/backend.launch.py  (仅 --zloc-backend)
+    │   │   └── srm27_zlocalization_backend/backend.launch.py  (ZLIO 导航默认开启)
     │   └── nav2_slam_launch.py     (slam:=True)
     │       └── navigation_launch.py
     └── rviz_launch.py

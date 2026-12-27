@@ -60,6 +60,7 @@ struct Imu {
     Vec3 acceleration = Vec3::Zero();
 
     Time source_begin = 0, source_end = 0;  // 插值所属原始区间；真实样本两者均为零。
+    double accel_variance_floor = 0.;  // 比力采样方差下限 (m²/s⁴)，0 沿用配置。
 };
 
 /// 原始雷达系回波，保留真实获取时间及窗口内唯一 ID。

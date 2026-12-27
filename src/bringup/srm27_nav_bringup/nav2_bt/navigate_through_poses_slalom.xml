@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Slalom continuous route. Keep the original waypoint order, acknowledge points
+     within 0.40 m, and stop only at the final goal. Global replanning runs at
+     0.02 Hz between waypoint changes. Reaching a waypoint schedules a new global
+     plan immediately while the planning-layer MINCO worker replans locally. -->
+<root BTCPP_format="3"
+      main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode name="NavigateRecovery"
+                  number_of_retries="3">
+      <PipelineSequence name="NavigateWithReplanning">
+        <!-- 每个 BT 周期按顺序删点；不能等到下一次全局重规划才检查是否经过。
+             过洞锁存只看原始请求，正常删点不是新任务抢占。 -->
+        <RemovePassedGoalsByRoute input_goals="{goals}"
+                                  output_goals="{goals}"
+                                  route_request="{route_request}"
+                                  radius="0.40"
+                                  keep_last="true"/>
+        <ReplanOnGoalUpdate goals="{goals}" planning_goals="{planning_goals}" hz="0.02">
+          <ReactiveFallback name="PlanUnlessPassageCommitted">
+            <PassageCommitted goals="{route_request}" path="{smoothed_path}"/>
+            <Sequence name="PlanAndSmooth">
+              <RecoveryNode name="ComputePathThroughPoses"
+                            number_of_retries="3">
+                <ComputePathThroughPoses goals="{planning_goals}"
+                                         path="{path}"
+                                         planner_id="GridBased"/>
+                <ClearEntireCostmap name="ClearGlobalCostmap-Context"
+                                    service_name="global_costmap/clear_entirely_global_costmap"/>
+              </RecoveryNode>
+              <!-- MinimumSnap checks the raw obstacles with the vehicle envelope.
+                   The planner and controller also validate their trajectories against the ESDF. -->
+              <SmoothPath smoother_id=""
+                          unsmoothed_path="{path}"
+                          smoothed_path="{candidate_path}"
+                          max_smoothing_duration="1.0"
+                          check_for_collisions="false"/>
+              <Fallback name="PreserveTurnDirection">
+                <KeepRouteOnDetour request="{route_request}" goals="{goals}"
+                                   active="{smoothed_path}" candidate="{candidate_path}"/>
+                <CommitRoutePath goals="{goals}" planning_goals="{planning_goals}"
+                                 candidate="{candidate_path}" path="{smoothed_path}"/>
+              </Fallback>
+            </Sequence>
+          </ReactiveFallback>
+        </ReplanOnGoalUpdate>
+        <RecoveryNode name="FollowPath"
+                      number_of_retries="10">
+          <FollowPath path="{smoothed_path}"
+                      controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context"
+                              service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+        <AllIntermediateGoalsReached goals="{goals}"/>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <!-- 只清代价地图，不产生任何速度。 -->
+        <Sequence name="ClearingActions">
+          <ClearEntireCostmap name="ClearLocalCostmap-Subtree"
+                              service_name="local_costmap/clear_entirely_local_costmap"/>
+          <ClearEntireCostmap name="ClearGlobalCostmap-Subtree"
+                              service_name="global_costmap/clear_entirely_global_costmap"/>
+        </Sequence>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

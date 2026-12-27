@@ -105,6 +105,7 @@ private:
   void gimbalRateCallback(const geometry_msgs::msg::TwistStamped::SharedPtr msg);
   /// \brief 记录 Mid-360 IMU 的角速度（`imu` 源）。
   void imuCallback(const sensor_msgs::msg::Imu::SharedPtr msg);
+  void recordMeasuredRate(double wz, const builtin_interfaces::msg::Time & stamp);
   /// \brief 把 IMU 的角速度投影到 `imu_target_frame` 的 z 轴上（缓存一次固定外参）。
   bool imuYawRate(const sensor_msgs::msg::Imu & _msg, double & _wz, std::string & _error);
   /// \brief 对"分段常值"的 wz 指令在 [from, to] 上积分；调用方必须已持有 state_mutex_。
@@ -114,7 +115,7 @@ private:
   /// \brief 对**实测转速**（云台陀螺仪 / Mid-360 IMU）在 [from, to] 上积分。
   ///
   /// 与 `integrateCommandWz` 的区别：样本是"测量值"而不是"指令"，用零阶保持；
-  /// 最新样本比 `to` 老超过 `gimbal_rate_timeout_` 时视为断流 —— 推算项按 0 处理并置
+  /// 最新样本比当前时刻老超过 `gimbal_rate_timeout_` 时视为断流，推算项按 0 处理并置
   /// `partial`（方案 §4.4.2：断流不停止输出，只丢掉这一项）。
   double integrateMeasuredRate(
     const rclcpp::Time & from, const rclcpp::Time & to, bool & partial) const;
