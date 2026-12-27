@@ -81,6 +81,7 @@
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin --gimbal-spin   # 与仿真同一条命令（云台参数只告警）
 #   ./scripts/bringup/start_real_nav.sh --yaw-mode xy_only    # 默认值（导航只出平移）
 #   ./scripts/bringup/start_real_nav.sh --no-mux              # 不经 mux (出口 = cmd_vel_nav_body, 需自行重映射)
+#   ./scripts/bringup/start_real_nav.sh --dynamic-obstacles    # 开启 terrain_map 单帧速度场避障（需 MINCO 迁移链）
 #   ./scripts/bringup/start_real_nav.sh --lio-frontend zlio   # 定位前端换 ZLIO (实车参数在 config/real)
 #   ./scripts/bringup/start_real_nav.sh -m xjl0914            # 指定地图 (maps/ 下的名字)
 #   ./scripts/bringup/start_real_nav.sh -m 227_1113pro -pcd 227_1113pro_mapframe
@@ -178,6 +179,7 @@
 #       --gimbal-joint-topic <话题>   云台关节角回传话题（中继成 /joint_states）
 #       --mux / --no-mux        是否串 srm_cmd_mux（默认串）
 #       --speed-limits <路径>   速度限幅覆盖层（默认 config/real/speed_limits.yaml）
+#       --dynamic-obstacles     启用实车点云动态速度场避障；保持规划速度档位，默认关闭
 #       --lidar-xyz / --lidar-rpy / --lidar-config / --namespace
 #       --robot-state-pub / --no-robot-state-pub, --chassis / --no-chassis, --joy / --no-joy
 #       --fake-vel-transform / --no-fake-vel-transform, --composition / --no-composition
@@ -237,6 +239,7 @@
 #   START_SLAM START_RELOC START_LIO START_STATIC NO_RELOC
 #   USE_RVIZ USE_ROBOT_STATE_PUB USE_CHASSIS USE_JOY USE_COMPOSITION
 #   USE_VELOCITY_SMOOTHER USE_FAKE_VEL_TRANSFORM USE_CHASSIS_MUX
+#   DYNAMIC_OBSTACLES
 #   YAW_MODE CHASSIS_SPIN_WZ CHASSIS_SPIN_READY_TIMEOUT GIMBAL_JOINT_TOPIC
 #   LIO_FRONTEND ZLIO_CONFIG
 #   LIDAR_XYZ LIDAR_RPY MAP_TO_ODOM_X MAP_TO_ODOM_Y MAP_TO_ODOM_YAW LOG_LEVEL
@@ -338,6 +341,7 @@ USE_JOY="${USE_JOY:-0}"
 USE_COMPOSITION="${USE_COMPOSITION:-1}"
 USE_VELOCITY_SMOOTHER="${USE_VELOCITY_SMOOTHER:-1}"
 USE_MINISNAP_SMOOTHER="${USE_MINISNAP_SMOOTHER:-1}"
+DYNAMIC_OBSTACLES="${DYNAMIC_OBSTACLES:-false}"
 # fake_vel_transform 的默认值取决于控制器: Omni 沿用旧链路 (启用 legacy), MINCO 迁移链
 # **必须**启用 nav_se2 (它就是链路的一部分)。这里先记住"环境变量有没有显式给过", 解析
 # 参数文件之后再定默认值 —— 与定位方式的 MODE_GIVEN 是同一个思路。
@@ -896,7 +900,7 @@ while [ $# -gt 0 ]; do
     --rviz-config)    RVIZ_CONFIG="${2:?--rviz-config 需要 .rviz 文件绝对路径}"; shift 2 ;;
     --gui|--no-gui)   shift ;;                                              # Gazebo 专用，忽略
     --run|--no-run)   shift ;;                                              # Gazebo 专用，忽略
-    --dynamic-obstacles) echo "[错误] --dynamic-obstacles 仅供 Gazebo 仿真使用。" >&2; exit 2 ;;
+    --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
     --ul-passage)     echo "[错误] --ul-passage 会选择仿真地图和预折叠姿态。实车请用 -m <实测地图名> --robot-model dongshao --dongshao-mode normal 及已标定的 passage_profile.yaml。" >&2; exit 2 ;;
     --verify-spin)    VERIFY_SPIN=1; shift ;;
     --zlio-config)    ZLIO_CONFIG="${2:?--zlio-config 需要路径}"; shift 2 ;;
@@ -1441,6 +1445,10 @@ MINCO_FAKEYAW_CHAIN=0
 if [ "$CONTROLLER" = "minco" ] && [ "$USE_FAKE_VEL_TRANSFORM" = "1" ] \
    && grep -qE "gimbal_yaw_fake|base_link_fake" "$PARAMS_FILE" 2>/dev/null; then
   MINCO_FAKEYAW_CHAIN=1
+fi
+if is_true "$DYNAMIC_OBSTACLES" && [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
+  echo "[错误] --dynamic-obstacles 需要 MINCO fakeyaw 迁移链（-c minco）。" >&2
+  exit 2
 fi
 if [ "$USE_YASTAR_PLANNER" = "1" ] && [ "$MINCO_FAKEYAW_CHAIN" != "1" ]; then
   # YAstar 是默认值，但只挂在 MINCO/MPC 云台系链路上（它的 GridBased 参数与
@@ -2053,6 +2061,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD prior_pcd_file:=$(q "$PRIOR_PCD")"
   NAV_CMD="$NAV_CMD params_file:=$(q "$PARAMS_FILE")"
   NAV_CMD="$NAV_CMD speed_limits_file:=$(q "$SPEED_LIMITS_FILE")"
+  NAV_CMD="$NAV_CMD cloud_avoidance:=$(bool_arg "$DYNAMIC_OBSTACLES")"
   NAV_CMD="$NAV_CMD use_sim_time:=False"
   NAV_CMD="$NAV_CMD autostart:=true"
   NAV_CMD="$NAV_CMD use_composition:=$COMPOSITION_ARG"
@@ -2289,6 +2298,11 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
   fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
+  if is_true "$DYNAMIC_OBSTACLES"; then
+    echo "  动态避障    : 开 (terrain_map 单帧检测 + 动态速度场，保持速度档位)"
+  else
+    echo "  动态避障    : 关 (启用请加 --dynamic-obstacles)"
+  fi
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"
     echo "                停转: ./scripts/manual/spin_control.sh off   (mux wz_max 仍会钳住峰值)"

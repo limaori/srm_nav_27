@@ -188,6 +188,52 @@ def test_defaults_select_the_migration_chain():
             f"启动日志必须打印到串口的完整链路: {messages}")
 
 
+def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
+    """实车复用单帧点云速度场，且只在显式选择时改写命令链。"""
+    import yaml
+
+    module = _load_launch_module()
+    _, defaults, _, default_nodes, _ = _make_context(
+        module, {"params_file": str(FAKEYAW_PARAMS)})
+    _assert(defaults.launch_configurations["cloud_avoidance"] == "false",
+            "动态避障应显式开启，避免未经实车测试时改变默认运动行为")
+    _assert(any(node.node_executable == "cloud_avoidance.py" for node in default_nodes),
+            "实车 launch 应具备与仿真相同的云点避障节点入口")
+
+    _, context, includes, nodes, functions = _make_context(
+        module, {"params_file": str(FAKEYAW_PARAMS), "cloud_avoidance": "true"})
+    nav2 = _include_arguments(includes, context, "nav2_stack_launch.py")
+    _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance",
+            f"Nav2 应先输出到避障节点: {nav2}")
+    cloud = next(node for node in nodes if node.node_executable == "cloud_avoidance.py")
+    remaps = [(_sub(context, source), _sub(context, target))
+              for source, target in cloud._Node__remappings]
+    _assert(("output", "cmd_vel_nav_fake") in remaps,
+            f"避障输出应接回 fakeyaw 输入: {remaps}")
+    messages = "\n".join(_run_speed_chain_check(functions, context))
+    _assert("cmd_vel_before_avoidance" in messages and "cloud_avoidance" in messages,
+            f"启动日志应显示避障节点位于 fakeyaw 前: {messages}")
+
+    config = yaml.safe_load(Path(nav2["params_file"]).read_text(encoding="utf-8"))
+    for name, source in (("local_costmap", "terrain_map"),
+                         ("global_costmap", "terrain_map_ext")):
+        costmap = config[name][name]["ros__parameters"]
+        layer = costmap["intensity_voxel_layer"]
+        _assert(layer["hold_time"] == 0.0, f"{name} 不应保留点云栅格历史")
+        _assert(layer["observation_sources"] == source, f"{name} 点云输入不一致")
+        _assert(layer[source]["observation_persistence"] == 0.0,
+                f"{name} observation persistence 必须为 0")
+        _assert(costmap["inflation_layer"]["inflation_radius"] >= costmap["robot_radius"] + 0.02,
+                f"{name} 膨胀半径必须覆盖机器人")
+    for name in ("terrain_analysis", "terrain_analysis_ext"):
+        params = config[name]["ros__parameters"]
+        _assert(params["decayTime"] == params["noDecayDis"] == params["voxelTimeUpdateThre"] == 0.0,
+                f"{name} 不应保留历史点云")
+    _assert(config["planner_server"]["ros__parameters"]["MincoPlanner"]
+            ["velocity_field_topic"] == "dynamic_velocity_field",
+            "MINCO 规划器需要消费动态速度场")
+
+
 def test_params_file_matches_the_launch_wiring():
     """参数文件里的接线必须与 launch 的替换逐一对应（否则链路断开）。"""
     import yaml
