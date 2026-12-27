@@ -35,6 +35,14 @@ public:
 
   bool isDecisionReverse() const {return decision_reverse_;}
 
+  // 定位失信停车不表示通道受阻。恢复后按新观测重新计算等待时间，
+  // 保留当前阶段、行进方向和已接受的决策退回请求。
+  void holdForLocalization(double now)
+  {
+    progress_time_ = now;
+    blocked_since_ = -1.0;
+  }
+
   PassagePhase step(
     double position, double commit_at, double entry, double exit, bool aligned, bool forward_clear,
     double now, bool isolated_live_obstacle = false,

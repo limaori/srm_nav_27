@@ -328,6 +328,7 @@ private:
   bool replan_on_recovery_{false};
   std::shared_ptr<GuardSession> guard_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr guard_subscription_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr replan_hold_pub_;
   rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr guard_action_subscription_;
   std::uint64_t execution_epoch_{0};
   bool awaiting_validation_{false};

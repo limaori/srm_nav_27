@@ -97,6 +97,15 @@ public:
 
   void onOdomReset() {registration_.reset();}
 
+  // 只续约同一条已锁存路径。不得用冻结期间的 TF 更新位置、航向或发运动命令。
+  void holdForLocalization(const rclcpp::Time & stamp)
+  {
+    if (locked_) {
+      progress_.holdForLocalization(stamp.seconds());
+      publishCommit(stamp, true);
+    }
+  }
+
   void release(const rclcpp::Time & stamp);
 
   std::optional<StepOutput> step(

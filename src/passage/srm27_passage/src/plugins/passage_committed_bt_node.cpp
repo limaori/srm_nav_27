@@ -35,6 +35,14 @@ public:
         last_renewal_ = std::chrono::steady_clock::now();
       },
       options);
+    // 仿真中的定位停车仅暂缓同一目标的周期重规划，避免用失信起点
+    // 耗尽 BT 重试次数。该信号不锁存过洞，也不屏蔽后端先验观测。
+    if (node_->get_parameter("use_sim_time").as_bool()) {
+      hold_sub_ = node_->create_subscription<std_msgs::msg::Header>(
+        "localization/replan_hold", 1,
+        [this](std_msgs::msg::Header::ConstSharedPtr msg) {hold_stamp_ = msg->stamp;},
+        options);
+    }
     executor_.add_callback_group(group_, node_->get_node_base_interface());
   }
 
@@ -66,7 +74,13 @@ public:
       return BT::NodeStatus::FAILURE;
     }
     const bool waiting_for_new_path = path && path->header.stamp == previous_path_stamp_;
-    return committed_ && !waiting_for_new_path && age < std::chrono::milliseconds(350)
+    const auto now = node_->now();
+    const double hold_age =
+      (now - rclcpp::Time(hold_stamp_, now.get_clock_type())).seconds();
+    const bool held = hold_sub_ && path && rclcpp::Time(hold_stamp_).nanoseconds() > 0 &&
+      hold_age >= 0.0 && hold_age < 0.25;
+    const bool passage = committed_ && age < std::chrono::milliseconds(350);
+    return (passage || held) && !waiting_for_new_path
              ? BT::NodeStatus::SUCCESS
              : BT::NodeStatus::FAILURE;
   }
@@ -75,6 +89,8 @@ private:
   rclcpp::Node::SharedPtr node_;
   rclcpp::CallbackGroup::SharedPtr group_;
   rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr sub_;
+  rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr hold_sub_;
+  builtin_interfaces::msg::Time hold_stamp_;
   bool committed_{false};
   builtin_interfaces::msg::Time previous_path_stamp_;
   std::vector<geometry_msgs::msg::PoseStamped> request_;

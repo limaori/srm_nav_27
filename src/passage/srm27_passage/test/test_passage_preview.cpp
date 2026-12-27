@@ -316,6 +316,20 @@ TEST(PassageProgress, CommitAndHoldToClearanceOfRear)
   EXPECT_EQ(progress.step(2.0, -0.35, 0.0, 2.0, true, true, 0.5), PassagePhase::clear);
 }
 
+TEST(PassageProgress, LocalizationStopDoesNotConsumeStallTimeout)
+{
+  PassageProgress progress;
+  progress.begin(1.0, 0.0);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, true, 0.1), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, false, 0.2), PassagePhase::traverse);
+  progress.holdForLocalization(8.0);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, false, 8.1), PassagePhase::traverse);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, false, 9.4), PassagePhase::reverse);
+  progress.holdForLocalization(16.0);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, true, 16.1), PassagePhase::reverse);
+  EXPECT_EQ(progress.step(1.0, 0.9, 0.8, 4.0, true, true, 21.1), PassagePhase::blocked);
+}
+
 TEST(PassageProgress, BlockedAfterCommitRequiresReverseBeyondEntry)
 {
   PassageProgress progress;

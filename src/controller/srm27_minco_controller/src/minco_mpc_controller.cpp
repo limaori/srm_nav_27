@@ -641,6 +641,9 @@ void MincoMpcController::activate()
     guard_ = std::make_shared<GuardSession>();
     if (replan_on_recovery_) {
       guard_->gate = Gate(Gate::ClockPolicy::Simulated);
+      replan_hold_pub_ = node->create_publisher<std_msgs::msg::Header>(
+        "localization/replan_hold", 1);
+      replan_hold_pub_->on_activate();
     }
     // Keep monitoring across ordinary waypoint changes. setPlan() already invalidates
     // the old trajectory. Only an actual localization fault should block escape.
@@ -729,6 +732,10 @@ void MincoMpcController::deactivate()
   guard_action_subscription_.reset();
   guard_subscription_.reset();
   guard_.reset();
+  if (replan_hold_pub_) {
+    replan_hold_pub_->on_deactivate();
+    replan_hold_pub_.reset();
+  }
   awaiting_validation_ = false;
   if (auto node = parent_.lock()) {
     passage_executor_.deactivate(node->now());
@@ -1865,6 +1872,17 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     diagnostics_.execution_epoch = execution_epoch_;
     diagnostics_.localization_gate = d.reason;
     diagnostics_.planning_result = "localization_hold";
+    if (replan_on_recovery_) {
+      // Prevent a global replan from a drifting start while the chassis is
+      // interlocked in a passage. No lease outside an active passage.
+      passage_executor_.holdForLocalization(node->now());
+      // Outside a passage, defer planning only while FollowPath is holding.
+      // Never fake a passage/commit: it inhibits the backend's prior observations.
+      std_msgs::msg::Header lease;
+      lease.frame_id = "map";
+      lease.stamp = node->now();
+      replan_hold_pub_->publish(lease);
+    }
     auto command = stopCommand(node, d.reason, now_stamp);
     diagnostics_.total_control_time_ms = (steadyNow() - control_begin) * 1.0e3;
     publishDiagnostics(node, diagnostics_, now_stamp);
