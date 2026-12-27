@@ -111,7 +111,9 @@ class ReleaseLayoutTests(unittest.TestCase):
         self.assertIn(f'v{server.VERSION} 正式版', page)
         for asset in re.findall(r'(?:src|href)="([^"]+)"', page):
             with self.subTest(asset=asset):
-                self.assertTrue((server.STATIC / asset).is_file())
+                # Static assets may carry a cache-busting query string.
+                asset_path = asset.split('?', 1)[0].split('#', 1)[0]
+                self.assertTrue((server.STATIC / asset_path).is_file())
         self.assertTrue((server.STATIC / 'example_gimbal_cloud_overlay.png').is_file())
 
     def test_workspace_paths(self):

@@ -108,7 +108,8 @@
 #     --lidar-xyz / --lidar-rpy 只在现场临时改安装角(模型来不及改)时用, 会覆盖模型。
 #   - 雷达驱动外参必须为零, 否则点云被驱动和 URDF 各转一次, 建图必然重影;
 #     launch 会直接拒绝, 本脚本提前报错。
-#   - 所有路径一律传绝对路径; 每个标签页都会先 source 工作空间的 install/setup.bash。
+#   - 所有路径一律传绝对路径; 每个标签页都会先 source scripts/setup/env_srm27.sh。
+#     不能直接 source install/setup.bash, 因为它可能带入生成时的其它 overlay 工作区。
 #   - 累积点云 (--save-pcd) 落在 ~/srm_nav_27_data/generated_pcd/point_lio/scans.pcd
 #     （--save-pcd-path 可改）。两个前端都支持：
 #       · point_lio: 由 point_lio 自己在正常退出时写（运行期 SRM27_PCD_DIR，默认外部数据目录）；
@@ -276,7 +277,7 @@ ros2_run() {
   (
     set +u
     # shellcheck disable=SC1091
-    source "$WS_DIR/install/setup.bash" >/dev/null 2>&1
+    source "$WS_DIR/scripts/setup/env_srm27.sh" >/dev/null 2>&1
     "$@"
   )
 }
@@ -395,7 +396,7 @@ signal_matching() {
 
 stop_mapping() {
   echo "[停止] 先发零速到 cmd_vel_chassis (看门狗 0.5 s 会兜底, 这里仍主动归零一次)..."
-  if command -v ros2 >/dev/null 2>&1 && [ -f "$WS_DIR/install/setup.bash" ]; then
+  if command -v ros2 >/dev/null 2>&1 && [ -f "$WS_DIR/install/local_setup.bash" ]; then
     ros2_run timeout 2 ros2 topic pub -r 20 /cmd_vel_chassis geometry_msgs/msg/Twist "{}" >/dev/null 2>&1 || true
   else
     echo "[警告] 无法发送零速 (ros2 不可用或工作空间未编译), 请手动确认底盘已停。" >&2
@@ -772,8 +773,8 @@ if [ "$ACTION_START" = "0" ]; then
 fi
 
 # ---------- 启动前校验 ----------
-if [ "$DRY_RUN" != "1" ] && [ ! -f "$WS_DIR/install/setup.bash" ]; then
-  echo "[错误] 未找到 $WS_DIR/install/setup.bash" >&2
+if [ "$DRY_RUN" != "1" ] && [ ! -f "$WS_DIR/install/local_setup.bash" ]; then
+  echo "[错误] 未找到 $WS_DIR/install/local_setup.bash" >&2
   echo "[提示] 先编译工作空间:" >&2
   echo "[提示]   cd $WS_DIR && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release --parallel-workers 2" >&2
   echo "[提示] 或用 SRM27_WS_DIR=/path/to/ws 指定工作空间。" >&2
@@ -784,7 +785,7 @@ fi
 # 与当前源码混用，或等到 launch 内部才报 PackageNotFoundError。
 require_pkg_from_ws() {
   local pkg="$1" prefix
-  prefix="$(bash -c "source '$WS_DIR/install/setup.bash' >/dev/null 2>&1; ros2 pkg prefix '$pkg' 2>/dev/null" || true)"
+  prefix="$(bash -c "source '$WS_DIR/scripts/setup/env_srm27.sh' >/dev/null 2>&1; ros2 pkg prefix '$pkg' 2>/dev/null" || true)"
   if [ -z "$prefix" ]; then
     echo "[错误] 找不到包 $pkg, 请先构建当前工作区。" >&2
     echo "       cd $WS_DIR && colcon build --symlink-install --packages-up-to $pkg" >&2
@@ -794,7 +795,7 @@ require_pkg_from_ws() {
     "$WS_DIR"/*) return 0 ;;
     *)
       echo "[错误] 包 $pkg 解析到了其它工作区: $prefix" >&2
-      echo "       请只 source $WS_DIR/install/setup.bash。" >&2
+      echo "       请只 source $WS_DIR/scripts/setup/env_srm27.sh。" >&2
       return 1
       ;;
   esac
@@ -1019,7 +1020,7 @@ fi
 LIDAR_MOUNT_DESC="xyz=[$LIDAR_XYZ] rpy=[$LIDAR_RPY]  (脚本覆盖模型)"
 if [ -z "$LIDAR_XYZ" ] && [ -z "$LIDAR_RPY" ]; then
   LIDAR_MOUNT_DESC="跟随 URDF 模型"
-  if [ -f "$WS_DIR/install/setup.bash" ] && command -v ros2 >/dev/null 2>&1; then
+  if [ -f "$WS_DIR/install/local_setup.bash" ] && command -v ros2 >/dev/null 2>&1; then
     RESOLVED_MOUNT="$(resolve_model_mounting)"
     if [ -n "$RESOLVED_MOUNT" ]; then
       LIDAR_MOUNT_DESC="$LIDAR_MOUNT_DESC -> $RESOLVED_MOUNT"
@@ -1058,7 +1059,7 @@ open_term() {
   local title="$1"
   local cmd="$2"
   # 先 cd 到工作空间并 source 环境; 命令结束后保留 shell 便于查看输出。
-  local full_cmd="cd '$WS_DIR' && source install/setup.bash && ${cmd}; exec bash"
+  local full_cmd="cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}; exec bash"
 
   if [ "$DRY_RUN" = "1" ]; then
     echo "--- [dry-run] 标签页: $title"
@@ -1072,7 +1073,7 @@ open_term() {
     mkdir -p "$direct_log_dir"
     local direct_log_file="$direct_log_dir/$(printf '%s' "$title" | tr -c 'A-Za-z0-9_.-' '_').log"
     echo "[direct] $title -> $direct_log_file"
-    bash -c "cd '$WS_DIR' && source install/setup.bash && ${cmd}" >"$direct_log_file" 2>&1 &
+    bash -c "cd '$WS_DIR' && source scripts/setup/env_srm27.sh && ${cmd}" >"$direct_log_file" 2>&1 &
     return 0
   fi
 
@@ -1211,7 +1212,7 @@ fi
 cat <<EOF
 
 链路自检 (新终端):
-  cd '$WS_DIR' && source install/setup.bash
+  cd '$WS_DIR' && source scripts/setup/env_srm27.sh
   ros2 topic hz /livox/lidar                              # 点云 ~10 Hz
   ros2 topic hz /scan                                     # 二维扫描 (建图的输入)
   ros2 run tf2_ros tf2_echo map odom                      # 漂移看这里: z/roll/pitch 应稳定

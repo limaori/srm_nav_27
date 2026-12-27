@@ -1,0 +1,10 @@
+image: gdtest01.pgm
+mode: trinary
+resolution: 0.05000000074505806
+origin:
+- -4.833207687104225
+- -4.492034539407504
+- 0.0
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

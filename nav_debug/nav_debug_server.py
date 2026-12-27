@@ -6,7 +6,7 @@ Then open http://127.0.0.1:8765/.
 Only a typed, allow-listed configuration is accepted; the browser never sends a shell command.
 """
 from __future__ import annotations
-import atexit, base64, functools, json, math, os, re, select, shlex, signal, subprocess, sys, tempfile, threading, time
+import atexit, base64, functools, importlib.util, json, math, os, re, select, shlex, signal, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -1059,6 +1059,218 @@ def _mapping_name(value):
     if not re.fullmatch(r"[\w-]{1,64}", name) or name == "pcd" or name.startswith("-"):
         raise ValueError("请填写 1–64 位地图名（中文、字母、数字、下划线、短横线；不能以 - 开头或使用 pcd）")
     return name
+
+
+def _passage_map_path(value):
+    """Resolve a workspace map for the passage annotator.
+
+    The browser only needs maps saved below ``maps/<name>/``.  Keep this
+    separate from the launch map resolver so the annotator cannot read or
+    write an arbitrary path supplied by a browser request.
+    """
+    name = _mapping_name(value)
+    directory = MAP_ROOT / name
+    yaml_path = directory / f"{name}.yaml"
+    if (not yaml_path.is_file() or yaml_path.is_symlink() or
+            directory.is_symlink()):
+        raise ValueError(f"地图 {name} 不存在本地 YAML")
+    return name, yaml_path
+
+
+def _pgm_token(data, index):
+    """Read one PGM header token, skipping whitespace and comments."""
+    length = len(data)
+    while index < length:
+        byte = data[index]
+        if byte in b" \t\r\n":
+            index += 1
+            continue
+        if byte == ord('#'):
+            end = data.find(b'\n', index)
+            index = length if end < 0 else end + 1
+            continue
+        break
+    start = index
+    while index < length and data[index] not in b" \t\r\n#":
+        index += 1
+    if start == index:
+        raise ValueError("PGM 文件头不完整")
+    return data[start:index], index
+
+
+def _read_pgm(path):
+    """Read the 8-bit P5/P2 map image without loading an image library."""
+    raw = path.read_bytes()
+    magic, index = _pgm_token(raw, 0)
+    if magic not in (b"P5", b"P2"):
+        raise ValueError("地图图片必须是 PGM P5/P2 格式")
+    width, index = _pgm_token(raw, index)
+    height, index = _pgm_token(raw, index)
+    maximum, index = _pgm_token(raw, index)
+    try:
+        width, height, maximum = int(width), int(height), int(maximum)
+    except ValueError as exc:
+        raise ValueError("PGM 尺寸无效") from exc
+    if width <= 0 or height <= 0 or not 0 < maximum <= 255:
+        raise ValueError("仅支持 8 位有效 PGM 地图")
+    if magic == b"P5":
+        # Consume the one delimiter after maxval.  Skipping arbitrary
+        # whitespace here would eat a legitimate first pixel whose value is
+        # itself 0x0a, 0x20, etc.
+        if index >= len(raw) or raw[index] not in b" \t\r\n":
+            raise ValueError("PGM 像素数据缺少头部分隔符")
+        delimiter = raw[index]
+        index += 1
+        if delimiter == ord('\r') and index < len(raw) and raw[index] == ord('\n'):
+            index += 1
+        expected = width * height
+        values = raw[index:index + expected]
+        if len(values) != expected:
+            raise ValueError("PGM 像素数据不完整")
+    else:
+        values = bytearray()
+        while index < len(raw) and len(values) < width * height:
+            token, index = _pgm_token(raw, index)
+            try:
+                value = int(token)
+            except ValueError as exc:
+                raise ValueError("PGM 像素数据无效") from exc
+            if not 0 <= value <= maximum:
+                raise ValueError("PGM 像素超出范围")
+            values.append(value)
+        if len(values) != width * height:
+            raise ValueError("PGM 像素数据不完整")
+    if maximum != 255:
+        values = bytes(round(value * 255 / maximum) for value in values)
+    return width, height, bytes(values)
+
+
+def passage_map_options():
+    options = []
+    for name in sorted(_maps_in_workspace()):
+        try:
+            _, yaml_path = _passage_map_path(name)
+            meta = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) if yaml else None
+            image_name = clean(meta.get("image")) if isinstance(meta, dict) else ""
+            image = (yaml_path.parent / image_name).resolve()
+            if (not image.is_file() or image.parent != yaml_path.parent.resolve() or
+                    image.suffix.lower() != ".pgm"):
+                continue
+            options.append({"name": name, "profile": (yaml_path.parent / "passage_profile.yaml").is_file()})
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return options
+
+
+def passage_geometry_defaults():
+    """Return the relative geometry reused by the RMUL passage calibrator."""
+    scene_path = MAP_ROOT / "rmul_2027" / "simulation" / "sim.yaml"
+    try:
+        scene = yaml.safe_load(scene_path.read_text(encoding="utf-8"))
+        row = scene["passage_model"][0]
+        ax, ay, bx, by, width, wall_begin, wall_end, portal_begin, portal_end = row
+        length = math.hypot(float(bx) - float(ax), float(by) - float(ay))
+        return {
+            "length": length,
+            # The preview must use the same measured side-wall half width as
+            # calibrate_rmul_passages.py.  The model width is retained for
+            # reference, while the box drawn on the map follows the actual
+            # wall projection used when the profile is generated.
+            "half_width": float(scene.get("passage_static_half_width", width)),
+            "model_half_width": float(width),
+            "wall_begin": float(wall_begin),
+            "wall_end": float(wall_end),
+            "portal_begin": float(portal_begin),
+            "portal_end": float(portal_end),
+            "portal_center": 0.5 * (float(portal_begin) + float(portal_end)),
+            "static_half_width": float(scene.get("passage_static_half_width", width)),
+        }
+    except (OSError, KeyError, IndexError, TypeError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError("找不到洞位预览所需的通道尺寸") from exc
+
+
+def passage_map(value):
+    if yaml is None:
+        raise ValueError("洞位标注需要 PyYAML，请先安装 python3-yaml")
+    name, yaml_path = _passage_map_path(value)
+    meta = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("地图 YAML 不是对象")
+    image_name = clean(meta.get("image"))
+    image = (yaml_path.parent / image_name).resolve()
+    if (not image.is_file() or image.parent != yaml_path.parent.resolve() or
+            image.suffix.lower() != ".pgm"):
+        raise ValueError("地图 YAML 必须引用同目录 PGM")
+    width, height, values = _read_pgm(image)
+    origin = meta.get("origin", [0.0, 0.0, 0.0])
+    if not isinstance(origin, list) or len(origin) != 3:
+        raise ValueError("地图 origin 无效")
+    try:
+        origin = [float(value) for value in origin]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("地图 origin 无效") from exc
+    if not all(math.isfinite(value) for value in origin):
+        raise ValueError("地图 origin 无效")
+    try:
+        resolution = float(meta.get("resolution", 0.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("地图分辨率无效") from exc
+    if not math.isfinite(resolution) or resolution <= 0:
+        raise ValueError("地图分辨率无效")
+    return {
+        "name": name,
+        "width": width,
+        "height": height,
+        "resolution": resolution,
+        "origin": origin,
+        "negate": int(meta.get("negate", 0)),
+        "values_b64": base64.b64encode(values).decode("ascii"),
+        "profile": (yaml_path.parent / "passage_profile.yaml").is_file(),
+        "geometry": passage_geometry_defaults(),
+    }
+
+
+def save_passage_profile(request):
+    if yaml is None:
+        raise ValueError("洞位标注需要 PyYAML，请先安装 python3-yaml")
+    name, yaml_path = _passage_map_path(request.get("map"))
+    holes = request.get("holes")
+    if not isinstance(holes, list) or not holes:
+        raise ValueError("请至少标注一个洞")
+    if len(holes) > 64:
+        raise ValueError("一次最多标注 64 个洞")
+    normalized = []
+    for row in holes:
+        if not isinstance(row, dict):
+            raise ValueError("洞位数据格式无效")
+        try:
+            x, y, angle = float(row["x"]), float(row["y"]), float(row["angle"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("洞位需要有限的 X、Y、角度") from exc
+        if not all(math.isfinite(value) for value in (x, y, angle)):
+            raise ValueError("洞位需要有限的 X、Y、角度")
+        normalized.append((x, y, angle))
+
+    profile_script = ROOT / "scripts" / "mapping" / "calibrate_rmul_passages.py"
+    spec = importlib.util.spec_from_file_location("srm27_passage_calibrator", profile_script)
+    if spec is None or spec.loader is None:
+        raise ValueError("找不到洞位标定脚本")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    profile = module.build_profile(yaml_path, normalized, confirmed=True)
+    target = yaml_path.parent / "passage_profile.yaml"
+    overwrite = request.get("overwrite") is True
+    if target.is_symlink():
+        raise ValueError("已有 passage_profile.yaml 是符号链接，拒绝覆盖")
+    if target.exists() and not overwrite:
+        raise ValueError("已有 passage_profile.yaml，请勾选允许覆盖后再保存")
+    content = yaml.safe_dump(profile, sort_keys=False, allow_unicode=True)
+    if overwrite:
+        target.write_text(content, encoding="utf-8")
+    else:
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(content)
+    return {"map": name, "file": _rel_asset(target), "profile": profile}
 
 
 def _mapping_source(name):
@@ -2191,6 +2403,14 @@ class Handler(BaseHTTPRequestHandler):
             payload.update(pcd_options())
             payload["point_lio_sources"] = point_lio_sources()
             return self.send_json(payload)
+        if path == "/api/passage/maps":
+            return self.send_json({"maps": passage_map_options()})
+        if path == "/api/passage/map":
+            name = (query.get("name") or [""])[0]
+            try:
+                return self.send_json(passage_map(name))
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
         if path == '/api/version':
             return self.send_json({'name': 'nav_debug', 'version': VERSION})
         if path == '/nav_debug/web/index.html':
@@ -2233,6 +2453,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(basic_test(c))
             if path == "/api/mapping/prior": return self.send_json(build_mapping_prior(c))
             if path == "/api/mapping/save": return self.send_json(save_mapping(c))
+            if path == "/api/passage/profile": return self.send_json(save_passage_profile(c))
             if path == "/api/launch/validate": return self.send_json({"valid": True, "command": shell_display(build_command(c))})
             if path == "/api/teleop/start": return self.send_json(start_teleop(c.get("frame", "body")))
             if path == "/api/teleop/speed": return self.send_json(set_teleop_speed(c.get("speed")))
