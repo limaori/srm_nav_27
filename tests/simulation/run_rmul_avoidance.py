@@ -19,7 +19,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Imu, JointState
-from srm27_minco_interfaces.msg import PassageState
+from srm27_minco_interfaces.msg import PassageHeading, PassageHeadingFeedback, PassageState
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
@@ -72,6 +72,9 @@ class Circuit(Node):
         self.create_subscription(Odometry, 'chassis_odometry_gt', self.ground_truth, recording)
         self.create_subscription(JointState, 'joint_states', self.joints, recording)
         self.create_subscription(PassageState, 'passage/state', self.passage, recording)
+        self.create_subscription(PassageHeading, 'passage/heading_request', self.heading_request, 100)
+        self.create_subscription(PassageHeadingFeedback, 'passage/heading_feedback',
+                                 self.heading_feedback, 100)
         self.create_subscription(String, 'dynamic_tracks',
                                  lambda m: self.save('tracks', self.now(), json.loads(m.data)),
                                  recording)
@@ -119,6 +122,14 @@ class Circuit(Node):
     def passage(self, msg):
         self.save('passage', sec(msg.stamp), msg.phase, msg.lane_index, msg.direction,
                   msg.lower_gimbal_requested, msg.committed, msg.under_beam)
+
+    def heading_request(self, msg):
+        self.save('request', sec(msg.stamp), msg.request_id, msg.enabled, msg.lower_gimbal,
+                  msg.yaw, msg.align_yaw)
+
+    def heading_feedback(self, msg):
+        self.save('feedback', sec(msg.stamp), msg.request_id, msg.aligned, msg.gimbal_lowered,
+                  msg.ready, msg.yaw_rate_command)
 
     def tf(self, msg):
         for tf in msg.transforms:
@@ -228,6 +239,10 @@ def main():
     print('mobility', mobility_summary([report]))
     if not report['complete']:
         raise SystemExit('Incomplete circuit')
+    timing = report['motion'].get('passage_timing', [])
+    if (any(not event['ordered'] for event in timing) or
+            sum(event['entry_s'] is not None for event in timing) < len(report['tunnels'])):
+        raise SystemExit('Missing or out-of-order fold, yaw or entry feedback')
 
 
 if __name__ == '__main__':

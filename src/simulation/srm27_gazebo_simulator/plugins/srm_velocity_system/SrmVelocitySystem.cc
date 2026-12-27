@@ -76,7 +76,8 @@ class SrmVelocitySystemPrivate
   public: int64_t headingSampleNs{0};
   public: int64_t headingFeedbackPubNs{0};
   public: double headingIntegral{0.0};
-  public: double headingError{0.0};
+  public: bool trackingYaw{false};
+  public: bool lastLoweredPublished{false};
   public: double gimbalLowerProgress{0.0};
   public: ignition::gazebo::Entity bigPitchJoint{ignition::gazebo::kNullEntity};
   public: ignition::gazebo::Entity smallPitchJoint{ignition::gazebo::kNullEntity};
@@ -106,41 +107,54 @@ class SrmVelocitySystemPrivate
     if (latestHeadingReq) {
       const auto age = ns - rclcpp::Time(latestHeadingReq->stamp).nanoseconds();
       active = latestHeadingReq->enabled && std::isfinite(latestHeadingReq->yaw) &&
-        age >= -50000000 && age <= 250000000;
+        age >= -50000000 && age <= 180000000;
     }
     if (!active) {
       headingAligned = false;
-      headingError = 0.0;
+      trackingYaw = false;
+      lastLoweredPublished = false;
       headingIntegral = 0.0;
       lastReadyPublished = false;
+      // 请求失联只撤销转向，保持低姿态和停旋，不能在梁下交还普通自转。
+      if (latestHeadingReq && latestHeadingReq->enabled) {
+        return 0.0;
+      }
       gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
       return std::nullopt;
     }
 
     const auto & activeReq = *latestHeadingReq;
     const bool wantLower = activeReq.lower_gimbal;
+    const bool newRequest = activeReq.request_id != headingRequestId || wantLower != lowering;
     lowering = wantLower;
     if (wantLower) {
       gimbalLowerProgress = std::min(1.0, gimbalLowerProgress + dt / kGimbalActuationTime);
     } else {
       gimbalLowerProgress = std::max(0.0, gimbalLowerProgress - dt / kGimbalActuationTime);
     }
-    const double error = std::remainder(activeReq.yaw - yaw, 2.0 * M_PI);
-    headingError = error;
-    const bool newRequest = activeReq.request_id != headingRequestId;
     if (newRequest) {
-      headingAligned = false;
-      headingIntegral = 0.0;
+      trackingYaw = false;
+      lastLoweredPublished = false;
       headingRequestId = activeReq.request_id;
     }
+    // 保姿期只刹停原自转，不能根据 TF 的滞后角差回转。先回报低头，再接受通道转向。
+    const bool gimbalLowered = articulated ? (wantLower && atPassagePose) : gimbalLowerProgress >= 0.99;
+    const bool align = activeReq.align_yaw &&
+      (!wantLower || trackingYaw || (lastLoweredPublished && gimbalLowered));
+    const bool changed = newRequest || align != trackingYaw;
+    if (changed) {
+      headingAligned = false;
+      headingIntegral = 0.0;
+    }
+    trackingYaw = align;
+    const double error = align ? std::remainder(activeReq.yaw - yaw, 2.0 * M_PI) : 0.0;
     if (std::abs(error) < 0.015) {
       headingIntegral = 0.0;
     } else if (std::abs(error) < 0.35) {
       // 接近目标时抵消轮地静摩擦，避免剩余数度误差无法到位。
       headingIntegral = std::clamp(headingIntegral + 2.5 * error * dt, -0.50, 0.50);
     }
-    headingAligned = passageHeadingAligned(error, yawRate, headingAligned);
-    const bool gimbalLowered = articulated ? (wantLower && atPassagePose) : gimbalLowerProgress >= 0.99;
+    headingAligned = align && passageHeadingAligned(error, yawRate, headingAligned);
     const bool ready = headingAligned && (!wantLower || gimbalLowered);
     // 用剩余角度和底盘的制动能力限制转速，在入洞前收敛。实际驱动力矩
     // 仍由 PreUpdate 按惯量和最大角加速度限幅，平移可与转向同时执行。
@@ -150,8 +164,10 @@ class SrmVelocitySystemPrivate
         15.0 * error + headingIntegral - 0.15 * yawRate, -rateLimit, rateLimit);
 
     // 50 Hz（或状态跃迁时立刻）回报统一就绪状态；闭环力矩在每个物理步直接施加。
-    if (newRequest || ready != lastReadyPublished || (ns - headingFeedbackPubNs) >= 20000000) {
+    if (changed || gimbalLowered != lastLoweredPublished ||
+        ready != lastReadyPublished || (ns - headingFeedbackPubNs) >= 20000000) {
       headingFeedbackPubNs = ns;
+      lastLoweredPublished = gimbalLowered;
       lastReadyPublished = ready;
       Feedback feedback;
       feedback.stamp = rclcpp::Time(ns, RCL_ROS_TIME);
@@ -830,8 +846,10 @@ void SrmVelocitySystem::PreUpdate(
         return true;
       }
       if (joint == drive.gimbalJoint && drive.gimbalWorldRate) {
+        // 扫掠受阻会暂时撤回转向。底盘制动期间也要锁住已折叠的大 yaw 关节。
+        const bool holdFold = drive.lowering && (drive.atPassagePose || drive.trackingYaw);
         const double velocity = drive.worldYaw.align(
-          error, drive.lowering ? drive.headingError : 0.0, angularVel.Z(), dt);
+          error, holdFold, angularVel.Z(), dt);
         _ecm.SetComponentData<JointVelocityCmd>(joint, {velocity});
         return std::abs(error) < 0.002 && std::abs(velocity) < 0.08;
       }

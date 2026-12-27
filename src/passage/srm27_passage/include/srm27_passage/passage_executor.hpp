@@ -106,7 +106,8 @@ public:
     }
   }
 
-  void release(const rclcpp::Time & stamp);
+  // 路径结束时若车体尚未离开保护区，释放路径锁存但保留低姿态和停旋。
+  void release(const rclcpp::Time & stamp, std::optional<double> hold_yaw = std::nullopt);
 
   std::optional<StepOutput> step(
     const StepInput & input, const rclcpp_lifecycle::LifecycleNode::SharedPtr & node);
@@ -128,7 +129,7 @@ private:
 
   void publishCommit(const rclcpp::Time & stamp, bool committed);
   void publishHeading(
-    const rclcpp::Time & stamp, double yaw, bool enabled, bool lower_gimbal);
+    const rclcpp::Time & stamp, double yaw, bool enabled, bool lower_gimbal, bool align_yaw);
   void publishOccupancy(const Passage & lane, const rclcpp::Time & stamp);
   void publishState(
     const rclcpp::Time & stamp, std::uint8_t phase_code, int lane_index, int direction,

@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import tty
 
 # 独立 DDS 域，避免接触正在运行的机器人或仿真。
 os.environ['ROS_DOMAIN_ID'] = '187'
@@ -35,6 +36,8 @@ def main():
     feedback = []
     node.create_subscription(PassageHeadingFeedback, 'passage/heading_feedback', feedback.append, 10)
     master, slave = pty.openpty()
+    # 节点打开串口前先关闭 PTY 回显，避免启动阶段写入的上行帧被当作下行帧。
+    tty.setraw(slave)
     os.set_blocking(master, False)
     config = f'''/**:
   ros__parameters:
@@ -49,7 +52,8 @@ def main():
     request = PassageHeading(request_id=1, enabled=True, yaw=0.6, lower_gimbal=True)
     state = PassageState(phase=PassageState.PHASE_ALIGN, target_yaw=0.6)
     yaw = 0.1
-    status = 3  # 故意用旧完成状态检验大角差不会被放行。
+    status = 1
+    send_feedback = True
     send_tf = True
     send_request = True
     send_velocity = True
@@ -77,8 +81,9 @@ def main():
                 transform.transform.rotation.z = math.sin(yaw/2)
                 transform.transform.rotation.w = math.cos(yaw/2)
                 tf_pub.publish(TFMessage(transforms=[transform]))
-            os.write(master, wire.build_frame(wire.PKT_CHASSIS_SPEED,
-                     wire.build_chassis_speed(0.4, 0, 0, 0, 0, status)))
+            if send_feedback:
+                os.write(master, wire.build_frame(wire.PKT_CHASSIS_SPEED,
+                         wire.build_chassis_speed(0.4, 0, 0, 0, 0, status)))
             try:
                 buffer.extend(os.read(master, 65536))
             except BlockingIOError:
@@ -107,11 +112,26 @@ def main():
                 '-r', '/tf:=tf', '-r', '/tf_static:=tf_static'], stdout=log, stderr=log)
             try:
                 pump(2.5)
+                assert frames and frames[-1][2:] == (0.0, 2, 0.0), frames[-3:]
+                status = 2
+                pump(0.25)
+                assert not feedback[-1].gimbal_lowered and not feedback[-1].aligned
+                assert not any(f[3] == 1 for f in frames), '尚未低头完成，不得发送 ALIGN'
+                status = 3
+                pump(0.25)
+                assert feedback[-1].gimbal_lowered and not feedback[-1].ready
+                assert not feedback[-1].aligned and frames[-1][2:] == (0.0, 2, 0.0)
+                print('PASS HOLD requests folding, status 3 confirms pose only until yaw is requested')
+                request.align_yaw = True
+                pump(0.25)
                 assert frames and frames[-1][3] == 1, frames[-3:]
                 assert abs(frames[-1][4]-0.5) < 0.001, frames[-1]
                 assert frames[-1][2] == 0, '过洞 PID 不应再叠加普通 wz'
                 assert feedback and not feedback[-1].aligned, '旧完成状态不能越过大角差检查'
                 print('PASS existing heading request + namespaced TF -> signed yaw_delta, stale ready rejected')
+                status = 1
+                pump(0.25)
+                assert frames[-1][3] == 1 and not feedback[-1].ready, '转向期间 BUSY 不得重置低头确认'
                 request.yaw = -0.4
                 pump(0.25)
                 assert abs(frames[-1][4]+0.5) < 0.001, frames[-1]
@@ -146,6 +166,45 @@ def main():
                 print('PASS +/-10° map yaw check gates both READY and HOLD without bypassing firmware')
                 yaw = request.yaw
                 pump(0.25)
+                state.phase = PassageState.PHASE_ALIGN
+                request.request_id += 1
+                status = 2
+                pump(0.25)
+                assert frames[-1][2:] == (0.0, 2, 0.0) and not feedback[-1].aligned
+                status = 3
+                pump(0.25)
+                assert frames[-1][3] == 1 and feedback[-1].ready
+                send_feedback = False
+                pump(0.35)
+                assert frames[-1][2:] == (0.0, 2, 0.0), '反馈超时应撤回转向'
+                status = 1
+                send_feedback = True
+                pump(0.25)
+                assert frames[-1][2:] == (0.0, 2, 0.0)
+                status = 3
+                pump(0.25)
+                assert frames[-1][3] == 1 and feedback[-1].ready
+                print('PASS new request and feedback timeout both require a fresh HOLD confirmation')
+                request.align_yaw = False
+                pump(0.25)
+                assert frames[-1][2:] == (0.0, 2, 0.0)
+                assert feedback[-1].gimbal_lowered and not feedback[-1].ready
+                send_feedback = False
+                request.align_yaw = True
+                pump(0.08)
+                assert frames[-1][3] == 1 and not feedback[-1].ready, '保姿回报不能确认洞口方向'
+                send_feedback = True
+                pump(0.2)
+                assert feedback[-1].ready
+                request.lower_gimbal = False
+                status = 2
+                pump(0.25)
+                assert frames[-1][2:] == (0.0, 2, 0.0) and not feedback[-1].ready
+                request.lower_gimbal = True
+                status = 3
+                pump(0.25)
+                assert frames[-1][3] == 1 and feedback[-1].ready
+                print('PASS HOLD ready cannot grant entry, real hardware always requires fold feedback')
                 send_request = False
                 pump(0.3)
                 assert frames[-1] == (0, 0, 0, 2, 0), frames[-1]

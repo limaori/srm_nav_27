@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include "srm27_passage/passage_executor.hpp"
 #include "srm27_passage/passage_preview.hpp"
 #include "srm27_passage/passage_progress.hpp"
 #include "srm27_passage/passage_walls.hpp"
@@ -44,6 +45,22 @@ TEST(PassageApproach, ClearTurnRadiusWithoutBackingThroughThePortal)
   EXPECT_EQ(retreat(-2.658, 0.04, 1.0, 0.05), 0.0);
   EXPECT_EQ(retreat(-2.658, 0.04, 0.15, 2.4), 0.0);
   EXPECT_GT(passageTurnBackoff(0.08, 0.19, 0.369, 0.495, -0.02, 0.12, -0.1), 0.0);
+  // RMUC 4 号洞反向，中心离门柱 0.275 m。已压头可以沿原姿态退出，未压头不能放宽。
+  EXPECT_EQ(passageTurnBackoff(-1.543, -1.697, 0.369, 0.495, 0.04, 0.01, 0.0), 0.0);
+  EXPECT_NEAR(passageTurnBackoff(-1.543, -1.697, 0.369, 0.495, 0.04, 0.01, 0.0, true),
+    0.380, 1e-6);
+  EXPECT_EQ(passageTurnBackoff(-1.30, -1.697, 0.369, 0.495, 0.04, 0.01, 0.0, true), 0.0);
+}
+
+TEST(PassageApproach, BrakeBeforeObliqueApproachConsumesTurningRoom)
+{
+  using srm27_passage::brakingIntoPassage;
+  for (const double side : {-1.0, 1.0}) {
+    EXPECT_TRUE(brakingIntoPassage(0.50, side * 0.71, 0.08, -side * 0.43, 0.35, 0.555));
+    EXPECT_FALSE(brakingIntoPassage(0.50, side * 0.71, 0.08, side * 0.43, 0.35, 0.555));
+    EXPECT_FALSE(brakingIntoPassage(0.50, side * 0.71, 0.08, -side * 0.10, 0.35, 0.555));
+    EXPECT_FALSE(brakingIntoPassage(0.90, side * 0.71, 0.08, -side * 0.43, 0.35, 0.555));
+  }
 }
 
 TEST(PassageApproach, AccountForLateralStoppingAndBothWallEstimates)
@@ -249,6 +266,41 @@ TEST(PassagePreview, HeadingFollowsPassageDirection)
   EXPECT_NEAR(forward, lane_heading - forward_yaw, 1e-9);
 }
 
+TEST(PassagePreview, LowerBeforeTurningAndRequireFreshDualConfirmationForEntry)
+{
+  using srm27_passage::passageHeadingPermission;
+  srm27_minco_interfaces::msg::PassageHeadingFeedback fb;
+  fb.request_id = 42;
+  const auto check = [&](bool aligning, double age = 0.02) {
+    return passageHeadingPermission(true, true, aligning, 42, &fb, age);
+  };
+  EXPECT_FALSE(passageHeadingPermission(true, true, false, 42, nullptr, 0).may_align);
+  fb.aligned = true;  // 仅保持当前朝向，压头未完成。
+  EXPECT_FALSE(check(false).may_align);
+  fb.gimbal_lowered = true;
+  fb.ready = true;
+  EXPECT_FALSE(passageHeadingPermission(true, false, false, 42, &fb, 0.02).may_align);
+  EXPECT_FALSE(passageHeadingPermission(true, true, false, 43, &fb, 0.02).may_align);
+  EXPECT_FALSE(check(false, 0.19).may_align);
+  EXPECT_FALSE(check(false, -0.06).may_align);
+  EXPECT_TRUE(check(false).may_align);
+  EXPECT_FALSE(check(false).ready);
+  fb.aligned = fb.ready = fb.gimbal_lowered = false;  // 对准洞口途中，实车回报 BUSY。
+  EXPECT_TRUE(check(true).may_align);
+  EXPECT_FALSE(check(true).ready);
+  EXPECT_FALSE(check(true, 0.19).may_align);
+  EXPECT_FALSE(check(false).may_align);
+  fb.aligned = true;
+  EXPECT_FALSE(check(true).ready);
+  fb.gimbal_lowered = fb.ready = true;
+  EXPECT_TRUE(check(true).ready);
+  fb.yaw_rate_command = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(check(true).may_align);
+  // 已固定在折叠姿态的车模无需重新低头，仍需收到航向到位。
+  EXPECT_TRUE(passageHeadingPermission(false, false, false, 42, nullptr, 0).may_align);
+  EXPECT_FALSE(passageHeadingPermission(false, false, false, 42, nullptr, 0).ready);
+}
+
 TEST(PassagePreview, HoldFeedbackCannotAuthorizeOppositeDirection)
 {
   using srm27_passage::passageHeadingReady;
@@ -317,6 +369,17 @@ TEST(PassageEgress, HandsBackOutgoingRouteAndRejectsStaleReentry)
   EXPECT_FALSE(egress.waitForPlan(std::nullopt, lane, {4, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {0, 1}, 7, 3.2));
   EXPECT_FALSE(egress.waitForPlan(reverse, lane, {4, 1}, 7, 4.0));
+}
+
+TEST(PassageProgress, PathReleaseKeepsProtectionUntilTheChassisIsClear)
+{
+  srm27_passage::PassageExecutor executor;
+  const rclcpp::Time stamp(1, 0, RCL_ROS_TIME);
+  executor.release(stamp, 0.0);
+  EXPECT_FALSE(executor.locked());
+  EXPECT_TRUE(executor.occupied());
+  executor.release(stamp);
+  EXPECT_FALSE(executor.occupied());
 }
 
 TEST(PassageProgress, CommitAndHoldToClearanceOfRear)

@@ -6,3 +6,5 @@ uint64 request_id
 bool enabled
 float64 yaw
 bool lower_gimbal
+# enabled 时，false 只刹停自转、保姿，禁止追踪洞口 yaw。收到本次压头完成反馈后才能置 true。
+bool align_yaw

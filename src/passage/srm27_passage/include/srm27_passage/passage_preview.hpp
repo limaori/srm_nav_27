@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "srm27_minco_interfaces/msg/passage_heading.hpp"
+#include "srm27_minco_interfaces/msg/passage_heading_feedback.hpp"
 #include "srm27_passage/passage.hpp"
 
 namespace srm27_passage
@@ -132,6 +133,17 @@ inline bool shouldLatchPassage(
   return std::abs(lateral_offset) <= lateral_limit;
 }
 
+// 斜向切入时，等当前位置进入漏斗再刹车可能已经贴住门柱。
+// 只在制动行程会切入洞口转身范围时提前接管，平行路过或远离中线不触发。
+inline bool brakingIntoPassage(
+  double entry_gap, double lateral, double axial_stopping, double lateral_stopping,
+  double half_width, double turn_clearance)
+{
+  return entry_gap > 0.0 && entry_gap - axial_stopping <= turn_clearance &&
+         lateral * lateral_stopping < 0.0 &&
+         std::abs(lateral) - std::abs(lateral_stopping) <= half_width;
+}
+
 // 先完成粗航向对准，再用雷达实时图配准通道边界。已获得双侧配准后，
 // traverse 期间不重复扫墙，单侧配准则继续尝试升级为双侧配准。
 inline bool shouldScanPassageWalls(
@@ -147,6 +159,27 @@ inline double passageHeading(double lane_heading, int direction, double forward_
   constexpr double kPi = 3.14159265358979323846;
   return std::remainder(
     lane_heading + (direction < 0 ? kPi : 0.0) - forward_yaw, 2.0 * kPi);
+}
+
+struct PassageHeadingPermission
+{
+  bool may_align;
+  bool ready;
+};
+
+// 保姿时先等本次低头确认。实车一旦开始转向，组合反馈会由 3 回落到 1，
+// 因此连续转向期间保留授权，失联或转向被撤回后重新等确认。进洞始终要最新的双到位。
+inline PassageHeadingPermission passageHeadingPermission(
+  bool needs_fold, bool lower_requested, bool was_aligning, std::uint64_t request_id,
+  const srm27_minco_interfaces::msg::PassageHeadingFeedback * feedback, double age)
+{
+  const bool fresh = feedback && feedback->request_id == request_id &&
+    age >= -0.05 && age <= 0.18 && std::isfinite(feedback->yaw_rate_command);
+  const bool may_align = !needs_fold ||
+    (lower_requested && fresh && (was_aligning || feedback->gimbal_lowered));
+  const bool ready = may_align && was_aligning && fresh && feedback->aligned &&
+    (!needs_fold || (feedback->gimbal_lowered && feedback->ready));
+  return {may_align, ready};
 }
 
 // 保姿与转向共用一次过洞请求号。即使保姿已到位，仍需核对上次实际下发的
@@ -177,14 +210,16 @@ inline bool passageNeedsStagingRetreat(double along, double safe_stage)
   return std::isfinite(along) && std::isfinite(safe_stage) && along > safe_stage + 0.04;
 }
 
-// wall_entry 已扣除车身半长及轴向安全余量。仅在墙外给扫角额外留出空间。
+// wall_entry 已扣除车身半长及轴向安全余量。折叠确认后允许车头已探入、
+// 旋转中心仍在墙外的车沿原姿态后撤。旋转中心始终保留轴向安全余量。
 // 返回沿通道轴线需后退的距离，实际速度仍由完整制动扫掠决定。
 inline double passageTurnBackoff(
   double along, double wall_entry, double half_length, double turn_radius,
-  double lateral_error, double speed, double yaw_rate)
+  double lateral_error, double speed, double yaw_rate, bool folded = false)
 {
   const double stage = wall_entry - std::max(0.0, turn_radius - half_length) - 0.10;
-  if (along < wall_entry && passageNeedsStagingRetreat(along, stage) &&
+  const double retreat_limit = wall_entry + (folded ? half_length : 0.0);
+  if (along < retreat_limit && passageNeedsStagingRetreat(along, stage) &&
     std::abs(lateral_error) < 0.14 && passageTurnMayBegin(speed, yaw_rate, 0.45, 0.30))
   {
     return along - stage;

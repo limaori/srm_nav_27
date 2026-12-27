@@ -177,9 +177,63 @@ def rmuc_traversals(ego, lanes):
     return [(name, direction) for _, name, direction in sorted(traversals)]
 
 
+def passage_timing(rows):
+    """Check each turn authorization, including retries after a blocked sweep."""
+    requests, feedback = defaultdict(list), defaultdict(list)
+    for row in rows.get('request', []):
+        if row[2] and row[3]:
+            requests[row[1]].append(row)
+    for row in rows.get('feedback', []):
+        feedback[row[1]].append(row)
+    # The executor publishes request and phase using the same ROS stamp.
+    entries = {r[0]: r[2:4] for r in rows['passage'] if r[1] == 3}
+    events = []
+    for ident, commands in requests.items():
+        replies = feedback[ident]
+        fold = next((r[0] for r in replies if r[3]), None)
+        starts = []
+        holding_since = None
+        for stamp, _, _, _, _, aligning in commands:
+            if not aligning and holding_since is None:
+                holding_since = stamp
+            elif aligning and holding_since is not None:
+                starts.append((holding_since, stamp))
+                holding_since = None
+        align = starts[0][1] if starts else None
+        turn = next((r[0] for r in replies if abs(r[5]) > 1.e-6), None)
+        ready = next((r[0] for r in replies if all(r[2:5])), None)
+        entry_command = next((r for r in commands if r[0] in entries), None)
+        entry = entry_command[0] if entry_command else None
+        # Gazebo feedback is stamped at the physics step. The controller's /clock
+        # may lag by up to the same 50 ms allowed by its feedback freshness check.
+        early = any((r[2] or r[4] or abs(r[5]) > 1.e-6) and
+                    (fold is None or r[0] <= fold or align is None or r[0] < align)
+                    for r in replies)
+        confirmations = [t for t, _, aligned, lowered, done, wz in replies
+                         if lowered and not aligned and not done and abs(wz) <= 1.e-6]
+        fold_confirmed = all(any(max(hold, start - .18) <= t <= start + .05
+                                 for t in confirmations) for hold, start in starts)
+        entry_confirmed = True
+        if entry is not None:
+            # A blocked sweep can withdraw and reissue ALIGN under the same ID.
+            # A READY from before that withdrawal cannot authorize this entry.
+            last_start = max((start for _, start in starts if start <= entry), default=None)
+            entry_confirmed = entry_command[5] and last_start is not None and any(
+                max(last_start, entry - .18) <= r[0] <= entry + .05 and all(r[2:5])
+                for r in replies)
+        ordered = not early and not commands[0][5] and fold_confirmed and entry_confirmed
+        lane, direction = entries.get(entry, (None, None))
+        events.append(dict(request_id=ident, lane=lane, direction=direction, fold_s=fold,
+                           turn_authorizations=len(starts),
+                           align_s=align, turn_s=turn, ready_s=ready, entry_s=entry, ordered=ordered))
+    return events
+
+
 def motion_audit(rows, ego, world='rmul_2027', *, lanes=None):
     """Check speed preservation and actual pitch independently of encounter scoring."""
     audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
+    if rows.get('request'):
+        audit['passage_timing'] = passage_timing(rows)
     if ego.shape[1] > 5:
         audit['peak_world_yaw_rad_s'] = round(float(np.max(abs(ego[:, 5]))), 3)
     raw, safe = (np.asarray(rows[k]) for k in ('raw', 'safe'))
@@ -331,7 +385,7 @@ def evaluate(directory):
         for line in stream:
             key, *values = json.loads(line)
             if key in ('goal', 'result', 'gt', 'tf', 'odom', 'state', 'tracks',
-                       'raw', 'safe', 'pitch', 'passage'):
+                       'raw', 'safe', 'pitch', 'passage', 'request', 'feedback'):
                 rows[key].append(values)
     goals, results = rows['goal'], rows['result']
     if not goals or len(goals) != len(results):

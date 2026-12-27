@@ -134,12 +134,16 @@ void Srm27NavProtocolNode::createSubscription()
     "passage/heading_request", 1,
     [this](srm27_minco_interfaces::msg::PassageHeading::ConstSharedPtr msg) {
       std::lock_guard<std::mutex> lock(send_mutex_);
-      if (msg->request_id != passage_heading_.request_id ||
-          msg->enabled != passage_heading_.enabled ||
-          std::abs(wrapToPi(msg->yaw - passage_heading_.yaw)) > 0.001) {
+      const bool changed = msg->request_id != passage_heading_.request_id ||
+        msg->enabled != passage_heading_.enabled || msg->lower_gimbal != passage_heading_.lower_gimbal;
+      if (changed || !msg->enabled || (!msg->align_yaw && passage_heading_.align_yaw)) {
+        passage_fold_confirmed_ = false;
+      }
+      if (changed || msg->align_yaw != passage_heading_.align_yaw ||
+          (msg->align_yaw && std::abs(wrapToPi(msg->yaw - passage_heading_.yaw)) > 0.001)) {
+        ++passage_revision_;
         passage_feedback_flag_ = 0;
-        passage_feedback_received_ = {};
-        passage_sent_flag_ = PASSAGE_NORMAL;
+        passage_sent_stage_ = PassageStage::inactive;
       }
       passage_heading_ = *msg;
       passage_heading_received_ = std::chrono::steady_clock::now();
@@ -994,17 +998,25 @@ void Srm27NavProtocolNode::sendData()
       continue;
     }
 
+    PassageStage stage;
+    uint64_t revision;
     {  // 组帧: 只在取状态和递增 seq 时加锁; 打包与 write 都在锁外
       std::lock_guard<std::mutex> lk(send_mutex_);
       // 自增在拷贝前完成，避免循环开始后被拷贝覆盖
       send_robot_cmd_data_.frame_header.seq++;
       local_data_copy = send_robot_cmd_data_;
       fillSpeedVector(local_data_copy, last_sent, last_sent_at);
-      fillPassageCommand(local_data_copy);
+      revision = passage_revision_;
+      stage = fillPassageCommand(local_data_copy);
       if (last_sent_at == std::chrono::steady_clock::time_point{}) {
         local_data_copy.passage_flag = passage_heading_.enabled ? PASSAGE_HOLD : PASSAGE_NORMAL;
         local_data_copy.yaw_delta = 0.0F;
-        passage_sent_flag_ = PASSAGE_NORMAL;
+        stage = PassageStage::inactive;
+        passage_fold_confirmed_ = false;
+      }
+      if (stage != passage_sent_stage_) {
+        passage_sent_stage_ = PassageStage::inactive;
+        passage_feedback_flag_ = 0;
       }
     }
 
@@ -1038,6 +1050,13 @@ void Srm27NavProtocolNode::sendData()
       }
       last_sent_at = std::chrono::steady_clock::now();
       last_sent = local_data_copy;
+      if (stage != PassageStage::inactive) {
+        std::lock_guard<std::mutex> lk(send_mutex_);
+        // write 期间请求可能已被撤回或切换，不能用旧指令确认新请求。
+        if (revision == passage_revision_) {
+          passage_sent_stage_ = stage;
+        }
+      }
     } catch (const std::exception & ex) {
       RCLCPP_ERROR(get_logger(), "Error sending data: %s", ex.what());
       last_sent_at = {};
@@ -1065,13 +1084,12 @@ void Srm27NavProtocolNode::sendData()
   sendZeroFramesOnExit();
 }
 
-void Srm27NavProtocolNode::fillPassageCommand(SendRobotCmdData & frame)
+Srm27NavProtocolNode::PassageStage Srm27NavProtocolNode::fillPassageCommand(SendRobotCmdData & frame)
 {
   frame.passage_flag = PASSAGE_NORMAL;
   frame.yaw_delta = 0.0F;
-  passage_sent_flag_ = PASSAGE_NORMAL;
   if (!passage_heading_.enabled) {
-    return;
+    return PassageStage::inactive;
   }
   const auto steady_now = std::chrono::steady_clock::now();
   const double request_age = (now() - rclcpp::Time(passage_heading_.stamp)).seconds();
@@ -1099,21 +1117,33 @@ void Srm27NavProtocolNode::fillPassageCommand(SendRobotCmdData & frame)
     frame.speed_vector = {};
     frame.passage_flag = PASSAGE_HOLD;
     passage_feedback_flag_ = 0;
-    return;
+    passage_fold_confirmed_ = false;
+    return PassageStage::inactive;
+  }
+  // HOLD 在原固件中同时请求折叠并保持当前航向，不把洞口角差发给底盘。
+  // 请求和实际回包都要有效。即使上游提前授权，仍须先收到本次保姿低头完成的 3。
+  frame.speed_vector.wz = 0.0F;
+  const bool feedback_fresh =
+    std::chrono::duration<double>(steady_now - passage_feedback_received_).count() <= 0.18;
+  if (!feedback_fresh) {
+    passage_fold_confirmed_ = false;
+  }
+  // 实车的 HOLD 和 ALIGN 都触发折叠，不能用仿真固定姿态配置跳过实车回包。
+  if (!passage_heading_.align_yaw || !passage_fold_confirmed_) {
+    frame.passage_flag = PASSAGE_HOLD;
+    return PassageStage::folding;
   }
   using State = srm27_minco_interfaces::msg::PassageState;
   const bool traversing =
     (passage_state_.phase == State::PHASE_TRAVERSE || passage_state_.phase == State::PHASE_REVERSE) &&
     std::chrono::duration<double>(steady_now - passage_state_received_).count() <= 0.18 &&
     std::abs(wrapToPi(passage_heading_.yaw - passage_state_.target_yaw)) <= 0.001;
-  const bool aligned = passage_feedback_flag_ >= 2 &&
-    std::chrono::duration<double>(steady_now - passage_feedback_received_).count() <= 0.18 &&
+  const bool aligned = passage_sent_stage_ == PassageStage::tracking &&
+    feedback_fresh && passage_feedback_flag_ >= 2 &&
     std::abs(passage_yaw_error_) <= kPassageYawTolerance;
   frame.passage_flag = traversing && aligned ? PASSAGE_HOLD : PASSAGE_ALIGN;
   frame.yaw_delta = frame.passage_flag == PASSAGE_ALIGN ? static_cast<float>(passage_yaw_error_) : 0.0F;
-  // 过洞转向只由底盘航向 PID 负责，避免与普通 wz 指令重复叠加。
-  frame.speed_vector.wz = 0.0F;
-  passage_sent_flag_ = frame.passage_flag;
+  return PassageStage::tracking;
 }
 
 void Srm27NavProtocolNode::publishPassageFeedback(uint8_t flag)
@@ -1121,15 +1151,24 @@ void Srm27NavProtocolNode::publishPassageFeedback(uint8_t flag)
   std::lock_guard<std::mutex> lock(send_mutex_);
   const auto steady_now = std::chrono::steady_clock::now();
   const double request_age = (now() - rclcpp::Time(passage_heading_.stamp)).seconds();
-  const bool active = flag <= 3 && passage_heading_.enabled && passage_sent_flag_ != PASSAGE_NORMAL &&
+  const bool active = flag <= 3 && passage_heading_.enabled &&
+    passage_sent_stage_ != PassageStage::inactive &&
     std::chrono::duration<double>(steady_now - passage_heading_received_).count() <= 0.18 &&
     request_age >= -0.05 && request_age <= 0.18;
   passage_feedback_flag_ = active ? flag : 0;
-  passage_feedback_received_ = steady_now;
+  if (active) {
+    passage_feedback_received_ = steady_now;
+  }
+  if (flag == 0 || flag > 3) {
+    passage_fold_confirmed_ = false;
+  } else if (active && passage_sent_stage_ == PassageStage::folding) {
+    passage_fold_confirmed_ = flag == 3;
+  }
   srm27_minco_interfaces::msg::PassageHeadingFeedback feedback;
   feedback.stamp = now();
   feedback.request_id = passage_heading_.request_id;
-  feedback.aligned = active && flag >= 2 && std::abs(passage_yaw_error_) <= kPassageYawTolerance;
+  feedback.aligned = active && passage_sent_stage_ == PassageStage::tracking && flag >= 2 &&
+    std::abs(passage_yaw_error_) <= kPassageYawTolerance;
   feedback.gimbal_lowered = active && flag == 3;
   feedback.ready = feedback.aligned && feedback.gimbal_lowered;
   feedback.yaw_rate_command = 0.0;  // 航向闭环在下位机执行，上位机没有额外角速度指令。

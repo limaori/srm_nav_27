@@ -103,7 +103,11 @@ private:
   std::chrono::steady_clock::time_point passage_state_received_{};
   std::chrono::steady_clock::time_point passage_feedback_received_{};
   uint8_t passage_feedback_flag_{0};
-  uint8_t passage_sent_flag_{0};
+  // 同一条 HOLD 指令可用于等待低头或进洞后的锁向，只按已完整写入串口的阶段解释回包。
+  enum class PassageStage { inactive, folding, tracking };
+  PassageStage passage_sent_stage_{PassageStage::inactive};
+  uint64_t passage_revision_{0};
+  bool passage_fold_confirmed_{false};
   double passage_yaw_error_{0.0};
 
   // Subscribe
@@ -182,7 +186,7 @@ private:
   void sendData();
   void serialPortProtect();
 
-  void fillPassageCommand(SendRobotCmdData & frame);
+  PassageStage fillPassageCommand(SendRobotCmdData & frame);
   void publishPassageFeedback(uint8_t flag);
 
   // 每帧组装发送量。启动或重连后先发送零速。

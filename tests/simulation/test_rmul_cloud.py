@@ -154,6 +154,40 @@ def test_localization_audit_matches_projection_stamp_and_includes_trusted_errors
     assert localization_audit(rows, 1.5, 4.) is None
 
 
+def test_passage_timing_requires_fold_before_turn_and_new_ready_before_entry():
+    from rmul_avoidance_report import passage_timing
+    rows = dict(request=[[0., 5, True, True, .2, False], [.3, 5, True, True, 1., True],
+                         [.8, 5, True, True, 1., True]],
+                feedback=[[.1, 4, True, True, True, 0.], [.29, 5, False, True, False, 0.],
+                          [.31, 5, False, True, False, 2.], [.7, 5, True, True, True, 0.]],
+                passage=[[.8, 3, 4, -1, True, True, False]])
+    event, = passage_timing(rows)
+    assert event['ordered'] and event['fold_s'] == .29 and event['turn_s'] == .31
+    assert (event['lane'], event['direction']) == (4, -1)
+    rows['request'][2:2] = [[.4, 5, True, True, .6, False], [.5, 5, True, True, 1., True]]
+    assert not passage_timing(rows)[0]['ordered']
+    rows['feedback'].insert(3, [.48, 5, False, True, False, 0.])
+    retry, = passage_timing(rows)
+    assert retry['ordered'] and retry['turn_authorizations'] == 2
+    # A READY still within the age limit belongs to the previous authorization.
+    rows['request'][-1][0] = rows['passage'][0][0] = .55
+    rows['feedback'][-1][0] = .39
+    assert not passage_timing(rows)[0]['ordered']
+    rows['request'][-1][0] = rows['passage'][0][0] = .8
+    rows['feedback'][-1][0] = .7
+    rows['feedback'][1][0] = .05
+    assert not passage_timing(rows)[0]['ordered']
+    rows['feedback'][1][0] = .29
+    rows['feedback'][1][-1] = .1
+    assert not passage_timing(rows)[0]['ordered']
+    rows['feedback'][1][-1] = 0.
+    rows['feedback'].pop()
+    assert not passage_timing(rows)[0]['ordered']
+    rows['feedback'][1][1] = 4
+    assert not passage_timing(rows)[0]['ordered']
+    assert not passage_timing(dict(passage=[]))
+
+
 def test_motion_audit_separates_guard_stops_from_speed_changes():
     from rmul_avoidance_report import motion_audit
     rows = dict(raw=[[0., 3., 0.], [.1, 1., 0.], [.2, 2., 0.]],

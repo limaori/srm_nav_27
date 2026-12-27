@@ -378,7 +378,7 @@ void PassageExecutor::publishCommit(const rclcpp::Time & stamp, bool committed)
 }
 
 void PassageExecutor::publishHeading(
-  const rclcpp::Time & stamp, double yaw, bool enabled, bool lower_gimbal)
+  const rclcpp::Time & stamp, double yaw, bool enabled, bool lower_gimbal, bool align_yaw)
 {
   if (!heading_pub_) {
     return;
@@ -389,8 +389,10 @@ void PassageExecutor::publishHeading(
   request.enabled = enabled;
   request.yaw = yaw;
   request.lower_gimbal = enabled && lower_gimbal;
+  request.align_yaw = enabled && align_yaw;
   heading_pub_->publish(request);
   heading_active_ = enabled;
+  rotation_authorized_ = request.align_yaw;
 }
 
 void PassageExecutor::publishOccupancy(const Passage & lane, const rclcpp::Time & stamp)
@@ -450,23 +452,25 @@ bool PassageExecutor::isUnderAnyBeam(const Eigen::Vector2d & position, double cl
   return false;
 }
 
-void PassageExecutor::release(const rclcpp::Time & stamp)
+void PassageExecutor::release(const rclcpp::Time & stamp, std::optional<double> hold_yaw)
 {
   // 梁下保护可以在预览和锁存都已释放后单独接管航向。
-  if (!preview_ && !locked_ && !heading_active_) {
+  if (!preview_ && !locked_ && !heading_active_ && !occupied_ && !hold_yaw) {
     return;
   }
-  publishHeading(stamp, heading_, false, false);
+  const bool protect = hold_yaw.has_value();
+  publishHeading(stamp, hold_yaw.value_or(heading_), protect, lower_gimbal_enabled_, false);
   preview_.reset();
   locked_ = false;
   rotation_authorized_ = false;
   registration_.reset();
-  occupied_ = false;
+  occupied_ = protect;
   pose_stamp_ = -1.0;
   yaw_rate_ = 0.0;
   publishCommit(stamp, false);
   publishState(
-    stamp, PassageStateMsg::PHASE_IDLE, -1, 0, heading_, 0.0, false, false, false, false, 0);
+    stamp, PassageStateMsg::PHASE_IDLE, -1, 0, hold_yaw.value_or(heading_), 0.0,
+    false, protect, protect && lower_gimbal_enabled_, false, 0);
 }
 
 std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
@@ -510,6 +514,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const double body_radius = std::hypot(half_size_.x(), half_size_.y() + std::abs(lateral_offset_));
   const double rotation_clearance = body_radius + kAxialSafetyMargin;
   const bool under_any_beam = isUnderAnyBeam(position, rotation_clearance);
+  const auto protected_yaw = under_any_beam ? std::optional<double>(yaw) : std::nullopt;
 
   // 读取决策层下发的过洞协同指令（新鲜窗口 0.5 s）。
   const auto decision_cmd = std::atomic_load(&decision_cmd_);
@@ -559,11 +564,10 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     // 决策在洞外显式取消准备时立刻撤回预告并交还普通导航。
     if (!candidate || (decision_action == PassageCommandMsg::ACTION_ABORT_OUTSIDE && !under_any_beam)) {
       if (preview_ || !under_any_beam) {
-        release(stamp);
-      }
-      if (under_any_beam) {
+        release(stamp, protected_yaw);
+      } else {
         // 即使当前没有穿洞路径，只要车身仍在梁/侧壁包络内仍需保持机械安全锁。
-        publishHeading(stamp, yaw, true, lower_gimbal_enabled_);
+        publishHeading(stamp, yaw, true, lower_gimbal_enabled_, false);
       }
       if (now - last_state_pub_stamp_ >= 0.08 || under_any_beam) {
         publishState(
@@ -573,7 +577,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
       return std::nullopt;
     }
     if (now < retry_at_[candidate->lane]) {
-      release(stamp);
+      release(stamp, protected_yaw);
       publishState(
         stamp, PassageStateMsg::PHASE_BLOCKED, static_cast<int>(candidate->lane),
         candidate->direction, heading_, candidate->distance, false, under_any_beam, under_any_beam,
@@ -668,27 +672,33 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
 
   const auto feedback = std::atomic_load(&heading_feedback_);
   const double feedback_age = feedback ? now - rclcpp::Time(feedback->stamp).seconds() : 1.0;
-  const bool confirmed = feedback && feedback->request_id == heading_id_ &&
-                         feedback_age >= -0.05 && feedback_age <= 0.18 &&
-                         std::isfinite(feedback->yaw_rate_command);
-  const bool feedback_ready =
-    confirmed && feedback->aligned &&
-    (!lower_gimbal_req || (feedback->gimbal_lowered && feedback->ready));
+  const auto permission = passageHeadingPermission(
+    lower_gimbal_enabled_, lower_gimbal_req, rotation_authorized_, heading_id_,
+    feedback.get(), feedback_age);
+  const bool yaw_ready = passageHeadingReady(rotation_authorized_, permission.ready, yaw, heading_);
 
-  // 一档预告期（仍在入口锁存区外）：平移继续走常规 MINCO/MPC，下位机提前对齐航向并压低云台。
+  // 预告期平移仍走 MINCO/MPC。先停旋压头，确认后才发送通道航向。
   const double speed = input.velocity.norm();
   const double brake_distance =
     speed * input.reaction_time + speed * speed / (2.0 * input.brake_deceleration);
+  const double turn_radius = passage_turn_radius_ > 0.0 ? passage_turn_radius_ : body_radius;
+  const Eigen::Rotation2Dd to_planning(tf2::getYaw(planning.transform.rotation));
+  const Eigen::Vector2d braking_offset = to_planning.inverse() * input.velocity *
+    (input.reaction_time + speed / (2.0 * input.brake_deceleration));
+  const bool brake_before_turn = approach_radius_ > 0.0 && !yaw_ready &&
+    brakingIntoPassage(
+      latch_entry - along, sl.y(), direction * lane.axis.dot(braking_offset),
+      lane.normal().dot(braking_offset), lane.half_width, turn_radius + kAxialSafetyMargin);
   if (
-    !locked_ &&
+    !locked_ && !brake_before_turn &&
     !shouldLatchPassage(
       along, sl.y(), latch_entry, lane.half_width,
       std::max({1.10, brake_distance + 0.40, approach_radius_}))) {
-    publishHeading(stamp, heading_, true, lower_gimbal_req);
-    rotation_authorized_ = true;
+    publishHeading(
+      stamp, permission.may_align ? heading_ : yaw, true, lower_gimbal_req, permission.may_align);
     publishState(
       stamp, PassageStateMsg::PHASE_PREVIEW, static_cast<int>(index), direction, heading_,
-      std::max(0.0, align_entry - along), false, under_beam, lower_gimbal_req, feedback_ready);
+      std::max(0.0, align_entry - along), false, under_beam, lower_gimbal_req, yaw_ready);
     return std::nullopt;
   }
 
@@ -705,7 +715,6 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   // 对齐也拥有路径，规划和定位后端从本周期开始接收同一个短时授权。
   publishCommit(stamp, true);
 
-  const Eigen::Rotation2Dd to_planning(tf2::getYaw(planning.transform.rotation));
   const Eigen::Vector2d translation(
     planning.transform.translation.x, planning.transform.translation.y);
   const Eigen::Vector2d base_position = to_planning * position + translation;
@@ -856,7 +865,6 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   const double lateral_error = sl.y() - center_shift - lateral_offset_ * normal.dot(body_left);
   const double wall_heading = registration_ ? registration_->heading_offset : 0.0;
   const double yaw_error = std::remainder(yaw - heading_ - wall_heading, 2.0 * kPi);
-  const bool yaw_ready = passageHeadingReady(rotation_authorized_, feedback_ready, yaw, heading_);
   // 有实测净宽的通道可在点云鲜活、航向已对齐时按测绘中线靠近入口。
   // 无配准时不做任何栅格修正，仍用包含实时障碍的合成图检查整个制动足迹。
   const bool surveyed_center = !registration_ && yaw_ready && lidar_layer &&
@@ -1011,7 +1019,6 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   // 用沿通道的外切正八边形扫掠到刹停点，避免大角速下重复放大矩形。
   // 有完整关节行程标定时采用覆盖升降全过程的网格包络。
   // 其他车模仍使用偏心矩形的外接圆，放行穿洞仍需收到同一请求的压头到位反馈。
-  const double turn_radius = passage_turn_radius_ > 0.0 ? passage_turn_radius_ : body_radius;
   const Eigen::Vector2d turn_box = Eigen::Vector2d::Constant(turn_radius);
   // 优先用整圈包络，靠墙时再逐角度检查到目标航向的偏心足迹。
   const auto rotation_clear = [&]() {
@@ -1173,7 +1180,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     if (!parked_inside_wall && !decision_retreat) {
       egress_ = PassageEgress{*preview_, input.path_version, now + 1.0};
     }
-    release(stamp);
+    release(stamp, protected_yaw);
     if (parked_inside_wall) {
       StepOutput out;
       out.command = input.make_stop_command("出梁后在侧壁范围内停车", now);
@@ -1188,7 +1195,7 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     exclusion.data = static_cast<std::uint32_t>(index);
     exclusion_pub_->publish(exclusion);
     retry_at_[index] = now + 12.0;
-    release(stamp);
+    release(stamp, protected_yaw);
     publishState(
       stamp, PassageStateMsg::PHASE_BLOCKED, static_cast<int>(index), direction, heading_, 0.0,
       false, under_beam, under_beam && lower_gimbal_enabled_, false,
@@ -1203,9 +1210,9 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
     return out;
   }
 
-  // 旋转受阻时下发当前航向让下位机制动停旋保姿，绝不向墙体硬转。
-  publishHeading(stamp, can_turn ? heading_ : yaw, true, lower_gimbal_req);
-  rotation_authorized_ = can_turn;
+  // 低头等待与几何受阻分开。只有扫掠受阻才触发侧移让位或后撤。
+  const bool align_yaw = can_turn && permission.may_align;
+  publishHeading(stamp, align_yaw ? heading_ : yaw, true, lower_gimbal_req, align_yaw);
 
   publishState(
     stamp, phaseToMsg(current_phase), static_cast<int>(index), direction, heading_,
@@ -1215,12 +1222,14 @@ std::optional<PassageExecutor::StepOutput> PassageExecutor::step(
   if (!can_turn) {
     expected_longitudinal = 0.0;
     // 旋转包络在入口两角间交替受阻时，继续左右横移不能腾出转身空间。
-    // 只在近场对齐且车身仍在墙外时保姿向后让位，保留压头和通道锁存。
+    // 低头完成后即使车头已探入保护区，仍可在入口外沿轴线退开，禁止抬头或原地硬转。
+    const bool folded = lower_gimbal_req && permission.may_align && feedback &&
+      feedback->gimbal_lowered;
     if (approach_radius_ > 0.0 && current_phase == PassagePhase::align &&
-      !lane.overlapsPortal(position, rotation_clearance))
+      (folded || !lane.overlapsPortal(position, rotation_clearance)))
     {
       const double backoff = passageTurnBackoff(
-        along, wall_entry, half_size_.x(), turn_radius, steering_error, speed, yaw_rate_);
+        along, wall_entry, half_size_.x(), turn_radius, steering_error, speed, yaw_rate_, folded);
       if (backoff > 0.0) {
         expected_longitudinal = -std::min(
           {0.40, input.effective_speed_limit, std::max(0.0, -axial_reference) + increment,
