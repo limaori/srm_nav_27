@@ -5,6 +5,7 @@ import sys
 
 import numpy as np
 from PIL import Image
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src/bringup/srm27_nav_tools/scripts'))
@@ -37,6 +38,28 @@ def _check_drive_regions(world, midline, spawn):
                                                for a, b in zip(low, high)])))
         assert grid.clearance(xy).min() >= .38
         assert np.linalg.norm(xy - spawn, axis=1).min() > .8
+
+
+def test_rmuc_inner_passage_slope_sidewalls_match_collision_mesh():
+    arena = ROOT / 'maps/rmuc_2027'
+    source = yaml.safe_load((arena / 'step_scene.yaml').read_text())
+    scene = yaml.safe_load((arena / 'simulation/sim.yaml').read_text())
+    assert scene['passage_model'] == source['passage_model']
+    assert scene['passage_static_half_width'] == source['passage_static_half_width'] == .385
+    triangle = np.dtype([('normal', '<f4', 3), ('vertices', '<f4', (3, 3)), ('attr', '<u2')])
+    mesh = np.fromfile(arena / 'simulation/field_collision.stl', dtype=triangle, offset=84)
+    x, y = mesh['vertices'][:, :, 0], mesh['vertices'][:, :, 1]
+    # Select the long, inward-facing sidewalls. Their upper corners extend
+    # beyond the points where the sloped floor meets the lower edge.
+    for index, sign, endpoint in [(2, -1, 5), (3, 1, 6)]:
+        lane = scene['passage_model'][index]
+        offset = sign * (lane[1] - y)
+        wall = ((mesh['normal'][:, 1] * sign > .995) & (np.ptp(x, axis=1) > 1.) &
+                (x.min(axis=1) > 9.) & (x.max(axis=1) < 19.) &
+                (offset.min(axis=1) > .385) & (offset.max(axis=1) < .42))
+        assert wall.any()
+        tip = sign * np.max(sign * x[wall])
+        assert abs(lane[0] + lane[endpoint] - tip) < .001
 
 
 def test_rmuc_traversals_require_wall_ends_and_short_beam_clearance():
@@ -140,6 +163,9 @@ def test_motion_audit_separates_guard_stops_from_speed_changes():
     ego = np.array([[0., 1.83856, 7.76, 0., 2.9], [.2, 2.03856, 7.76, 0., 2.8]])
     audit = motion_audit(rows, ego)
     assert audit['pitch_start_to_mouth_m'] == [1.]
+    recorded_lanes = [[1., 7.76, 4., 7.76, .35, 0., 3., 1., 2.]]
+    historical = motion_audit(rows, ego, lanes=recorded_lanes)
+    assert historical['pitch_start_to_mouth_m'] == [.939]
     assert audit['pitch_episodes'] == [dict(
         start_s=.1, duration_s=.1, distance_m=1., peak_rad=.2, requested=True)]
     rows['passage'][0][4] = False

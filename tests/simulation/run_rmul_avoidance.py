@@ -24,7 +24,7 @@ from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
 from arena_geometry import circuit, rmuc_circuit
-from rmul_avoidance_report import evaluate, mobility_summary
+from rmul_avoidance_report import evaluate, mobility_summary, scene_description
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -200,7 +200,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'config.json').write_text(json.dumps(config, indent=2))
     (args.output / 'route.json').write_text(json.dumps(dict(
-        seed=args.seed, points=points, required_tunnels=required)))
+        seed=args.seed, points=points, required_tunnels=required,
+        passage_model=scene_description(config['world'])['passage_model'])))
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     with (args.output / 'obs.jsonl').open('w', buffering=1) as stream:
         node = Circuit(stream)

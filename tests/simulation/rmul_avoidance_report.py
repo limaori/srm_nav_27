@@ -177,7 +177,7 @@ def rmuc_traversals(ego, lanes):
     return [(name, direction) for _, name, direction in sorted(traversals)]
 
 
-def motion_audit(rows, ego, world='rmul_2027'):
+def motion_audit(rows, ego, world='rmul_2027', *, lanes=None):
     """Check speed preservation and actual pitch independently of encounter scoring."""
     audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
     if ego.shape[1] > 5:
@@ -203,7 +203,9 @@ def motion_audit(rows, ego, world='rmul_2027'):
     if not rows['pitch'] or not rows['passage']:
         return audit
     mouths = []
-    for lane in scene_description(world)['passage_model']:
+    if lanes is None:
+        lanes = scene_description(world)['passage_model']
+    for lane in lanes:
         origin = np.array(lane[:2])
         axis = np.array(lane[2:4]) - origin
         mouths.extend(origin + axis / np.linalg.norm(axis) * s for s in lane[5:7])
@@ -321,6 +323,8 @@ def evaluate(directory):
     route = json.loads(route_path.read_text()) if route_path.exists() else {}
     world = config.get('world', 'rmul_2027')
     scene = scene_description(world)
+    # Use one geometry for pitch and crossings even after a map recalibration.
+    lanes = route.get('passage_model', scene['passage_model'])
     spawn = [scene['robot'][k] for k in ('x', 'y')]
     rows = defaultdict(list)
     with (directory / 'obs.jsonl').open() as stream:
@@ -352,7 +356,7 @@ def evaluate(directory):
     # A traversal needs both ends of the narrow corridor, not just a mode request.
     directions = []
     if world == 'rmuc_2027':
-        crossings = rmuc_traversals(ego, scene['passage_model'])
+        crossings = rmuc_traversals(ego, lanes)
         tunnels = [name for name, _ in crossings]
         directions = [direction for _, direction in crossings]
         required = route['required_tunnels']
@@ -375,7 +379,8 @@ def evaluate(directory):
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
                 localization=localization_audit(rows, start, end),
-                motion=motion_audit(rows, ego, world), field=field_audit(rows, vehicles, start, end),
+                motion=motion_audit(rows, ego, world, lanes=lanes),
+                field=field_audit(rows, vehicles, start, end),
                 mobility=mobility_audit(ego, vehicles, goals, results, spawn),
                 events=events)
 
