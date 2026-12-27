@@ -25,7 +25,7 @@ namespace srm27::gazebo::systems
 namespace gz = ignition::gazebo;
 using Vec = ignition::math::Vector2d;
 
-// Each car samples its own route on a convex, level part of the field. No ego
+// Each car samples its own route on a convex, planar part of the field. No ego
 // position, navigation goals or wall time enter the motion generator.
 class RandomObstacleSystem final : public gz::System,
   public gz::ISystemConfigure, public gz::ISystemPreUpdate
@@ -37,9 +37,12 @@ public:
     name_ = sdf->Get<std::string>("model");
     seed_.seed(sdf->Get<unsigned int>("seed", 27u).first);
     speed_ = sdf->Get<double>("speed");
+    slope_y_ = sdf->Get<double>("ground_slope_y", 0.).first;
     lo_ = sdf->Get<Vec>("lower");
     hi_ = sdf->Get<Vec>("upper");
-    if (!(speed_ > 0 && speed_ <= 3 && hi_.X() > lo_.X() && hi_.Y() > lo_.Y())) {
+    if (!(speed_ > 0 && speed_ <= 3 && std::abs(slope_y_) <= 0.1 &&
+      hi_.X() > lo_.X() && hi_.Y() > lo_.Y()))
+    {
       ignerr << "Invalid obstacle bounds/speed for " << name_ << std::endl;
       name_.clear();
       return;
@@ -96,7 +99,9 @@ public:
     if (change.Length() > accel * dt) {change *= accel * dt / change.Length();}
     velocity_ += change;
     gz::Link link(link_);
-    link.SetLinearVelocity(ecm, pose.Rot().RotateVectorReverse({velocity_.X(), velocity_.Y(), 0}));
+    // Follow the carpet tangent, including downhill, without changing XY speed.
+    link.SetLinearVelocity(ecm, pose.Rot().RotateVectorReverse(
+      {velocity_.X(), velocity_.Y(), velocity_.Y() * slope_y_}));
     link.SetAngularVelocity(ecm, ignition::math::Vector3d::Zero);
   }
 
@@ -129,7 +134,7 @@ private:
   std::string name_;
   Vec lo_, hi_, target_, velocity_{0, 0};
   std::mt19937 seed_;
-  double speed_{0}, next_log_{0};
+  double speed_{0}, slope_y_{0}, next_log_{0};
   std::ofstream log_;
   std::vector<gz::Entity> collisions_;
   bool ego_contact_{false}, field_contact_{false};

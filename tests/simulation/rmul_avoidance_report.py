@@ -147,7 +147,37 @@ def localization_audit(rows, start, end):
     return audit
 
 
-def motion_audit(rows, ego):
+def scene_description(world):
+    if world not in ('rmul_2027', 'rmuc_2027'):
+        raise ValueError(f'Unknown circuit world {world}')
+    scene = Path(__file__).resolve().parents[2] / 'maps' / world / 'simulation/sim.yaml'
+    return yaml.safe_load(scene.read_text())
+
+
+def rmuc_traversals(ego, lanes):
+    """Report chronological crossings and directions from the physical track."""
+    traversals = []
+    for index, lane in enumerate(lanes):
+        a = np.array(lane[:2])
+        axis = np.array(lane[2:4]) - a
+        axis /= np.linalg.norm(axis)
+        along = (ego[:, 1:3] - a) @ axis
+        across = (ego[:, 1:3] - a) @ [-axis[1], axis[0]]
+        lo, hi, beam_lo, beam_hi = lane[5:9]
+        ids = np.flatnonzero((np.abs(across) < .27) & (along > lo - .65) & (along < hi + .65))
+        # A short ramp portal needs the full chassis to clear the beam too.
+        low, high = min(lo + .18, beam_lo - .30), max(hi - .18, beam_hi + .30)
+        for group in np.split(ids, np.flatnonzero(np.diff(ids) > 1) + 1):
+            # Entering only part of a lane and backing out does not count.
+            # A full out-and-back within the strip counts both directions.
+            ends = group[(along[group] <= low) | (along[group] >= high)]
+            side = along[ends] >= high
+            for k in np.flatnonzero(side[1:] != side[:-1]) + 1:
+                traversals.append((ego[ends[k], 0], f'lane{index}', 1 if side[k] else -1))
+    return [(name, direction) for _, name, direction in sorted(traversals)]
+
+
+def motion_audit(rows, ego, world='rmul_2027'):
     """Check speed preservation and actual pitch independently of encounter scoring."""
     audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
     if ego.shape[1] > 5:
@@ -172,9 +202,8 @@ def motion_audit(rows, ego):
                      zeroed_commands=int(np.sum(~moving & (before > 1e-6))))
     if not rows['pitch'] or not rows['passage']:
         return audit
-    scene = Path(__file__).resolve().parents[2] / 'maps/rmul_2027/simulation/sim.yaml'
     mouths = []
-    for lane in yaml.safe_load(scene.read_text())['passage_model']:
+    for lane in scene_description(world)['passage_model']:
         origin = np.array(lane[:2])
         axis = np.array(lane[2:4]) - origin
         mouths.extend(origin + axis / np.linalg.norm(axis) * s for s in lane[5:7])
@@ -189,12 +218,23 @@ def motion_audit(rows, ego):
     xy = positions(ego, starts)
     gaps = np.linalg.norm(xy[:, None, :] - mouths, axis=-1).min(axis=1)
     audit['pitch_start_to_mouth_m'] = gaps.round(3).tolist()
+    # Keep ALL physical excursions above the fixed threshold, including
+    # impact vibrations. Independently verify the lower-gimbal request.
+    requests = np.array([r[0] for r in rows['passage'] if r[4]])
+    ends = pitch[down & ~np.r_[down[1:], False], 0]
+    audit['pitch_episodes'] = [
+        dict(start_s=round(float(t), 3), duration_s=round(float(end-t), 3),
+             distance_m=round(float(gap), 3),
+             peak_rad=round(float(np.max(abs(pitch[(pitch[:, 0] >= t) &
+                                                   (pitch[:, 0] <= end), 1:3]))), 4),
+             requested=bool(np.any((requests >= t-.25) & (requests <= t+.05))))
+        for t, end, gap in zip(starts, ends, gaps)]
     audit['passage_requests'] = sum(1 for r in rows['passage'] if r[4])
     return audit
 
 
-def mobility_audit(ego, vehicles, goals, results):
-    """Time-weighted physical motion over the RMUL circuit, including failed actions."""
+def mobility_audit(ego, vehicles, goals, results, spawn=(1.275, 4.425)):
+    """Time-weighted physical motion over a circuit, including failed actions."""
     start, end = goals[0][0], results[-1][0]
     # Split at exact action boundaries. Midpoints avoid crediting inter-goal
     # dwell to an adjacent action or counting two nearby vehicles twice.
@@ -216,7 +256,7 @@ def mobility_audit(ego, vehicles, goals, results):
     # stalls outside the arrival window separately to explain slow runs.
     enroute = active & (np.linalg.norm(xy - actions[index, 1:3], axis=1) > .45)
     planned = np.linalg.norm(np.diff(actions[:, 1:3], axis=0,
-                                     prepend=[[1.275, 4.425]]), axis=1)
+                                     prepend=[spawn]), axis=1)
     completed = planned[finishes[:, 1] == 4].sum()
 
     def stats(mask):
@@ -249,8 +289,8 @@ def mobility_summary(reports):
     completed = sum(r['completed_m'] for r in runs)
     travel = sum(r['circuit']['travel_m'] for r in runs)
     # An early cancellation must never count as a fast circuit.
-    finished = [r['mobility']['circuit']['seconds'] for r in reports if
-                r.get('arrived') == 9 and set(r.get('tunnels', ())) == {'north', 'south'}]
+    finished = [r['mobility']['circuit']['seconds'] for r in reports if r.get(
+        'complete', r.get('arrived') == 9 and set(r.get('tunnels', ())) == {'north', 'south'})]
     summary = dict(runs=len(runs), complete_runs=len(finished),
                    mean_complete_s=round(sum(finished) / len(finished), 2) if finished else None,
                    progress_mps=round(completed / total_time, 3),
@@ -276,6 +316,12 @@ def mobility_summary(reports):
 
 
 def evaluate(directory):
+    config_path, route_path = directory / 'config.json', directory / 'route.json'
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    route = json.loads(route_path.read_text()) if route_path.exists() else {}
+    world = config.get('world', 'rmul_2027')
+    scene = scene_description(world)
+    spawn = [scene['robot'][k] for k in ('x', 'y')]
     rows = defaultdict(list)
     with (directory / 'obs.jsonl').open() as stream:
         for line in stream:
@@ -304,21 +350,33 @@ def evaluate(directory):
     events = [dict(car=i+1, **event) for i, car in enumerate(vehicles)
               for event in encounters(ego, car, matches[i], results)]
     # A traversal needs both ends of the narrow corridor, not just a mode request.
-    tunnels = []
-    for name, x, y in [('south', 8.8, .84), ('north', 3.8, 7.76)]:
-        ids = np.where((abs(ego[:, 2]-y) < .27) & (abs(ego[:, 1]-x) < 1.35))[0]
-        for group in np.split(ids, np.where(np.diff(ids) > 1)[0]+1):
-            if len(group) and np.ptp(ego[group, 1]) > 2.25:
-                tunnels.append(name)
-    return dict(name=directory.name, duration_s=round(end-start, 2),
-                goals=len(goals), arrived=sum(r[1] == 4 for r in results),
+    directions = []
+    if world == 'rmuc_2027':
+        crossings = rmuc_traversals(ego, scene['passage_model'])
+        tunnels = [name for name, _ in crossings]
+        directions = [direction for _, direction in crossings]
+        required = route['required_tunnels']
+    else:
+        tunnels = []
+        for name, x, y in [('south', 8.8, .84), ('north', 3.8, 7.76)]:
+            ids = np.where((abs(ego[:, 2]-y) < .27) & (abs(ego[:, 1]-x) < 1.35))[0]
+            for group in np.split(ids, np.where(np.diff(ids) > 1)[0]+1):
+                if len(group) and np.ptp(ego[group, 1]) > 2.25:
+                    tunnels.append(name)
+        required = ['north', 'south']
+    planned = len(route['points']) if 'points' in route else 9
+    arrived = sum(r[1] == 4 for r in results)
+    return dict(name=directory.name, duration_s=round(end-start, 2), world=world,
+                planned_goals=planned, required_tunnels=required,
+                complete=arrived == len(goals) == planned and set(required) <= set(tunnels),
+                goals=len(goals), arrived=arrived,
                 max_goal_error_m=round(float(errors.max()), 3),
-                tunnels=tunnels, measured=total, matched=good,
+                tunnels=tunnels, tunnel_directions=directions, measured=total, matched=good,
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
                 localization=localization_audit(rows, start, end),
-                motion=motion_audit(rows, ego), field=field_audit(rows, vehicles, start, end),
-                mobility=mobility_audit(ego, vehicles, goals, results),
+                motion=motion_audit(rows, ego, world), field=field_audit(rows, vehicles, start, end),
+                mobility=mobility_audit(ego, vehicles, goals, results, spawn),
                 events=events)
 
 

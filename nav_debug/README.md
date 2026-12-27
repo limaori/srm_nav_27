@@ -20,9 +20,17 @@
 
 只做离线回放时，直接用浏览器打开 [web/index.html](web/index.html)，不需要 Node、ROS 或 HTTP 服务。拷到其他电脑时请保留整个 `web/` 目录。浏览器需支持 WebAssembly、Web Worker、DecompressionStream。
 
+## RMUL 和 RMUC 2027 洞哨巡航
+
+先在工作区根目录执行 `./scripts/mapping/build_rmul_dongshao_prior.sh rmuc_2027` 生成本机洞哨先验。如果已有同名洞哨包，可直接选用。把最后一个参数换成 `rmul_2027` 可以生成另一张地图的先验。两个官方包保持原样。
+
+选择仿真导航、常态洞哨，地图和世界选择同一场地。启用 ZLIO、Z-Localization 持续先验，核对洞哨专用地图包。选择 YAstar、Minimum Snap、MINCO + MPC。两张地图共用测试决策树 `test_rmul_avoidance`，底盘 +8 rad/s，云台对地 −150°/s。勾选动态障碍、RViz，关闭 Gazebo 图形界面。五辆车在各自的平地区域随机移动。洞口对齐、梁下锁定、定位失信保护仍会接管。
+
+启动后可从工作区运行 `python3 tests/simulation/run_rmul_avoidance.py .diag_tmp/circuit804 --seed 804`。每次使用空的新目录，脚本通过调试台核对地图和配置。RMUC 的 804 和 805 依次测试外侧和内侧长通道，806 和 807 测试对应的反向路线。未回到出生区时先重启仿真。仿真测试前在同一终端执行 `source scripts/setup/env_srm27.sh`。
+
 ## 仿真随机定位扰动
 
-1. 在「启动选项」选择仿真导航、ZLIO、Z-Localization backend 和「先验约束」或「先验 + 回环」。RMUL 2027 洞哨请使用与雷达高度匹配的 `rmul_2027_dongshao` 先验包。
+1. 在「启动选项」选择仿真导航、ZLIO、Z-Localization backend 和「先验约束」或「先验 + 回环」。RMUL 2027 和 RMUC 2027 洞哨分别使用与雷达高度匹配的 `rmul_2027_dongshao` 和 `rmuc_2027_dongshao` 先验包。
 2. 需要开局测试时，勾选「图形与安全 → 定位稳定后随机扰动一次」。默认关闭。首次可信后预热 8 个仿真秒，最近 1 秒定位连续正常才触发一次。下次启动需要重新勾选。
 3. 运行中也可以在「实时」工作台点击「随机定位扰动」。状态栏显示本次里程计偏移量、是否经历 LOST 和恢复可信所用的仿真时间。每次至少间隔 8 个仿真秒，失信或数据过期时不能触发。
 

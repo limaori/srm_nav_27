@@ -1906,7 +1906,9 @@ function launchConfig() {
     if ($('launchWorldRow')) $('launchWorldRow').hidden = !sim;
     if ($('launchMapRow')) $('launchMapRow').hidden = mappingReal || mappingSim;
     if ($('launchMapLabel')) $('launchMapLabel').textContent = '地图';
-    const obstacleSupported = sim && nav && val('map') === 'rmul_2027' && val('world') === 'rmul_2027';
+    const hasObstacleMap = mapOptions?.dynamic_obstacle_maps?.includes(val('map')) ?? false;
+    const pairedArena = hasObstacleMap && ['', val('map')].includes(val('world'));
+    const obstacleSupported = sim && nav && hasObstacleMap && val('world') === val('map');
     $('dynamicObstaclesRow').hidden = !obstacleSupported;
     form.elements.dynamicObstacles.disabled = !obstacleSupported;
 
@@ -1936,10 +1938,9 @@ function launchConfig() {
     $('priorPcdRow').hidden = !(nav && backend === 'small_gicp');
     const zlocPrior = nav && backend === 'zloc_backend' && ['prior', 'prior_loop'].includes(optimization);
     const canDisturb = sim && zlocPrior;
-    $('disturbanceHint').textContent = dongshao && val('map') === 'rmul_2027'
-      && ['', 'rmul_2027'].includes(val('world'))
+    $('disturbanceHint').textContent = dongshao && pairedArena
       ? '定位可信后预热 8 秒，偏移 0.42–0.64 m 和 ±3–6°。实时页可手动触发。'
-      : '定位可信后预热 8 秒，偏移 0.42–0.64 m 和 ±3–6°。此场景未默认启用 RMUL 自动恢复，可能持续冻结。';
+      : '定位可信后预热 8 秒，偏移 0.42–0.64 m 和 ±3–6°。此场景未默认启用自动恢复，可能持续冻结。';
     $('disturbanceRow').hidden = !canDisturb;
     form.elements.disturbOnStart.disabled = !canDisturb;
     if (!canDisturb) form.elements.disturbOnStart.checked = false;
@@ -1958,8 +1959,8 @@ function launchConfig() {
         pcdSelect.value = (o.pcd_defaults || {})[currentMap] || '';
       const zlocSelect = form.elements.zlocPriorMap;
       if (zlocSelect && (mapChanged || !zlocSelect.value)) {
-        const dongPrior = 'maps/pcd/map_bundles/rmul_2027_dongshao';
-        zlocSelect.value = sim && dongshao && currentMap === 'rmul_2027' && o.zloc_maps?.includes(dongPrior)
+        const dongPrior = `maps/pcd/map_bundles/${currentMap}_dongshao`;
+        zlocSelect.value = sim && dongshao && hasObstacleMap && o.zloc_maps?.includes(dongPrior)
           ? dongPrior : (o.zloc_defaults || {})[currentMap] || '';
       }
     };
@@ -1982,7 +1983,7 @@ function launchConfig() {
     const trees = launchApi.options?.behavior_trees;
     const avoidance = behaviorTree.querySelector('option[value="test_rmul_avoidance"]');
     if (avoidance) {
-      avoidance.disabled = !(sim && dongshao && val('map') === 'rmul_2027');
+      avoidance.disabled = !(sim && dongshao && pairedArena);
       avoidance.hidden = avoidance.disabled;
       if (avoidance.selected && avoidance.disabled) behaviorTree.value = '';
     }

@@ -95,6 +95,7 @@ PCD_PKG_REAL_DIRS = (
     ROOT / "src/bringup/srm27_nav_bringup/pcd/real",
 )
 ROBOT_MODELS = ("legacy", "cos", "dongshao")
+DYNAMIC_OBSTACLE_MAPS = ("rmul_2027", "rmuc_2027")
 FRONTENDS = {"zlio", "point_lio"}
 BACKENDS = {"none", "small_gicp", "zloc_backend"}
 PLANNERS = {"theta_star", "yastar"}
@@ -742,8 +743,8 @@ def validate(c):
     if not isinstance(dynamic_obstacles, bool):
         raise ValueError("随机障碍开关必须是布尔值")
     if dynamic_obstacles and (mode != "sim" or task != "navigation" or
-                              map_name != "rmul_2027" or world != "rmul_2027"):
-        raise ValueError("随机障碍目前适用于 RMUL 2027 仿真，地图和世界都应选择 rmul_2027")
+                              map_name not in DYNAMIC_OBSTACLE_MAPS or world != map_name):
+        raise ValueError("随机障碍适用于 RMUL / RMUC 2027 仿真，地图和世界应一致")
     frontend = clean(c.get("localization_frontend"), "zlio")
     if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
     mapping_frontend = clean(c.get("mapping_frontend"), "point_lio" if task == "mapping" and mode == "sim" else frontend)
@@ -798,9 +799,10 @@ def validate(c):
     if c.get("behavior", False):
         tree = clean(c.get("behavior_tree"), map_name)
         if tree == "test_rmul_avoidance" and (
-                mode != "sim" or map_name != "rmul_2027" or c.get("robot_model") != "dongshao"
+                mode != "sim" or map_name not in DYNAMIC_OBSTACLE_MAPS or world not in ("", map_name)
+                or c.get("robot_model") != "dongshao"
                 or c.get("dongshao_mode", "normal") != "normal"):
-            raise ValueError("test_rmul_avoidance 仅适用于 RMUL 2027 常态洞哨仿真")
+            raise ValueError("test_rmul_avoidance 仅适用于 RMUL / RMUC 2027 常态洞哨仿真")
         if tree not in behavior_trees():
             raise ValueError("请选择一个可用的决策行为树")
     return c
@@ -2175,7 +2177,7 @@ class Handler(BaseHTTPRequestHandler):
                     "real": sorted(available_maps("real")),
                 },
                 "worlds": sorted(available_worlds()),
-                "dynamic_obstacle_maps": ["rmul_2027"],
+                "dynamic_obstacle_maps": DYNAMIC_OBSTACLE_MAPS,
                 "robot_models": ROBOT_MODELS,
                 "dongshao_modes": ["normal", "passage"],
                 "frontends": sorted(FRONTENDS),

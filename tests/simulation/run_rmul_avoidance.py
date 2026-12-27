@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run one seeded RMUL floor circuit on an already running debug-console simulation."""
+"""Run a seeded 2027 circuit on an already running debug-console simulation."""
 import argparse
 import json
 import math
 from pathlib import Path
-import random
 import shutil
 import time
 from urllib.request import urlopen
@@ -24,40 +23,27 @@ from srm27_minco_interfaces.msg import PassageState
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
+from arena_geometry import circuit, rmuc_circuit
 from rmul_avoidance_report import evaluate, mobility_summary
 
 ROOT = Path(__file__).resolve().parents[2]
-# Sample goals on the floor, retaining both tunnel approaches and a trip
-# through the central aisle. Do not park on stairs or in a tunnel.
-REGIONS = [
-    (1.05, 1.92, 3.00, 3.53), (5.52, 5.92, 2.68, 3.14),
-    (5.56, 5.95, 5.75, 6.38), (6.27, 6.95, .94, 1.16),
-    (10.64, 11.38, .95, 1.22), (10.68, 11.60, 5.79, 6.08),
-    (5.50, 5.95, 7.07, 7.53), (1.43, 2.02, 7.23, 7.53)
-]
-
-
-def circuit(seed):
-    rng = random.Random(seed)
-    points = [(round(rng.uniform(a, b), 2), round(rng.uniform(c, d), 2))
-              for a, b, c, d in REGIONS]
-    if rng.choice([True, False]):
-        points.reverse()
-    return points + [(1.275, 4.425)]
 
 
 def check_simulation():
     with urlopen('http://127.0.0.1:8765/api/launch/status', timeout=5) as request:
         status = json.load(request)
     config = status.get('config', {})
-    expected = dict(mode='sim', task='navigation', map='rmul_2027', world='rmul_2027',
+    world = config.get('world')
+    if world not in ('rmul_2027', 'rmuc_2027'):
+        raise RuntimeError('Select an RMUL or RMUC 2027 simulation')
+    expected = dict(mode='sim', task='navigation', map=world, world=world,
                     robot_model='dongshao', dongshao_mode='normal', dynamic_obstacles=True,
                     rviz=True, gazebo_gui=False, behavior=True, behavior_tree='test_rmul_avoidance',
                     localization_mode='lio', localization_frontend='zlio', backend_enabled=True,
                     localization_backend='zloc_backend', backend_optimization='prior',
                     planner_frontend='yastar', planner_backend='minimum_snap', controller='minco_mpc')
     if status.get('state') != 'running' or any(config.get(k) != v for k, v in expected.items()):
-        raise RuntimeError('Start RMUL dynamic avoidance in the debug console with RViz only')
+        raise RuntimeError('Start 2027 dynamic avoidance in the debug console with RViz only')
     return config
 
 
@@ -177,8 +163,19 @@ class Circuit(Node):
         handle = pending.result()
         result = handle.get_result_async()
         deadline = self.now() + 24.
+        last_tick, progress = self.now(), time.monotonic()
+
+        def finished():
+            nonlocal last_tick, progress
+            now = self.now()
+            if now > last_tick:
+                last_tick, progress = now, time.monotonic()
+            return result.done() or now >= deadline or time.monotonic() - progress > 10.
+
         try:
-            self.wait(65., lambda: result.done() or self.now() >= deadline)
+            # The large RMUC mesh can run below 0.25x. Keep the same 24 simulation
+            # seconds per action and a separate watchdog for a stalled simulator.
+            self.wait(240., finished)
         finally:
             if not result.done():
                 self.wait(3., handle.cancel_goal_async().done)
@@ -195,11 +192,15 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--seed', type=int, required=True)
     args = parser.parse_args()
-    points = circuit(args.seed)
     config = check_simulation()
+    if config['world'] == 'rmuc_2027':
+        points, required = rmuc_circuit(args.seed)
+    else:
+        points, required = circuit(args.seed), ['north', 'south']
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'config.json').write_text(json.dumps(config, indent=2))
-    (args.output / 'route.json').write_text(json.dumps(dict(seed=args.seed, points=points)))
+    (args.output / 'route.json').write_text(json.dumps(dict(
+        seed=args.seed, points=points, required_tunnels=required)))
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     with (args.output / 'obs.jsonl').open('w', buffering=1) as stream:
         node = Circuit(stream)
@@ -224,7 +225,7 @@ def main():
     print({k: v for k, v in report.items() if k not in ('events', 'mobility')},
           'passed', sum(e['passed'] for e in events), '/', len(events))
     print('mobility', mobility_summary([report]))
-    if report['arrived'] != len(points) or len(set(report['tunnels'])) != 2:
+    if not report['complete']:
         raise SystemExit('Incomplete circuit')
 
 

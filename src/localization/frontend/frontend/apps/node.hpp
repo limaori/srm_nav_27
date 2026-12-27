@@ -118,6 +118,7 @@ private:
     double output_resolution_ = .10;
     double imu_acceleration_scale_ = 1.;
     bool use_guard_accel_variance_ = false;
+    double impact_update_limit_ = 0.;
     std::uint64_t epoch_ = 0, sequence_ = 0;
     localization_interfaces::ResetTransactionCache reset_cache_;
     std::mutex prediction_mutex_;

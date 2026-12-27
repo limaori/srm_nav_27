@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Displace the RMUL model or observe a debug-console localization disturbance."""
+"""Displace a 2027 simulation model or observe a debug-console localization disturbance."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -15,6 +15,7 @@ from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
+from arena_geometry import displacement_pose
 from rmul_recovery_report import evaluate, read
 from run_rmul_avoidance import Circuit, check_simulation, sec
 
@@ -28,7 +29,7 @@ def service(name, kind, request):
         raise RuntimeError(f'Gazebo {name} failed: {response}')
 
 
-def move_model(dx, dy, dyaw):
+def move_model(world, dx, dy, dyaw):
     # Pause only for the read-modify-write of the *model*. Its root rotates,
     # and reading it live would introduce a random extra yaw during the CLI call.
     name = 'red_standard_robot1'
@@ -43,15 +44,10 @@ def move_model(dx, dy, dyaw):
         pose = read_pose()
         if pose != previous:
             raise RuntimeError('Model continued moving during pause')
-        x, y, z, roll, pitch, yaw = pose
-        if max(abs(roll), abs(pitch)) > .05:
-            raise RuntimeError('Only displace a level robot')
-        yaw += math.radians(dyaw)
-        if not (0.4 <= x+dx <= 12.2 and .4 <= y+dy <= 8.15 and -.02 < z < .02):
-            raise RuntimeError('Only displace a level robot inside the arena')
+        x, y, z, qx, qy, qz, qw = displacement_pose(world, pose, dx, dy, dyaw)
         service('set_pose', 'Pose',
-                f'name: "{name}" position: {{x:{x+dx} y:{y+dy} z:{z}}} '
-                f'orientation: {{z:{math.sin(yaw/2)} w:{math.cos(yaw/2)}}}')
+                f'name: "{name}" position: {{x:{x} y:{y} z:{z}}} '
+                f'orientation: {{x:{qx} y:{qy} z:{qz} w:{qw}}}')
     finally:
         service('control', 'WorldControl', 'pause: false')
 
@@ -88,7 +84,7 @@ class Recovery(Circuit):
 
     def elapse(self, seconds):
         end = self.now() + seconds
-        if not self.wait(3*seconds+10, lambda: self.now() >= end):
+        if not self.wait(8*seconds+10, lambda: self.now() >= end):
             raise RuntimeError('Simulation clock stalled')
 
     def inject(self, args):
@@ -97,7 +93,7 @@ class Recovery(Circuit):
         self.save('inject', self.now(), *args.delta)
         if any(args.delta):
             with ThreadPoolExecutor(max_workers=1) as pool:
-                moved = pool.submit(move_model, *args.delta)
+                moved = pool.submit(move_model, args.world, *args.delta)
                 self.wait(22., moved.done)
                 moved.result(timeout=1.)
         if args.reset:
@@ -135,10 +131,10 @@ class Recovery(Circuit):
         result.add_done_callback(lambda f: self.save('result', self.now(), f.result().status))
         deadline = self.now()+24.
         try:
-            if not self.wait(6., lambda: self.speed > .30) or result.done():
+            if not self.wait(15., lambda: self.speed > .30) or result.done():
                 raise RuntimeError('Robot did not start moving')
             self.inject(args)
-            self.wait(35., lambda: result.done() or self.now() >= deadline)
+            self.wait(200., lambda: result.done() or self.now() >= deadline)
         finally:
             if not result.done():
                 self.wait(3., handle.cancel_goal_async().done)
@@ -170,6 +166,7 @@ def main():
     if not all(math.isfinite(x) for x in args.delta) or not 3 <= args.observe <= 60:
         parser.error('Invalid displacement or observation time')
     config = check_simulation()
+    args.world = config['world']
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'config.json').write_text(json.dumps(config, indent=2))
     rclpy.init()

@@ -271,12 +271,12 @@ def _resolve_simulation_scene(context):
                     "scan_context": {"lidar_height": scan_context_height(geometry)},
                 },
             }
-            # RMUL recovery belongs to the paired prior and the spinning robot.
+            # Recovery belongs to the paired 2027 prior and the spinning robot.
             # It must work even when no obstacle cars are spawned.
-            if (selected.world == "rmul_2027" and settings.get("robot_model") == "dongshao"
+            if (selected.world in ("rmul_2027", "rmuc_2027") and settings.get("robot_model") == "dongshao"
                     and prior and not _as_bool(settings["zlocalization_prior_initialization_only"])
                     and _as_bool(settings["use_sim_time"])):
-                values["rmul_recovery_enabled"] = "True"
+                values["arena_recovery_enabled"] = "True"
                 # Simulated scans are instantaneous even at the 150 deg/s test rate.
                 profile["tracking"] = {"max_body_angular_rate_deg": 180.0,
                                        "suspicious_linear_speed": 5.0}
@@ -642,7 +642,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 float(scene_config.get("passage_static_half_width", 0.0)),
                 resolution=scene_config.get("passage_costmap_resolution"), active_geometry=geometry,
             )
-            if (context.launch_configurations.get("world") == "rmul_2027" and
+            if (context.launch_configurations.get("world") in ("rmul_2027", "rmuc_2027") and
                     geometry.get("dongshao", {}).get("mode") == "normal"):
                 # 以通道近端侧壁入口中心为准，留出 3 m/s 接近时的停旋和对齐距离。
                 follow["passage"]["approach_radius"] = 1.50
@@ -661,12 +661,15 @@ class SimPlannerSmootherParams(RewrittenYaml):
             bridge["sim_disturbance_session"] = session
             bridge["sim_disturbance_auto"] = os.environ.get("SRM27_SIM_DISTURBANCE_AUTO") == "1"
 
-        if _as_bool(settings.get("rmul_recovery_enabled", "false")):
+        if _as_bool(settings.get("arena_recovery_enabled", "false")):
             guard = _find_node_section(config, "imu_saturation_guard")
             zlio = _find_node_section(config, "zlio")
             if guard is not None and zlio is not None:
                 guard["report_saturation_variance"] = True
                 zlio["use_guard_accel_variance"] = True
+                if settings.get("world") == "rmuc_2027":
+                    # 3 m/s 底盘加坡道、雷达偏心和短时冲击余量。只校验饱和帧的激光后验。
+                    zlio["impact_update_speed_mps"] = 4.5
             if not _as_bool(context.launch_configurations.get("localization_guard", "false")):
                 follow.setdefault("localization_guard", {})["replan_on_recovery"] = True
             checker = config["controller_server"]["ros__parameters"]["general_goal_checker"]
@@ -993,7 +996,8 @@ def generate_launch_description():
         condition=IfCondition(cloud_avoidance),
         package="srm27_nav_tools", executable="cloud_avoidance.py",
         name="cloud_avoidance", namespace=namespace, output="screen",
-        parameters=[{"use_sim_time": use_sim_time}],
+        parameters=[{"use_sim_time": use_sim_time, "terrain_heights": ParameterValue(
+            PythonExpression(["'", world, "' == 'rmuc_2027'"]), value_type=bool)}],
         remappings=[("output", cmd_vel_nav_topic)],
         additional_env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
     )

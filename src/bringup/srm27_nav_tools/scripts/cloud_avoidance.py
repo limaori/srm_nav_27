@@ -50,7 +50,11 @@ class CloudAvoidance(Node):
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(PassageState, 'passage/state', self.on_passage, 1)
         self.create_subscription(Odometry, 'odometry', self.on_pose, qos_profile_sensor_data)
-        self.create_subscription(PointCloud2, 'sensor_scan', self.on_cloud, qos_profile_sensor_data)
+        # On slopes, absolute odom Z does not measure clearance above the floor.
+        # The single-scan terrain layer already attaches ground-relative height.
+        self.terrain_heights = self.declare_parameter('terrain_heights', False).value
+        topic = 'terrain_map' if self.terrain_heights else 'sensor_scan'
+        self.create_subscription(PointCloud2, topic, self.on_cloud, qos_profile_sensor_data)
         self.create_subscription(Twist, 'cmd_vel_before_avoidance', self.on_command, 1)
 
     def reset(self):
@@ -122,6 +126,14 @@ class CloudAvoidance(Node):
         self.field.set_transform(*self.transform)
         xyz = np.ndarray((msg.height, msg.width, 3), dtype='<f4', buffer=msg.data,
                          strides=(msg.row_step, msg.point_step, 4)).reshape(-1, 3)
+        if self.terrain_heights and len(xyz):
+            offset = next((f.offset for f in msg.fields if f.name == 'intensity'
+                           and f.datatype == 7 and f.count == 1), None)
+            if offset is None or offset + 4 > msg.point_step:
+                return
+            xyz = xyz.copy()
+            xyz[:, 2] = np.ndarray((msg.height, msg.width), dtype='<f4', buffer=msg.data,
+                                   strides=(msg.row_step, msg.point_step), offset=offset).ravel()
         measured = detect(xyz, self.position, self.field)
         self.tracker.update(stamp, measured)
         self.scan_stamp = stamp

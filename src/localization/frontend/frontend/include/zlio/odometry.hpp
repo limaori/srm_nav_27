@@ -26,7 +26,10 @@ struct FrameResult {
     std::vector<Vec3> cloud;  // 本次新增回波，已去畸变至 estimate 的 IMU 坐标系。
     std::size_t matches = 0;
     bool lidar_updated = false;
+    bool impact_outlier = false;
 };
+/// 饱和区间的激光后验是否引入了超出物理速度范围的跳变。
+bool impactUpdateOutlier(const State& prediction, const State& posterior, double speed_limit);
 /// 管理激光惯性估计的完整处理流程。
 class Odometry {
 public:
@@ -36,6 +39,8 @@ public:
     ~Odometry();
     /// 设置独立后端点云分辨率；零表示关闭额外导出。
     void setOutputResolution(double resolution);
+    /// 仅仿真饱和保护启用，0 关闭。不限制发布速度或控制命令。
+    void setImpactUpdateLimit(double speed_limit);
     /// 在停止准入并汇合工作线程后重设位置与航向，保留物理速度、重力对齐及 IMU 偏置。
     /// 同步变换协方差并清空地图与观测历史；未初始化或缺少惯性历史时返回 false。
     bool resetWarm();
@@ -62,7 +67,7 @@ private:
     /// 安装初始化后验、地图及处理水位。
     void acceptInitialization(const InitializationResult& result, Time end);
     /// 将导航状态和名义轨迹推进到目标时刻。
-    void predictTo(Time time);
+    bool predictTo(Time time);
     /// 处理单个观测端点并提交估计结果。
     FrameResult process(Time end);
     Config config_;
@@ -76,6 +81,8 @@ private:
     PlaneLinearizer linearizer_;
     bool initialized_ = false;
     double output_resolution_ = 0;
+    double impact_update_limit_ = 0;
+    bool impact_pending_ = false;
     Time initialization_time_ = 0;
     Vec3 gravity_;
 };

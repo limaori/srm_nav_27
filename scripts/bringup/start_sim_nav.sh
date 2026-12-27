@@ -470,7 +470,7 @@ case "$YAW_MODE" in
   *) echo "[错误] --yaw-mode 只支持 auto / xy_only / spin / se2" >&2; exit 2 ;;
 esac
 
-# RMUL 动态避障测试树单独接管底盘，云台按对地角速度反转。
+# RMUL / RMUC 动态避障测试树单独接管底盘，云台按对地角速度反转。
 GIMBAL_WORLD_RATE=false
 if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
   if [ "$ROBOT_MODEL" != "dongshao" ] || [ "$DONGSHAO_MODE" != "normal" ]; then
@@ -673,8 +673,8 @@ while IFS='=' read -r key value; do
   SCENE_FIELDS["$key"]="$value"
 done <<< "$SCENE_SELECTION"
 WORLD="${SCENE_FIELDS[world]}"
-if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ] && [ "$WORLD" != "rmul_2027" ]; then
-  echo "[错误] 动态避障测试树仅支持 RMUL 2027 仿真" >&2
+if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ] && [[ "$WORLD" != rmul_2027 && "$WORLD" != rmuc_2027 ]]; then
+  echo "[错误] 动态避障测试树仅支持 RMUL / RMUC 2027 仿真" >&2
   exit 2
 fi
 GZ_WORLD="${SCENE_FIELDS[config_world]}"

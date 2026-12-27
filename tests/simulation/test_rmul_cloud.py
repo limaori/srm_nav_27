@@ -14,22 +14,63 @@ from cloud_motion import FloorMap, Tracker, Track, detect, protect
 from srm27_gazebo_simulator.obstacles import PROFILES
 
 
-def field():
-    pgm = ROOT / 'maps/rmul_2027/simulation/navigation.pgm'
+def field(world='rmul_2027'):
+    pgm = ROOT / 'maps' / world / 'simulation/navigation.pgm'
     return FloorMap(np.asarray(Image.open(pgm))[::-1] < 250, .05, [-.5, -.5])
 
 
 def test_ground_only():
-    grid = field()
-    vehicles = PROFILES['rmul_2027']
+    _check_drive_regions('rmul_2027', 6.3, [1.275, 4.425])
+    _check_drive_regions('rmuc_2027', 14., [3.825, 8.025])
+
+
+def _check_drive_regions(world, midline, spawn):
+    grid = field(world)
+    vehicles = PROFILES[world]
     assert [v[3] for v in vehicles] == [1., 3., 3., 3., 1.]
     for index, (start, low, high, _) in enumerate(vehicles):
         assert all(a <= x <= b for a, x, b in zip(low, start, high))
-        assert high[0] < 6.3 if index < 2 else low[0] > 6.3
+        assert high[0] < midline if index < 2 else low[0] > midline
+        if world == 'rmuc_2027':
+            assert high[1] < 8.0015 or low[1] > 8.0015
         xy = np.array(list(itertools.product(*[np.arange(a, b+.025, .025)
                                                for a, b in zip(low, high)])))
         assert grid.clearance(xy).min() >= .38
-        assert np.linalg.norm(xy - [1.275, 4.425], axis=1).min() > .8
+        assert np.linalg.norm(xy - spawn, axis=1).min() > .8
+
+
+def test_rmuc_traversals_require_wall_ends_and_short_beam_clearance():
+    from rmul_avoidance_report import rmuc_traversals, scene_description
+    lanes = scene_description('rmuc_2027')['passage_model']
+    for index, lane in enumerate(lanes):
+        origin = np.array(lane[:2])
+        unit = np.array(lane[2:4]) - origin
+        unit /= np.linalg.norm(unit)
+        s = np.arange(lane[5]-.6, lane[6]+.6, .02)
+        ego = np.column_stack([s, origin + s[:, None]*unit])
+        reverse = ego[::-1].copy()
+        reverse[:, 0] = s
+        forward_trip, return_trip = (f'lane{index}', 1), (f'lane{index}', -1)
+        assert rmuc_traversals(ego, lanes) == [forward_trip]
+        assert rmuc_traversals(reverse, lanes) == [return_trip]
+        reverse[:, 0] += np.ptp(s) + .02
+        assert rmuc_traversals(np.vstack([ego, reverse]), lanes) == [forward_trip, return_trip]
+        assert not rmuc_traversals(ego[s < lane[8]], lanes)
+        ego[abs(s-lane[7]) < .05, 1:] += [.40, .40]
+        assert not rmuc_traversals(ego, lanes)
+
+
+def test_rmuc_random_circuits_cover_six_tunnels_and_both_directions():
+    from arena_geometry import rmuc_circuit
+    grid = field('rmuc_2027')
+    coverage = set()
+    for seed in range(804, 904):
+        points, required = rmuc_circuit(seed)
+        assert len(points) == 17 and points[-1] == (3.825, 8.025)
+        assert grid.clearance(np.array(points)).min() >= .4
+        assert len(required) == 4
+        coverage.update((name, points[0][1] > 8) for name in required)
+    assert len(coverage) == 12
 
 
 def test_frame_and_floor():
@@ -99,6 +140,12 @@ def test_motion_audit_separates_guard_stops_from_speed_changes():
     ego = np.array([[0., 1.83856, 7.76, 0., 2.9], [.2, 2.03856, 7.76, 0., 2.8]])
     audit = motion_audit(rows, ego)
     assert audit['pitch_start_to_mouth_m'] == [1.]
+    assert audit['pitch_episodes'] == [dict(
+        start_s=.1, duration_s=.1, distance_m=1., peak_rad=.2, requested=True)]
+    rows['passage'][0][4] = False
+    vibration = motion_audit(rows, ego)
+    assert not vibration['pitch_episodes'][0]['requested']
+    assert vibration['pitch_start_to_mouth_m'] == [1.]
     assert audit['command_pairs'] == 3
     assert audit['zeroed_commands'] == audit['speed_changes'] == 1
     rows['safe'].pop()

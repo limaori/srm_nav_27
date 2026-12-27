@@ -208,6 +208,11 @@ class LaunchModelTests(unittest.TestCase):
         for flag in ('--dynamic-obstacles', '--no-gui', 'test_rmul_avoidance'):
             self.assertIn(flag, command)
         self.assertNotIn('--no-rviz', command)
+        for arena in ('rmul_2027', 'rmuc_2027'):
+            paired = dict(config, map=arena, world=arena)
+            self.assertIn('test_rmul_avoidance', server.build_command(paired))
+            self.assertTrue(server.supports_disturbance(dict(
+                paired, backend_enabled=True, localization_mode='lio', backend_optimization='prior')))
         for changes in (dict(mode='real', dynamic_obstacles=False),
                         dict(robot_model='legacy'), dict(dongshao_mode='passage')):
             with self.assertRaises(ValueError):
@@ -253,7 +258,9 @@ class LaunchModelTests(unittest.TestCase):
         self.assertIn('--dynamic-obstacles', server.build_command(config))
         self.assertNotIn('--dynamic-obstacles', server.build_command(
             dict(config, dynamic_obstacles=False)))
-        for changes in (dict(mode='real'), dict(map='rmuc_2027', world='rmuc_2027'),
+        self.assertIn('--dynamic-obstacles', server.build_command(
+            dict(config, map='rmuc_2027', world='rmuc_2027')))
+        for changes in (dict(mode='real'), dict(map='rmuc_2027'), dict(world='rmuc_2027'),
                         dict(dynamic_obstacles='true'), dict(world='')):
             with self.assertRaises(ValueError):
                 server.validate(dict(config, **changes))

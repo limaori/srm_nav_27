@@ -72,6 +72,7 @@ OdometryNode::PreparedInput OdometryNode::prepareInput() const {
     PreparedInput prepared;
     prepared.odometry = std::make_unique<Odometry>(config_, input_limits_);
     prepared.odometry->setOutputResolution(output_resolution_);
+    prepared.odometry->setImpactUpdateLimit(impact_update_limit_);
     prepared.predictor = std::make_unique<OutputPredictor>(
         Vec3(0, 0, -config_.gravity), config_.noise, input_limits_.imu_history);
     prepared.queue =
@@ -113,6 +114,8 @@ void OdometryNode::loadParameters() {
     imu_acceleration_scale_ = declare_parameter<double>("imu_acceleration_scale", 1.);
     use_guard_accel_variance_ = declare_parameter<bool>("use_guard_accel_variance", false) &&
                                 get_parameter("use_sim_time").as_bool();
+    if (use_guard_accel_variance_)
+        impact_update_limit_ = declare_parameter<double>("impact_update_speed_mps", 0.);
     if (!std::isfinite(imu_acceleration_scale_) || imu_acceleration_scale_ <= 0)
         throw std::invalid_argument("imu_acceleration_scale must be finite and positive");
     armed_ = !declare_parameter<bool>("wait_for_start", false);
@@ -414,6 +417,8 @@ void OdometryNode::collect(std::optional<Time>& last_watermark, bool flush) {
                                                config_.noise.gyro_sample_variance);
         message.matches = static_cast<std::uint32_t>(result.matches);
         message.lidar_updated = result.lidar_updated;
+        if (result.impact_outlier)
+            RCLCPP_WARN(get_logger(), "Rejected lidar velocity outlier after IMU saturation");
         message.cloud = makePointCloudMessage(result.cloud, message.odometry.header, frames_.body);
         posterior_pub_->publish(message.odometry);
         frame_pub_->publish(message);

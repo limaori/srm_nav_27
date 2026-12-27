@@ -19,6 +19,21 @@ Imu stationaryImu(Time time) {
     return imu;
 }
 
+TEST(ImpactUpdate, RejectsOnlyNewImplausibleVelocityAfterSaturation) {
+    State prior, corrected;
+    prior.velocity = Vec3(3.1, .1, -.6);
+    corrected.velocity = Vec3(3.0, 0., -.1);
+    EXPECT_FALSE(impactUpdateOutlier(prior, corrected, 4.5));
+    corrected.velocity = Vec3(3., 0., -4.8);
+    EXPECT_TRUE(impactUpdateOutlier(prior, corrected, 4.5));
+    EXPECT_FALSE(impactUpdateOutlier(prior, corrected, 0.));
+    EXPECT_FALSE(impactUpdateOutlier(corrected, prior, 4.5));
+    Odometry odometry(Config{});
+    EXPECT_THROW(odometry.setImpactUpdateLimit(-1.), std::invalid_argument);
+    EXPECT_THROW(odometry.setImpactUpdateLimit(std::numeric_limits<double>::infinity()),
+                 std::invalid_argument);
+}
+
 TEST(InertialPropagation, StationarySpecificForceBalancesGravity) {
     Estimate estimate;
     estimate.state.time = nanoseconds(1);

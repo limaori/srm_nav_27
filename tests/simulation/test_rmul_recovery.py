@@ -2,7 +2,33 @@
 from collections import defaultdict
 import math
 
+import pytest
+
+from arena_geometry import displacement_pose
 from rmul_recovery_report import aligned, evaluate
+
+
+def test_rmuc_displacement_stays_on_carpet_and_preserves_yaw_on_slope():
+    # Start just north of the ridge, then move south or farther north.
+    pose = (3.825, 8.025, .02619 * (16.003-8.025) + .002, -.026, 0., .7)
+    for dy, sign in ((-.45, 1), (.45, -1)):
+        x, y, z, qx, qy, qz, qw = displacement_pose('rmuc_2027', pose, .45, dy, 8.)
+        assert (x, y) == pytest.approx((4.275, 8.025 + dy))
+        assert z == pytest.approx(.02619 * min(y, 16.003-y) + .002)
+        assert math.hypot(qx, qy, qz, qw) == pytest.approx(1.)
+        assert 2*math.atan2(qx, qw) == pytest.approx(sign * math.atan(.02619))
+        assert 2*math.atan2(qz, qw) == pytest.approx(.7 + math.radians(8.))
+
+
+def test_displacement_rejects_steps_unsafe_starts_and_other_maps():
+    spawn = (3.825, 8.025, .21, -.026, 0., 0.)
+    for start, dx, dy in ((spawn, 2., 0.), (spawn, .1, -3.),
+                          ((3.5, *spawn[1:]), .5, 0.), ((*spawn[:2], .41, 0., 0., 0.), .2, 0.),
+                          ((*spawn[:3], .1, 0., 0.), .2, 0.)):
+        with pytest.raises(RuntimeError):
+            displacement_pose('rmuc_2027', start, dx, dy, 0.)
+    with pytest.raises(RuntimeError):
+        displacement_pose('unknown', spawn, .5, 0., 0.)
 
 
 def recording():

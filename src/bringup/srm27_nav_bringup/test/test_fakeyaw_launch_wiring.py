@@ -870,6 +870,7 @@ def test_rmul_recovery_wiring_requires_continuous_prior_with_or_without_cars():
         (bundle / "sc_descriptors.bin").write_bytes(
             struct.pack("<4sIIBBiiddd", b"YXCS", 1, 0, 0, 0, 0, 0, 0., 0., height))
         _check_rmul_recovery(module, scene, bundle)
+        _check_rmul_recovery(module, PACKAGE_ROOT.parents[2] / "maps/rmuc_2027/simulation/sim.yaml", bundle)
 
 
 def _check_rmul_recovery(module, scene, bundle):
@@ -878,7 +879,7 @@ def _check_rmul_recovery(module, scene, bundle):
     for cars, initial_only in (("true", "false"), ("false", "false"), ("true", "true")):
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
-            "world": "rmul_2027", "cloud_avoidance": cars, "robot_model": "dongshao",
+            "world": scene.parents[1].name, "cloud_avoidance": cars, "robot_model": "dongshao",
             "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
             "use_lio_odometry": "True", "odometry_frontend": "zlio",
             "use_zlocalization_backend": "True", "zlocalization_prior_enabled": "True",
@@ -903,11 +904,14 @@ def _check_rmul_recovery(module, scene, bundle):
         else:
             assert "sim_disturbance_session" not in bridge
         controller = params["controller_server"]["ros__parameters"]
+        assert controller["FollowPath"]["passage"]["approach_radius"] == 1.5
         guard = controller["FollowPath"].get("localization_guard", {})
         enabled = initial_only == "false"
         assert params["imu_saturation_guard"]["ros__parameters"].get(
             "report_saturation_variance", False) is enabled
         assert params["zlio"]["ros__parameters"].get("use_guard_accel_variance", False) is enabled
+        limit = params["zlio"]["ros__parameters"].get("impact_update_speed_mps", 0.)
+        assert limit == (4.5 if enabled and scene.parents[1].name == "rmuc_2027" else 0.)
         assert guard.get("replan_on_recovery", False) is enabled
         assert controller["general_goal_checker"].get("require_localization", False) is enabled
         if enabled:
