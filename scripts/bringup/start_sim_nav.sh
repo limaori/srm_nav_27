@@ -165,6 +165,8 @@
 #       --behavior <树名>          同时起决策行为树（srm27_behavior）；mux 要求决策许可
 #       --test-behavior [树名]     测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                  决策许可，无裁判输入也能动
+#       --ul-route bypass|passage  rmul_2027 全程封洞绕行（默认）或经己方洞往返
+#       --ul-sim-referee           隔离的仿真裁判（仅 --behavior rmul_2027）
 #       --no-behavior              不起决策行为树
 #
 # 环境变量:
@@ -270,6 +272,8 @@ GIMBAL_SPIN_DEFAULT="-1.0"                     # --gimbal-spin 不带数值时�
 # 自定义 RViz 配置（留空 = 用包内 rviz/nav2_default_view.rviz；--rviz-config 覆盖）
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
 BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
+UL_ROUTE=""
+UL_SIM_REFEREE=false
 SIM_CONFIG_OVERRIDE="${SIM_CONFIG_FILE:-}"
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
@@ -417,6 +421,8 @@ while [ $# -gt 0 ]; do
                   else
                     BEHAVIOR_TREE="$TEST_BEHAVIOR_TREE"; shift
                   fi ;;
+    --ul-route) UL_ROUTE="${2:?--ul-route 需要 bypass 或 passage}"; shift 2 ;;
+    --ul-sim-referee) UL_SIM_REFEREE=true; shift ;;
     --no-behavior) BEHAVIOR_TREE=""; BEHAVIOR_TEST=0; shift ;;
     --verify-spin) VERIFY_SPIN=1; shift ;;
     -h|--help)    usage; exit 0 ;;
@@ -425,6 +431,17 @@ while [ $# -gt 0 ]; do
 done
 source "$SCRIPT_DIR/robot_model.sh"
 select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
+
+if [ "$BEHAVIOR_TREE" = rmul_2027 ]; then
+  UL_ROUTE="${UL_ROUTE:-bypass}"
+  if [[ "$BEHAVIOR_TEST" = 1 || ( "$UL_ROUTE" != passage && "$UL_ROUTE" != bypass ) ]]; then
+    echo "[错误] 使用 --behavior rmul_2027 --ul-route bypass|passage 并保留决策许可" >&2
+    exit 2
+  fi
+elif [[ -n "$UL_ROUTE" || "$UL_SIM_REFEREE" = true ]]; then
+  echo "[错误] UL 路线和仿真裁判仅供 --behavior rmul_2027 使用" >&2
+  exit 2
+fi
 
 # --test-behavior：测试树直接进 mux，不依赖裁判/决策许可。安全提示必须在启动任何节点前打印。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ]; then
@@ -472,6 +489,21 @@ esac
 
 # RMUL / RMUC 动态避障测试树单独接管底盘，云台按对地角速度反转。
 GIMBAL_WORLD_RATE=false
+UL_SUPPLY_SCAN=false
+UL_BYPASS_VIEW=false
+# UL 默认云台对地稳向。仿真电机补偿底盘自转与稳态轮摩擦，洞内让姿态伺服接管。
+if [[ "$BEHAVIOR_TREE" = rmul_2027 && "$ROBOT_MODEL" = dongshao ]]; then
+  GIMBAL_WORLD_RATE=true
+  if [ "$GIMBAL_SPIN_GIVEN" != 1 ]; then
+    GIMBAL_SPIN_WZ=0.0
+    GIMBAL_SPIN_GIVEN=1
+    if [[ "$UL_SIM_REFEREE" = true && "$UL_ROUTE" = passage ]]; then
+      UL_SUPPLY_SCAN=true
+    elif [[ "$UL_SIM_REFEREE" = true && "$DYNAMIC_OBSTACLES" = true && "$UL_ROUTE" = bypass ]]; then
+      UL_BYPASS_VIEW=true
+    fi
+  fi
+fi
 if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
   if [ "$ROBOT_MODEL" != "dongshao" ] || [ "$DONGSHAO_MODE" != "normal" ]; then
     echo "[错误] 动态避障测试树需要常态洞哨" >&2
@@ -673,6 +705,16 @@ while IFS='=' read -r key value; do
   SCENE_FIELDS["$key"]="$value"
 done <<< "$SCENE_SELECTION"
 WORLD="${SCENE_FIELDS[world]}"
+if [ "$BEHAVIOR_TREE" = rmul_2027 ]; then
+  if [[ "$WORLD" != rmul_2027 || "$(realpath "${SCENE_FIELDS[map]}")" != "$(realpath "$MAPS_DIR/rmul_2027/simulation/navigation.yaml")" ]]; then
+    echo "[错误] 自动控区树需要 RMUL 2027 配套的仿真世界和地图" >&2
+    exit 2
+  fi
+  if [[ "$UL_ROUTE" = passage && ( "$SRM27_ROBOT_MODEL" != dongshao || "$SRM27_DONGSHAO_MODE" != normal ) ]]; then
+    echo "[错误] UL 过洞需要常态洞哨" >&2
+    exit 2
+  fi
+fi
 if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ] && [[ "$WORLD" != rmul_2027 && "$WORLD" != rmuc_2027 ]]; then
   echo "[错误] 动态避障测试树仅支持 RMUL / RMUC 2027 仿真" >&2
   exit 2
@@ -1343,6 +1385,17 @@ fi
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   NAV_CMD="$NAV_CMD sim_config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
 fi
+if [ "$UL_ROUTE" = bypass ]; then
+  NAV_CMD="$NAV_CMD block_passages:=True"
+  if [[ "$UL_SIM_REFEREE" = true && "$DYNAMIC_OBSTACLES" = true ]]; then
+    NAV_CMD="$NAV_CMD ul_bypass_yield:=True"
+  fi
+  if [ "$UL_BYPASS_VIEW" = true ]; then
+    NAV_CMD="$NAV_CMD ul_bypass_view:=True"
+  fi
+elif [ "$UL_SUPPLY_SCAN" = true ]; then
+  NAV_CMD="$NAV_CMD ul_supply_scan:=True"
+fi
 # 自动决策模式从 mux 启动即要求许可；普通手动导航和 --test-behavior 显式关闭。
 if [ -n "$BEHAVIOR_TREE" ] && [ "$BEHAVIOR_TEST" != "1" ]; then
   NAV_CMD="$NAV_CMD decision_required:=true"
@@ -1373,6 +1426,10 @@ fi
 
 if [ -n "$BEHAVIOR_TREE" ] && [ "$MOTION_READY" = "1" ]; then
   BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py namespace:=${ROBOT_NS} use_sim_time:=True target_tree:=${BEHAVIOR_TREE}"
+  if [ "$BEHAVIOR_TREE" = rmul_2027 ]; then
+    BEHAVIOR_CMD="$BEHAVIOR_CMD ul_route:=$UL_ROUTE ul_sim_referee:=$UL_SIM_REFEREE"
+    BEHAVIOR_CMD="$BEHAVIOR_CMD ul_require_localization:=$USE_ZLOC"
+  fi
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。
   [ "$BEHAVIOR_TEST" = "1" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD enforce_mux_guard:=false"
   start_once "SRM27 决策行为树 (${BEHAVIOR_TREE})" "$BEHAVIOR_PATTERN" "$BEHAVIOR_CMD"

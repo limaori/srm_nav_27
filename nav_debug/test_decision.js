@@ -1,0 +1,122 @@
+'use strict';
+// Exercise the production renderer against the same cursor contract as app.js.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const test = require('node:test');
+const vm = require('node:vm');
+
+function desk() {
+  const nodes = {};
+  function $(id) {
+    return nodes[id] ??= {
+      style: {}, textContent: '', classList: { toggle() {} },
+      setAttribute(k, v) {this[k] = v;}, removeAttribute(k) {delete this[k];},
+    };
+  }
+  $('dcDamage').elements = [$('dcOne')];
+  const state = {
+    tree: 'rmul_2027', route: 'bypass', mode: 'control', game_progress: 4, robot_id: 7,
+    status_valid: true, hp: 120, max_hp: 400, spin_mode: 'ARRIVED_FAST', wz: 8,
+    states: '120', goal: [5.6, 4.3], finished: true, arrived: true, motion_permit: true,
+  };
+  const data = {
+    mode: 'sim', events: [], frame: 'map', ulSession: 'match1',
+    simIdentity: [[1000, {current_hp: 120, maximum_hp: 400, robot_id: 7}]],
+    decision: [[1000, state]], truth: [[1000, 5.6, 4.3], [1200, 5.2, 4.1]],
+    truthVel: [[1000, 0, 0, .4, null, 'gimbal_yaw']], gimbalRate: [[1000, -7.6]],
+    decisionTree: [[900, {id: state.tree, nodes: [[-1, 'Sequence', '比赛'],
+      [0, 'Action', '转速'], [0, 'Action', '返家']]}]],
+  };
+  const lastIndex = (rows, ms) => rows?.findLastIndex(row => row[0] <= ms) ?? -1;
+  const ctx = vm.createContext({
+    $, all: () => [], d: data, t: 1000, page: 'decision', view: 'replay', window: {},
+    active: {serverId: 'record1'}, launchApi: {status: {state: 'running', ul_session: 'match1'}},
+    liveState: {active: true}, lastIndex, URLSearchParams, esc: x => String(x ?? '—'),
+    fmt: (n, p = 2) => Number.isFinite(n) ? n.toFixed(p) : '—',
+    sample(k) {return data[k]?.[lastIndex(data[k], ctx.t)];},
+    pathAt() {return [[1, 1], [5.6, 4.3]];},
+  });
+  vm.runInContext(fs.readFileSync(__dirname + '/web/decision.js', 'utf8'), ctx);
+  return {ctx, $, data, state, render: ctx.window.renderDecision};
+}
+
+test('决策回放只读，游标使用当时的车位、反馈和行为树', () => {
+  const {$, render} = desk();
+  $('dcActive').checked = true;
+  render();
+  assert.equal($('dcOne').disabled, true);
+  assert.match($('dcStats').innerHTML, /中央驻守/);
+  assert.match($('dcStats').innerHTML, /8\.00<\/b><small>云台对地/);
+  assert.equal($('dcTrail').points, '5.60,4.30');
+  assert.equal($('dcLink').href, '?decision=record1&ms=1000');
+  assert.match($('dcNodes').innerHTML, /转速/);
+  assert.doesNotMatch($('dcNodes').innerHTML, /返家/);
+  $('dcActive').checked = false;
+  render();
+  assert.match($('dcNodes').innerHTML, /返家/);
+  $('dcNodes').onclick({target: {closest: () => ({dataset: {node: '0'}})}});
+  assert.doesNotMatch($('dcNodes').innerHTML, /转速|返家/);
+});
+
+test('只有新鲜、匹配且存活的仿真裁判会话才可扣血', () => {
+  const {ctx, $, data, state, render} = desk();
+  data.live = true;
+  ctx.view = 'live';
+  render();
+  assert.equal($('dcOne').disabled, false);
+  ctx.t = 2600;
+  render();
+  assert.equal($('dcOne').disabled, true);
+  ctx.t = 1000;
+  data.ulSession = 'match2';
+  render();
+  assert.equal($('dcOne').disabled, true);
+  data.ulSession = 'match1';
+  state.hp = 0;
+  render();
+  assert.equal($('dcOne').disabled, true);
+  assert.match($('dcStats').innerHTML, /等待复活/);
+  state.hp = 120;
+  data.mode = 'real';
+  render();
+  assert.equal($('dcOne').disabled, true);
+  assert.equal($('dcField').hidden, true);
+});
+
+test('低血改目标后隐藏上一个目标的规划，断流时不伪造树状态', () => {
+  const {$, data, state, render} = desk();
+  state.finished = false;
+  render();
+  assert.match($('dcPlan').points, /5.60,4.30/);
+  Object.assign(state, {goal: [2.26, 2.89], hp: 119, returning: true, mode: 'recover', spin_mode: 'MOVING_SLOW'});
+  delete data.decisionTree;
+  render();
+  assert.equal($('dcPlan').points, '');
+  assert.match($('dcNodes').textContent, /没有行为树数据/);
+  assert.match($('dcStats').innerHTML, /返家补血/);
+});
+
+test('补血记录分轮跳转，梁下锁存独立于换目标，缺失阶段留空', () => {
+  const {ctx, $, state, data, render} = desk();
+  const low = {...state, returning: true, hp: 119, spin_mode: 'PASSAGE_ALIGN', passage_under_beam: true};
+  const home = {...low, mode: 'recover', passage_under_beam: false, spin_mode: 'SUPPLY_HOLD', rfid_supply: true};
+  data.decision.push(
+    [1100, low], [1250, {...low, hp: 110}], [2000, home], [2200, {...home, hp: 379}],
+    [2300, {...home, hp: 380, returning: false}], [4000, {...state, hp: 400, returning: false, rfid_center: true}],
+    [5000, low], [6100, home],
+  );
+  render();
+  assert.equal($('dcTrips').hidden, false);
+  const html = $('dcTripRows').innerHTML;
+  assert.deepEqual([...html.matchAll(/data-ms="(\d+)"/g)].map(r => Number(r[1])), [1100, 2000, 2300, 4000, 5000, 6100]);
+  assert.equal(html.split('未记录').length - 1, 2);
+  assert.match(html, /2\.30 s · 380 HP/);
+  ctx.pause = () => {};
+  ctx.render = render;
+  $('dcTripRows').onclick({target: {closest: () => ({dataset: {ms: '2300'}})}});
+  assert.equal(ctx.t, 2300);
+  assert.equal($('dcLink').href, '?decision=record1&ms=2300');
+  ctx.d = {...data, live: true};
+  render();
+  assert.equal($('dcTrips').hidden, true);
+});

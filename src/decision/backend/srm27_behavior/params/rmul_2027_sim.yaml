@@ -1,0 +1,13 @@
+# RMUL 2027 红方，官方图 3-5 的内场原点在本地图 (0.30, 0.30)。
+# 西侧补给区与东侧出口构成己方洞的方向轴。实车必须独立标定。
+frame_id: map
+named_waypoints:
+  rmul_supply: {x: 1.78, y: 7.74, yaw: 0.0}
+  # 从西侧进出补给区，避免斜穿区外车道。实车未标这个点时直接导航。
+  rmul_bypass_approach: {x: 0.95, y: 4.40, yaw: 0.0}
+  rmul_passage_exit: {x: 5.75, y: 7.49, yaw: 0.0}
+  # 控制区西侧，避开中路巡航线，距离西边界仍有 0.80 m。
+  rmul_center: {x: 5.60, y: 4.30, yaw: 0.0}
+  # 绕行转角沿障碍物南缘布置。先列家侧，再列中央侧，返程按相反顺序走。
+  rmul_bypass_west: {x: 2.26, y: 2.89, yaw: 0.0}
+  rmul_bypass_east: {x: 5.43, y: 2.89, yaw: 0.0}

@@ -854,6 +854,32 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
     assert planner["velocity_field_topic"] == "dynamic_velocity_field"
 
 
+def test_ul_detour_recovery_only_with_dynamic_yield():
+    import yaml
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+    for cars, yielding in (("true", "false"), ("false", "true"), ("true", "true")):
+        _, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "world": "rmul_2027", "cloud_avoidance": cars, "robot_model": "dongshao",
+            "block_passages": "true", "ul_bypass_yield": yielding,
+            "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
+        })
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        config = yaml.safe_load(Path(path).read_text())
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        assert not follow.get("passage", {}).get("enabled", False)
+        recovery = follow["recovery"]
+        if cars == yielding == "true":
+            assert recovery["fail_threshold"] == 2
+            assert recovery["cooldown_sec"] == .20 and recovery["window_sec"] == 1.20
+            assert recovery["stuck_clearance"] >= .66
+            assert recovery["escaped_clearance"] > recovery["stuck_clearance"]
+        else:
+            assert recovery["fail_threshold"] == 10
+
+
 def test_rmul_recovery_wiring_requires_continuous_prior_with_or_without_cars():
     import struct
     import tempfile

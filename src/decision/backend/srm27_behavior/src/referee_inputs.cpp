@@ -15,6 +15,7 @@
 #include "srm27_behavior/srm27_behavior_server.hpp"
 #include "srm27_behavior_core/sentry_posture_state.hpp"
 
+#include <charconv>
 #include <cmath>
 #include <type_traits>
 
@@ -55,6 +56,35 @@ void SentryBehaviorServer::subscribe(
 
 void SentryBehaviorServer::initRefereeInputs()
 {
+  require_ul_localization_ = node()->declare_parameter("ul.require_localization", false);
+  if (require_ul_localization_) {
+    // A frozen map transform may still yield a fresh composite pose from odom.
+    // Use the backend's own projection stamp and expire on both clocks.
+    subscribe<std_msgs::msg::String>(
+      "backend_node/localization_state", "", rclcpp::QoS(1).reliable().durability_volatile(),
+      [this](const std_msgs::msg::String & m) {
+        const auto fields = ";" + m.data + ";";
+        if (fields.find(";pose_trusted=true;") != std::string::npos &&
+          fields.find(";tf_frozen=false;") != std::string::npos)
+        {
+          if (fields.find(";tf_published=false;") != std::string::npos) { return; }
+          const auto key = fields.find(";stamp_ns=");
+          if (key != std::string::npos && fields.find(";tf_published=true;") != std::string::npos) {
+            const auto begin = key + sizeof(";stamp_ns=") - 1;
+            const auto end = fields.data() + fields.find(';', begin);
+            std::int64_t stamp = 0;
+            const auto parsed = std::from_chars(fields.data() + begin, end, stamp);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && stamp > 0) {
+              if (stamp != ul_projection_ns_.exchange(stamp)) {
+                ul_projection_until_.store(std::chrono::steady_clock::now() + std::chrono::milliseconds(350));
+              }
+              return;
+            }
+          }
+        }
+        ul_projection_ns_.store(0);
+      });
+  }
   subscribe<rm_decision_interfaces::msg::EventData>(
     "referee/event_data", "referee_eventData", rclcpp::QoS(10),
     [this](const rm_decision_interfaces::msg::EventData & m) {
@@ -85,6 +115,11 @@ void SentryBehaviorServer::initRefereeInputs()
         bb->set("match_epoch", ++match_epoch_);
         bb->get<std::shared_ptr<SentryPostureState>>("sentry_posture_state")->reset();
         bb->set("needs_supply", false);
+        const int hp = bb->get<int>("hp");
+        // The identity packet can arrive just before the first in-game packet.
+        bb->set("ul_returning", bb->get<bool>("status_valid") && hp * 100 < bb->get<int>("max_hp") * 30);
+        bb->set("ul_heading_home", false);
+        bb->set("ul_intermediate", false);
         previous_hp_ = -1;
         spin_tracker_->clearGoal();
       }
@@ -125,6 +160,13 @@ void SentryBehaviorServer::initRefereeInputs()
         m.maximum_hp > 0 && m.current_hp <= m.maximum_hp;
       if (valid) {
         if (previous_hp_ == 0 && m.current_hp > 0) { bb->set("needs_supply", true); }
+        // Integer cross-products preserve strict entry and inclusive release for any maximum.
+        // A revived sentry must also clear weakness at its own supply card.
+        if (m.current_hp * 100 < m.maximum_hp * 30 || bb->get<bool>("needs_supply")) {
+          bb->set("ul_returning", true);
+        } else if (m.current_hp * 100 >= m.maximum_hp * 95) {
+          bb->set("ul_returning", false);
+        }
         previous_hp_ = m.current_hp;
         bool rfid_supply = false;
         (void)bb->get("rfid_supply", rfid_supply);
@@ -203,6 +245,7 @@ void SentryBehaviorServer::initRefereeInputs()
           last_pose_stamp_ = stamp;
           globalBlackboard()->set("nav_mapPose_received", std::chrono::steady_clock::now());
         }
+        updateCrossing(pose);
         spin_tracker_->updateRobotPose(pose);
       }
     });
@@ -234,11 +277,33 @@ void SentryBehaviorServer::initRefereeInputs()
             last_pose_stamp_ = stamp;
             globalBlackboard()->set("nav_mapPose_received", std::chrono::steady_clock::now());
           }
+          updateCrossing(pose);
           spin_tracker_->updateRobotPose(pose);
         }
       }
       refreshInputState();
     });
+}
+
+void SentryBehaviorServer::updateCrossing(const geometry_msgs::msg::PoseStamped & pose)
+{
+  const auto & p = pose.pose.position;
+  if (has_bypass_corners_) {
+    // 0 = no corners, 1 = home side, 2 = between bends, 3 = center side.
+    // When a goal is preempted, never drive farther along the abandoned route.
+    const auto & w = bypass_west_.pose.position;
+    const auto & e = bypass_east_.pose.position;
+    const double dx = e.x - w.x, dy = e.y - w.y;
+    const double length = std::hypot(dx, dy);
+    const double along = ((p.x - w.x) * dx + (p.y - w.y) * dy) / length;
+    globalBlackboard()->set("ul_bypass_sector", along < 0.4 ? 1 : (along > length - 0.4 ? 3 : 2));
+  }
+  if (!has_ul_via_) { return; }
+  const auto & a = home_.pose.position;
+  const auto & b = exit_.pose.position;
+  // Projection onto the calibrated crossing axis works in rotated maps too.
+  globalBlackboard()->set("ul_cross_needed",
+    (2 * p.x - a.x - b.x) * (b.x - a.x) + (2 * p.y - a.y - b.y) * (b.y - a.y) < 0);
 }
 
 void SentryBehaviorServer::refreshInputState()

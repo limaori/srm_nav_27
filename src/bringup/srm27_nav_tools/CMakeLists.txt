@@ -39,6 +39,11 @@ if(BUILD_TESTING)
     OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/test_speed_limits.txt
     ENV PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts:$ENV{PYTHONPATH}
   )
+  ament_add_test(test_ul_supply_scan
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+    COMMAND ${SRM27_PYTHON3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_ul_supply_scan.py
+    OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/test_ul_supply_scan.txt
+  )
 endif()
 
 ament_package()

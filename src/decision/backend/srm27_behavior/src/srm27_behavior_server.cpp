@@ -14,10 +14,12 @@
 
 #include "srm27_behavior/srm27_behavior_server.hpp"
 #include "srm27_behavior_core/sentry_posture_state.hpp"
+#include "srm27_behavior_core/waypoint_utils.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <fstream>
 #include <limits>
 #include <tuple>
@@ -63,6 +65,12 @@ void SentryBehaviorServer::initBlackboardDefaults()
   bb->set<BT::TreeNode *>("navigation_owner", nullptr);
   bb->set("sentry_posture_state", std::make_shared<SentryPostureState>());
   bb->set("current_posture", 0);
+  bb->set("ul_returning", false);
+  bb->set("ul_heading_home", false);
+  bb->set("ul_home_goal", false);
+  bb->set("ul_intermediate", false);
+  bb->set("ul_cross_needed", false);
+  bb->set("ul_bypass_sector", 0);
   bb->set("ul_contest_neutral", true);
   bb->set("ul_contest_hp_min", 250);
 
@@ -256,6 +264,8 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   hold_spin_pub_ = node()->create_publisher<std_msgs::msg::Float64>("behavior/hold_spin", 1);
   permit_pub_ = node()->create_publisher<std_msgs::msg::Bool>("decision/motion_permit", 1);
   status_pub_ = node()->create_publisher<std_msgs::msg::String>("decision/status", 10);
+  tree_pub_ = node()->create_publisher<std_msgs::msg::String>(
+    "decision/tree", rclcpp::QoS(1).transient_local());
   guard_client_ = node()->create_client<rcl_interfaces::srv::SetParameters>("srm_cmd_mux/set_parameters");
   initBlackboardDefaults();
   if (!enforce_mux_guard_) {
@@ -292,6 +302,39 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
 
   declare_scoped_param("uc.resupply_enabled", "uc_resupply_enabled", true);
   declare_scoped_param("uc.enemy_base_enabled", "uc_enemy_base_enabled", false);
+  const auto route = node()->declare_parameter("ul.route", std::string("bypass"));
+  bb->set("ul_route", route);
+  if (route != "passage" && route != "bypass") {
+    throw std::invalid_argument("ul.route must be passage or bypass");
+  }
+  // The passage requires a measured exit. A detour may optionally use a
+  // staging point to approach the supply card clear of cross traffic.
+  const auto file = bb->get<std::string>("waypoints_file");
+  const std::string via = route == "passage" ? "rmul_passage_exit" : "rmul_bypass_approach";
+  has_ul_via_ = loadNamedWaypoint(file, via, exit_);
+  if (route == "passage" || has_ul_via_) {
+    if (!has_ul_via_ || !loadNamedWaypoint(file, "rmul_supply", home_) ||
+        home_.header.frame_id != map_frame_ || exit_.header.frame_id != map_frame_ ||
+        std::hypot(home_.pose.position.x - exit_.pose.position.x,
+                   home_.pose.position.y - exit_.pose.position.y) < 0.5) {
+      throw std::invalid_argument("Calibrate rmul_supply and " + via + " in the map frame");
+    }
+  }
+  bb->set("ul_via_name", has_ul_via_ ? via : std::string{});
+  if (route == "bypass") {
+    const bool west = loadNamedWaypoint(file, "rmul_bypass_west", bypass_west_);
+    const bool east = loadNamedWaypoint(file, "rmul_bypass_east", bypass_east_);
+    if (west || east) {
+      if (!west || !east || bypass_west_.header.frame_id != map_frame_ ||
+        bypass_east_.header.frame_id != map_frame_ ||
+        std::hypot(bypass_west_.pose.position.x - bypass_east_.pose.position.x,
+                   bypass_west_.pose.position.y - bypass_east_.pose.position.y) < 1.0)
+      {
+        throw std::invalid_argument("Calibrate both bypass corners at least 1 m apart in the map frame");
+      }
+      has_bypass_corners_ = true;
+    }
+  }
   declare_scoped_param("ul.contest_neutral", "ul_contest_neutral", true);
 
   for (const auto & [scoped_name, legacy_name, default_val] : std::vector<std::tuple<std::string, std::string, std::string>>{
@@ -440,7 +483,48 @@ bool SentryBehaviorServer::onGoalReceived(
   RCLCPP_INFO(
     node()->get_logger(), "onGoalReceived with tree name '%s' with payload '%s'", tree_name.c_str(),
     payload.c_str());
+  if (tree_name == "rmul_2027" && !enforce_mux_guard_ && !globalBlackboard()->get<bool>("dry_run")) {
+    RCLCPP_ERROR(node()->get_logger(), "UL automatic control requires the mux guard");
+    return false;
+  }
   return true;
+}
+
+// Publish topology once per tree, then one state byte per node per tick. A synchronous
+// node may have already been reset to IDLE by its parent when onLoopAfterTick runs.
+void SentryBehaviorServer::publishTree(BT::Tree & tree)
+{
+  trace_subscriptions_.clear();
+  trace_nodes_.clear();
+  tick_states_.clear();
+  tree_id_ = tree.subtrees.front()->tree_ID;
+  std::ostringstream json;
+  json << R"({"id":)" << std::quoted(tree_id_) << R"(,"nodes":[)";
+  auto visit = [&](auto && self, BT::TreeNode * current, int parent) -> void {
+    const auto index = trace_nodes_.size();
+    if (index) { json << ","; }
+    auto label = current->name();
+    std::replace_if(label.begin(), label.end(), [](unsigned char c) {return c < 32;}, ' ');
+    json << "[" << parent << "," << std::quoted(current->registrationName())
+         << "," << std::quoted(label) << "]";
+    trace_nodes_.push_back(current);
+    tick_states_.push_back('0');
+    trace_subscriptions_.push_back(current->subscribeToStatusChange(
+      [this, index](auto, const BT::TreeNode &, auto, BT::NodeStatus status) {
+        if (status != BT::NodeStatus::IDLE) {
+          tick_states_[index] = '0' + static_cast<int>(status);
+        }
+      }));
+    if (auto control = dynamic_cast<BT::ControlNode *>(current)) {
+      for (auto child : control->children()) { self(self, child, index); }
+    } else if (auto decorator = dynamic_cast<BT::DecoratorNode *>(current)) {
+      if (decorator->child()) { self(self, decorator->child(), index); }
+    }
+  };
+  visit(visit, tree.rootNode(), -1);
+  std_msgs::msg::String msg;
+  msg.data = json.str() + "]}";
+  tree_pub_->publish(msg);
 }
 
 void SentryBehaviorServer::onTreeCreated(BT::Tree & tree)
@@ -449,6 +533,7 @@ void SentryBehaviorServer::onTreeCreated(BT::Tree & tree)
   if (use_cout_logger_) {
     logger_cout_ = std::make_shared<BT::StdCoutLogger>(tree);
   }
+  publishTree(tree);
   tick_count_ = 0;
   publishSpinDebugState(true);
 }
@@ -500,7 +585,15 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   }
   std_msgs::msg::Float64 hold;
   bool stationary = false;
-  const bool enabled = !dry_run && bb->get<bool>("guard_ready") && bb->get<bool>("motion_allowed") &&
+  // Gate both the moving command and the stationary spin lease, including on
+  // bypass maps without a passage guard. Keep the current crossing goal intact.
+  const auto projection = ul_projection_ns_.load();
+  const auto ros_now = node()->now().nanoseconds();
+  const bool localization_ready = !require_ul_localization_ ||
+    (projection > 0 && projection <= ros_now && ros_now - projection <= 350000000 &&
+    std::chrono::steady_clock::now() < ul_projection_until_.load());
+  const bool enabled = localization_ready && !dry_run && bb->get<bool>("guard_ready") &&
+    bb->get<bool>("motion_allowed") &&
     bb->get<bool>("inputs_ready") && bb->get<bool>("status_valid") && bb->get<bool>("chassis_enabled") &&
     bb->get<int>("hp") > 0 && bb->get<int>("game_progress") == 4 && bb->get<int>("remain_time") > 0;
   if (enabled) {
@@ -520,11 +613,21 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
     permit_pub_->publish(allowed);
     hold_spin_pub_->publish(hold);
   }
+  for (size_t i = 0; i < trace_nodes_.size(); ++i) {
+    if (tick_states_[i] == '0') {
+      tick_states_[i] = '0' + static_cast<int>(trace_nodes_[i]->status());
+    }
+  }
+  // Spin arbitration runs before the navigation branch for the next tick. Never
+  // treat a finished supply goal as a finished center goal on the release tick.
+  bb->set("ul_home_goal", bb->get<bool>("ul_heading_home"));
   std::ostringstream json;
   json << std::boolalpha << "{\"mode\":\"" << bb->get<std::string>("decision_mode")
        << "\",\"reason\":\"" << bb->get<std::string>("decision_reason")
        << "\",\"dry_run\":" << dry_run << ",\"motion_permit\":" << permit
        << ",\"guard_ready\":" << bb->get<bool>("guard_ready")
+       << ",\"localization_ready\":" << localization_ready
+       << ",\"localization_required\":" << require_ul_localization_
        << ",\"inputs_ready\":" << bb->get<bool>("inputs_ready")
        << ",\"arrived\":" << bb->get<bool>("nav_arrived")
        << ",\"nav_fault\":\"" << bb->get<std::string>("nav_fault") << "\""
@@ -542,10 +645,41 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
        << ",\"passage_phase\":" << bb->get<int>("passage_phase")
        << ",\"passage_under_beam\":" << bb->get<bool>("passage_under_beam")
        << ",\"passage_lower_gimbal\":" << bb->get<bool>("passage_lower_gimbal")
-       << ",\"posture_transport\":\"unavailable\"}";
+       << ",\"tree\":" << std::quoted(tree_id_) << ",\"states\":" << std::quoted(tick_states_)
+       << ",\"route\":" << std::quoted(bb->get<std::string>("ul_route"))
+       << ",\"bypass_sector\":" << bb->get<int>("ul_bypass_sector")
+       << ",\"returning\":" << bb->get<bool>("ul_returning")
+       << ",\"via_exit\":" << (bb->get<bool>("ul_intermediate") && !bb->get<bool>("ul_heading_home"))
+       << ",\"max_hp\":" << bb->get<int>("max_hp")
+       << ",\"robot_id\":" << bb->get<int>("robot_id")
+       << ",\"chassis_enabled\":" << bb->get<bool>("chassis_enabled")
+       << ",\"status_valid\":" << bb->get<bool>("status_valid")
+       << ",\"game_type\":" << bb->get<int>("game_type")
+       << ",\"game_progress\":" << bb->get<int>("game_progress")
+       << ",\"remain_time\":" << bb->get<int>("remain_time")
+       << ",\"rfid_supply\":" << bb->get<bool>("rfid_supply")
+       << ",\"rfid_center\":" << bb->get<bool>("rfid_center")
+       << ",\"passage_committed\":" << bb->get<bool>("passage_committed")
+       << ",\"passage_chassis_ready\":" << bb->get<bool>("passage_chassis_ready")
+       << ",\"passage_lane\":" << bb->get<int>("passage_lane")
+       << ",\"navigation_ready\":" << bb->get<bool>("navigation_ready")
+       << ",\"finished\":" << bb->get<bool>("nav_goal_finished")
+       << ",\"distance\":" << bb->get<double>("dist_to_goal");
+  {
+    std::lock_guard<std::mutex> lock(spin_tracker_->mutex);
+    const bool gated = tree_id_ == "rmul_2027" && !enabled;
+    json << ",\"spin_mode\":" << std::quoted(gated ? "MATCH_STOP" : spin_tracker_->last_spin_mode)
+         << ",\"wz\":" << (gated ? 0.0 : spin_tracker_->last_cmd_wz);
+    if (spin_tracker_->has_active_goal) {
+      auto & p = spin_tracker_->active_goal.pose.position;
+      json << ",\"goal\":[" << p.x << "," << p.y << "]";
+    }
+  }
+  json << ",\"posture_transport\":\"unavailable\"}";
   std_msgs::msg::String report;
   report.data = json.str();
   status_pub_->publish(report);
+  std::fill(tick_states_.begin(), tick_states_.end(), '0');
   publishSpinDebugState(false);
   return std::nullopt;
 }

@@ -232,9 +232,63 @@ def turn_risk(paths, nearby, measured, now):
     return risk
 
 
+def crossing_cost(paths, tracks, measured, now):
+    """Penalize crossing a vehicle's lane if it can reverse before we clear it."""
+    cost = np.zeros(len(paths))
+    # MPC may stop a diversion at the next replan. Check where we would
+    # coast to rest after 250 ms, not only where a full sidestep would end.
+    # The final sample allows the other car to reverse during that stop.
+    replan = np.searchsorted(_TIMES, .25)
+    speed_at_replan = (paths[:, replan] - paths[:, replan - 1]) / (_TIMES[replan] - _TIMES[replan - 1])
+    stopped = paths[:, replan] + speed_at_replan * (
+        .045 + np.linalg.norm(speed_at_replan, axis=1, keepdims=True) / (2 * 4.9))
+    samples = np.concatenate((paths, stopped[:, None, :]), axis=1)
+    times = np.append(_TIMES, 1.25)
+    for track, centre in zip(tracks, measured):
+        if track.hits < 4:
+            continue
+        fast = track.axis is not None and track.cruise >= 1.5
+        if fast:
+            axis = track.axis
+        else:
+            # At low speed the previous high-speed axis is stale. A short
+            # reversal can still intercept a robot leaving a narrow lane.
+            magnitude = np.linalg.norm(track.velocity)
+            if magnitude < .55:
+                continue
+            axis = track.velocity / magnitude
+        normal = np.array([-axis[1], axis[0]])
+        lateral = -centre @ normal
+        if abs(lateral) < (.50 if fast else .25):
+            continue
+        # A moving car can either coast or brake into a U-turn. Integrate the
+        # reverse acceleration up to its observed cruising speed, then saturate.
+        dt = times + max(0., now - track.stamp) + .035
+        cruise = track.cruise
+        if fast:
+            # If the other vehicle is still braking at the far end of a
+            # crossing, allow for its return before committing across its lane.
+            # Include time for MPC to replan and clear the stopped position.
+            dt[-1] += .40
+        speed = np.clip(track.velocity @ axis, -cruise, cruise)
+
+        def reach(v):
+            ramp = np.minimum(dt, (cruise - v) / 12.)
+            return v * ramp + 6. * ramp**2 + (dt - ramp) * cruise
+
+        along = (samples - centre) @ axis
+        beyond = np.maximum(0., np.maximum(along - reach(speed), -along - reach(-speed)))
+        near_side = np.sign(lateral) * (samples @ normal) + abs(lateral)
+        clearance = np.hypot(beyond, np.maximum(near_side, 0.))
+        intrusion = np.maximum(0., (.93 if fast else .80) - clearance)
+        cost = np.maximum(cost, track.confidence(now) * (
+            28. * intrusion.max(axis=1) + 14. * intrusion.mean(axis=1)))
+    return cost
+
+
 def protect(command, position, tracks, field, now, velocity, previous, *,
-            scan_stamp=None, sources=None):
-    """Steer on a constant-speed circle. MINCO owns the speed profile."""
+            scan_stamp=None, sources=None, yield_on_turn=False):
+    """Steer at MINCO speed. The optional detour guard can also slow or stop."""
     speed = np.linalg.norm(command)
     if speed < .03:
         return command
@@ -262,7 +316,7 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     confidence = np.array([tr.confidence(now) for tr in nearby])
     future = centres + velocities * _TIMES[:, None, None]
     nominal = rollout(command[None, :], velocity)[0]
-    # Score blind sectors as uncertain occupancy, without changing speed.
+    # Score blind sectors as uncertain occupancy.
     unseen = ~observed
     # A vehicle alongside or moving away should not perturb the MPC's
     # cornering line. Check the measured and predicted footprints and
@@ -271,18 +325,27 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     if (np.all(np.linalg.norm(nominal[:, None, :] - future, axis=-1) >
                np.maximum(1.28, check_radius)) and
             np.all(np.linalg.norm(nominal[:, None, :] - measured, axis=-1) > check_radius) and
-            turn_risk(nominal[None, :], nearby, measured, now)[0] == 0.):
+            turn_risk(nominal[None, :], nearby, measured, now)[0] == 0. and
+            (not yield_on_turn or crossing_cost(nominal[None, :], nearby, measured, now)[0] == 0.)):
         return command
 
-    # A rotation preserves the incoming norm, including arrival ramps and
-    # the configured 3 m/s maximum. No braking or stop samples.
+    # Default candidates preserve arrival ramps and the configured speed cap.
+    # The UL detour adds one slower ring and a stop, never a faster command.
     candidates = _AXES @ np.array([[command[0], command[1]], [-command[1], command[0]]])
+    if yield_on_turn:
+        candidates = np.concatenate((candidates, .45 * candidates[::2], np.zeros((1, 2))))
     paths = rollout(candidates, velocity)
     # Limit the static check to the distance needed to stop from each
     # trial velocity. A safe lateral sidestep need not continue into a wall.
     duration = .23 + speed / (2 * 4.9)
     wall = field.clearance(position + paths)
-    wall = wall[:, _TIMES <= duration + .10].min(axis=1)
+    if yield_on_turn:
+        # Check each candidate through its braking distance. A slower candidate
+        # near a corner can be safe even if the original speed was too high.
+        stop = .33 + np.linalg.norm(candidates, axis=1) / (2 * 4.9)
+        wall = np.where(_TIMES <= stop[:, None], wall, np.inf).min(axis=1)
+    else:
+        wall = wall[:, _TIMES <= duration + .10].min(axis=1)
     separation = np.linalg.norm(paths[:, :, None, :] - future, axis=-1)
     margin = .96 + .25 * (1. - confidence) + .21 * _TIMES[:, None]
     # Only current returns have hard footprint constraints. Predictions
@@ -314,6 +377,8 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     shadow = np.maximum(0., 1.07 - distance) * weight * (1. - fade[:, None] * moving)
     cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
     cost += 1.4 * turn_risk(paths, nearby, measured, now)
+    if yield_on_turn:
+        cost += crossing_cost(paths, nearby, measured, now)
     if np.any(unseen):
         # A car can reverse while occluded. Bound the soft uncertainty
         # around the stopping and coasting hypotheses, then fade it with

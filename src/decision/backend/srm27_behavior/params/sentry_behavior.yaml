@@ -27,10 +27,11 @@ srm27_behavior_server:
     # RMUL (3v3) 决策参数
     # ==============================
     ul:
+      route: bypass            # rmul_2027: bypass 全程绕行 / passage 己方洞往返
       fallback_waypoint: rmul_center_fallback # 中心被敌方控制/独占激活，或反馈失效时架枪；需实测标定
       hold_radius: 0.5          # 相对预设驻守点的最大偏离距离，不以 Nav2 停车位置代替
-      hp_trigger: 150
-      hp_exit: 360
+      hp_trigger: 150           # 仅 rmul_2027_tactical
+      hp_exit: 360              # tactical 和 UC 使用绝对阈值
       contest_neutral: true     # 中心仍中立(control==0)且血量充沛时允许进点争夺，不因敌方单独激活就立刻撤退
       contest_hp_min: 250       # 进点争夺的最低生命值要求
 
@@ -42,7 +43,7 @@ srm27_behavior_server:
       resupply_enabled: true   # 仅开赛满 1 分钟后的免费弹量回补；不发购买指令
       enemy_base_enabled: false # 基地阵地施压需单独验收路线
       hp_trigger: 140
-      hp_exit: 360
+      hp_exit: 360              # tactical 和 UC 使用绝对阈值
       ammo_trigger: 30
       ammo_exit: 150
       attack_hp: 250

@@ -2522,6 +2522,21 @@ async function inspectCSV(file) {
   }
 }
 
-load(library[0]).catch((e) => {
+async function openInitialRecording() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has('decision')) return load(library[0]);
+  const id = query.get('decision');
+  setPage('decision');
+  if (!id) return load(library[0]);
+  if (!await refreshServerRecordings()) throw Error('请通过本机调试台打开录制');
+  const rec = serverRecordings.find(item => item.id === id);
+  if (!rec) throw Error('本机没有这条决策录制');
+  const entry = ensureServerEntry(rec);
+  const ms = Number(query.get('ms'));
+  if (Number.isFinite(ms)) entry.cursor = Math.max(0, ms);
+  await load(entry);
+}
+
+openInitialRecording().catch((e) => {
   $('title').textContent = '回放读取失败：' + e.message;
 });

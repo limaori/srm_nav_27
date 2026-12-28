@@ -1,0 +1,42 @@
+"""Pure match clock and geometry checks. No node or ROS graph is started."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+spec = spec_from_file_location("ul_referee_sim", Path(__file__).resolve().parents[1] / "scripts/ul_referee_sim.py")
+fixture = module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+
+def test_red_supply_is_separate_from_spawn_and_only_heals_here():
+    match = fixture.Match()
+    assert match.step(0, 1.275, 4.425, 281) == (False, False, False)
+    assert match.hp == 119
+    assert not match.step(1., 3.8, 7.76)[0] and match.hp == 119
+    assert match.step(2.6, 1.65, 7.45)[0] and match.hp == 379
+    match.step(.01, 1.65, 7.45)
+    assert match.hp == 380
+    match.step(1., 1.65, 7.45)
+    assert match.hp == 400
+
+
+def test_center_activation_and_release():
+    match = fixture.Match()
+    for _ in range(20):
+        assert match.step(.25, 5.6, 4.3) == (False, True, True)
+    assert match.owned
+    assert match.step(1.99, 3., 1.) == (False, False, True)
+    for _ in range(20):
+        assert not match.step(.25, 3., 1.)[2]
+    assert not match.owned
+
+
+def test_death_timer_and_resurrection_weakness():
+    match = fixture.Match()
+    for delay in (5., 10.):
+        match.step(0., 5.6, 4.3, 400)
+        match.step(delay - .25, 5.6, 4.3)
+        assert match.hp == 0.
+        assert not match.step(.25, 5.6, 4.3)[2]
+        assert match.weak and match.hp == 80.
+        match.step(.25, 1.65, 7.45)
+        assert not match.weak and match.hp == 105.

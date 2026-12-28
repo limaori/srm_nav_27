@@ -17,7 +17,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, GroupAction, OpaqueFunction, SetEnvironmentVariable
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from launch_ros.descriptions import ParameterFile
@@ -94,19 +94,47 @@ def generate_launch_description():
         "log_level", default_value="info", description="log level"
     )
 
+    def configure_ul(context):
+        route = LaunchConfiguration("ul_route").perform(context)
+        fixture = LaunchConfiguration("ul_sim_referee").perform(context).lower() == "true"
+        if route not in ("bypass", "passage"):
+            raise ValueError("ul_route must be bypass or passage")
+        actions = []
+        params = [configured_params]
+        if target_tree.perform(context) == "rmul_2027":
+            overrides = {"ul.route": route}
+            if LaunchConfiguration("ul_require_localization").perform(context).lower() == "true":
+                overrides["ul.require_localization"] = True
+            if use_sim_time.perform(context).lower() == "true":
+                overrides["waypoints_file"] = os.path.join(bringup_dir, "params", "rmul_2027_sim.yaml")
+            elif fixture:
+                raise ValueError("Simulated referee requires use_sim_time")
+            params.append(overrides)
+        elif fixture:
+            raise ValueError("UL fixture requires rmul_2027")
+        if fixture:
+            actions.append(Node(package="srm27_behavior", executable="ul_referee_sim.py",
+                                output="screen", parameters=[{"use_sim_time": True}]))
+            actions.append(SetRemap("/srm/sefdefined", "decision_sim/identity"))
+            for name in ("game_status", "rfid_status", "event_data", "projectile_allowance",
+                         "robot_status", "ally_robot_hp", "switch_position", "buff", "ground_robot_position"):
+                actions.append(SetRemap("referee/" + name, "decision_sim/" + name))
+        actions.append(Node(
+                package="srm27_behavior",
+                executable="srm27_behavior_server",
+                name="srm27_behavior_server",
+                output="screen",
+                parameters=params,
+                arguments=["--ros-args", "--log-level", log_level],
+            ))
+        return actions
+
     bringup_cmd_group = GroupAction(
         [
             PushRosNamespace(namespace=namespace),
             SetRemap("/tf", "tf"),
             SetRemap("/tf_static", "tf_static"),
-            Node(
-                package="srm27_behavior",
-                executable="srm27_behavior_server",
-                name="srm27_behavior_server",
-                output="screen",
-                parameters=[configured_params],
-                arguments=["--ros-args", "--log-level", log_level],
-            ),
+            OpaqueFunction(function=configure_ul),
             Node(
                 package="srm27_behavior",
                 executable="srm27_behavior_client",
@@ -129,6 +157,9 @@ def generate_launch_description():
     ld.add_action(declare_namespace_cmd)
     ld.add_action(declare_use_sim_time_cmd)
     ld.add_action(declare_params_file_cmd)
+    ld.add_action(DeclareLaunchArgument("ul_route", default_value="bypass"))
+    ld.add_action(DeclareLaunchArgument("ul_sim_referee", default_value="false"))
+    ld.add_action(DeclareLaunchArgument("ul_require_localization", default_value="false"))
     ld.add_action(declare_target_tree_cmd)
     ld.add_action(declare_enforce_mux_guard_cmd)
     ld.add_action(declare_log_level_cmd)

@@ -1,0 +1,160 @@
+"""Regression fixtures for replay checks. No running ROS nodes or saved local runs needed."""
+import json
+import math
+import sys
+
+import pytest
+
+import audit_rmul_decision as audit
+
+
+def cycle():
+    def frame(t, hp, spin, returning=False, supply=False):
+        return [t, dict(hp=hp, max_hp=400, tree='rmul_2027', route='bypass',
+                        mode='recover' if returning else 'control', returning=returning,
+                        spin_mode=spin, status_valid=True, motion_permit=True, game_progress=4,
+                        passage_under_beam=False, rfid_supply=supply, rfid_center=spin == 'ARRIVED_FAST',
+                        wz={'ARRIVED_FAST': 8., 'MOVING_SLOW': 2.5, 'SUPPLY_HOLD': 0.}[spin])]
+    return dict(mode='sim', decision=[
+        frame(0, 400, 'ARRIVED_FAST'), frame(900, 120, 'ARRIVED_FAST'),
+        frame(1000, 119, 'MOVING_SLOW', True), frame(2000, 119, 'MOVING_SLOW', True),
+        frame(2500, 379, 'SUPPLY_HOLD', True, True), frame(2600, 380, 'MOVING_SLOW'),
+        frame(4000, 400, 'ARRIVED_FAST')],
+        truth=[[0, 5.6, 4.3], [1800, 2., 2.], [2500, 1., 7.], [3400, 3., 2.], [4000, 5.6, 4.3]],
+        gimbalRate=[[600, -8.], [800, -8.], [1600, -2.5], [1800, -2.5]],
+        truthVel=[[700, 0., 0., 0., 0., 'gimbal_yaw'], [1700, 0., 0., 0., 0., 'gimbal_yaw']],
+        loc=[[0, 'NORMAL']], nav=[[900, 4]], odom=[[0, 5.6, 4.3]], correction=[[0, 0., 0., 0.]])
+
+
+def test_exact_thresholds_and_feedback():
+    report = audit.audit(cycle())
+    assert report['issues'] == []
+    assert report['cycles'] == [dict(return_s=1., supply_s=2.5, release_s=2.6, hold_s=4.)]
+    assert [2.6, 'release', 379, 380] in report['transitions']
+    assert report['spin_rad_s']['ARRIVED_FAST'] == {'n': 1, 'median': 8.}
+    assert [c['direction'] for c in report['crossings']] == ['west', 'east']
+
+
+def test_each_additional_return_requires_fresh_supply_release_and_hold():
+    data = cycle()
+    data['decision'].extend([t + 4000, v] for t, v in cycle()['decision'][1:])
+    result = audit.audit(data)
+    assert not result['issues']
+    assert len(result['cycles']) == 2
+    assert result['cycles'][1] == dict(return_s=5., supply_s=6.5, release_s=6.6, hold_s=8.)
+    # A completed first trip must not mask an incomplete second one.
+    data['decision'][-3][1]['rfid_supply'] = False
+    assert 'incomplete supply and return to center' in audit.audit(data)['issues']
+    data['decision'][-3][1]['rfid_supply'] = True
+    for _ in range(4):
+        data['decision'].pop()
+        assert 'incomplete supply and return to center' in audit.audit(data)['issues']
+
+
+def test_damage_while_returning_does_not_duplicate_cycle():
+    data = cycle()
+    data['decision'][3][1]['hp'] = 50
+    result = audit.audit(data)
+    assert not result['issues']
+    assert len(result['cycles']) == 1
+
+
+def test_release_can_precede_tree_preemption_by_one_tick():
+    data = cycle()
+    data['decision'].insert(5, [2550, dict(data['decision'][4][1], hp=380, returning=False)])
+    result = audit.audit(data)
+    assert not result['issues']
+    assert [2.55, 'release', 379, 380] in result['transitions']
+    data['decision'][-1][1]['mode'] = 'recover'
+    assert 'incomplete supply and return to center' in audit.audit(data)['issues']
+
+
+@pytest.mark.parametrize('index,key,value,issue', [
+    (1, 'returning', True, 'early return at or above 30%'),
+    (2, 'returning', False, 'missing return latch'),
+    (5, 'hp', 379, 'release below 95%'),
+    (5, 'passage_under_beam', True, 'spin under beam'),
+    (6, 'rfid_center', False, 'incomplete supply and return to center'),
+    (6, 'wz', 2.5, 'ARRIVED_FAST unexpected command'),
+    (3, 'chassis_enabled', False, 'invalid motion permit'),
+    (3, 'inputs_ready', False, 'invalid motion permit'),
+    (3, 'localization_ready', False, 'invalid motion permit'),
+    (4, 'dry_run', True, 'invalid motion permit'),
+])
+def test_bad_decision(index, key, value, issue):
+    data = cycle()
+    data['decision'][index][1][key] = value
+    assert issue in audit.audit(data)['issues']
+
+
+def test_telemetry_must_be_ordered_and_finite():
+    with pytest.raises(ValueError):
+        audit.series([[5, 0], [4, 1]], 2)
+    for key in ('truth', 'odom', 'correction', 'gimbalRate', 'truthVel'):
+        data = cycle()
+        data[key][0][1] = math.nan
+        with pytest.raises(ValueError):
+            audit.audit(data)
+    data = cycle()
+    data['decision'][0][1]['wz'] = math.inf
+    with pytest.raises(ValueError):
+        audit.audit(data)
+
+
+def test_both_beam_planes_and_exact_samples():
+    trace = [[0, 3., 7.7], [500, 3.8, 7.76], [1000, 4.6, 7.8],
+             [2000, 8., .84], [3000, 9.6, .84], [4000, 8., 4.]]
+    assert [(c['lane'], c['s']) for c in audit.crossings(trace)] == [('home', .5), ('away', 2.5)]
+
+
+def test_empty_missing_malformed_and_merged_contacts(tmp_path):
+    with pytest.raises(ValueError):
+        audit.contacts(tmp_path)
+    log = tmp_path / 'random_obstacle_legacy_1.csv'
+    for content in ('', 'nan,0\n', '0,2\n', '1,0\n1,1\n'):
+        log.write_text('t,ego_contact\n' + content)
+        with pytest.raises(ValueError):
+            audit.contacts(tmp_path)
+    log.write_text('t,ego_contact\n0,1\n.1,0\n.25,1\n.51,1\n')
+    assert audit.contacts(tmp_path)[log.stem] == {'frames': 3, 'episodes': 2}
+
+
+def test_strict_needs_matching_five_cars_and_rejects_contact(tmp_path, monkeypatch, capsys):
+    rec = tmp_path / 'rec.json'
+    rec.write_text(json.dumps(cycle()))
+    monkeypatch.setattr(sys, 'argv', ['audit', str(rec), '--strict', '--obstacles', str(tmp_path)])
+    for i in range(1, 6):
+        (tmp_path / f'random_obstacle_legacy_{i}.csv').write_text('t,ego_contact\n0,0\n')
+    assert audit.main() == 0
+    capsys.readouterr()
+    bad = tmp_path / 'random_obstacle_legacy_1.csv'
+    bad.write_text('t,ego_contact\n0,1\n')
+    assert audit.main() == 1
+    assert json.loads(capsys.readouterr().out)['issues'] == ['dynamic obstacle contact']
+    bad.write_text('t,ego_contact\n0,0\n')
+    bad.rename(tmp_path / 'random_obstacle_other.csv')
+    assert audit.main() == 1
+    assert json.loads(capsys.readouterr().out)['issues'] == ['expected five vehicle logs']
+
+
+def test_csv_must_cover_recorded_simulation_time_without_gaps(tmp_path):
+    log = tmp_path / 'random_obstacle_legacy_1.csv'
+    header = 't,ego_contact\n'
+    log.write_text(header + '1,0\n1.02,0\n1.04,0\n1.06,0\n')
+    assert not audit.contacts(tmp_path, clock_range=(1., 1.06))[log.stem]['frames']
+    for bounds in ((.5, 1.06), (1., 1.5)):
+        with pytest.raises(ValueError, match='does not cover'):
+            audit.contacts(tmp_path, clock_range=bounds)
+    log.write_text(header + '1,0\n1.06,0\n')
+    with pytest.raises(ValueError, match='Gap'):
+        audit.contacts(tmp_path, clock_range=(1., 1.06))
+
+
+def test_localization_interlock_measures_actual_chassis_output():
+    data = cycle()
+    data.update(loc=[[0, 'NORMAL', 'true'], [600, 'SUSPECT', 'false'], [1000, 'LOST', 'false']],
+                sim=[[620, 1., 0., 2.5], [800, 0., 0., 0.]])
+    assert audit.audit(data)['untrusted_output'] == [
+        dict(start_ms=600, end_ms=1000, n=1, max_abs_cmd=0.)]
+    data['sim'][1][-1] = 2.5
+    assert 'nonzero chassis command while localization untrusted' in audit.audit(data)['issues']

@@ -313,10 +313,11 @@ function rebuildSceneOptions(selected = active) {
 function setPage(target) {
   pause();
   page = target;
-  for (const name of ['desk', 'tools', 'perf']) $(name).hidden = name !== page;
+  for (const name of ['desk', 'tools', 'perf', 'decision']) $(name).hidden = name !== page;
   all('nav button').forEach((el) => el.classList.toggle('on', el.dataset.page === page));
   updateViewChrome();
-  if (page === 'perf') performancePage();
+  if (page === 'decision') window.renderDecision?.();
+  else if (page === 'perf') performancePage();
   else if (page === 'tools') showTool(tool);
   else if (page === 'desk' && d) {
     deskCharts();
@@ -325,6 +326,9 @@ function setPage(target) {
   }
 }
 const liveDataKeys = [
+  'decision', 'decisionTree', 'robotIdentity', 'simIdentity', 'ulCars',
+  ...['ref', 'sim'].flatMap(source => ['RobotStatus', 'RfidStatus', 'GameStatus', 'EventData', 'ProjectileAllowance']
+    .map(name => source + name)),
   'plan',
   'smooth',
   'local',
@@ -438,6 +442,8 @@ function buildLiveData(payload) {
     session: `${payload.mode}:${payload.session}`,
     host: payload.host,
     launch: payload.launch,
+    ulSession: payload.ul_session,
+    mapVersion: payload.map_version,
     gapClearance: payload.gap_clearance && {
       ...payload.gap_clearance,
       age_ms: (payload.gap_clearance.age_ms || 0) + (payload.snapshot_age_ms || 0),
@@ -536,7 +542,7 @@ function switchView(next) {
     $('seek').max = d.end;
     $('frame').textContent = d.frame || '';
     drawEventList('等待实时数据…');
-    setPage('desk');
+    setPage(page === 'decision' ? page : 'desk');
     updateViewChrome();
     render(true);
     liveState.timer = setInterval(pollLive, 500);
@@ -566,6 +572,7 @@ function render(scroll = false) {
   if (active) active.cursor = t;
   $('elapsed').textContent = `${sec(t)} / ${sec(d.end)} s`;
   $('seek').value = t;
+  if (page === 'decision') window.renderDecision?.();
   if (page === 'desk') {
     rows = moduleRows();
     const host = $('modules');
@@ -1387,7 +1394,7 @@ async function handleRecordedPackage(meta) {
     serverRecordings.push({ ...meta, saved: false });
     renderServerRecordings();
   }
-  if (page !== 'desk') setPage('desk');
+  if (page !== 'desk' && page !== 'decision') setPage('desk');
   try {
     await load(entry);
   } catch (e) {
@@ -1426,7 +1433,8 @@ function updateRecordChrome() {
 function updateRecordingBar() {
   const bar = $('recordingBar');
   if (!bar) return;
-  const show = view === 'replay' && page === 'desk' && !!active?.serverId && !(active.saved && recordingBarDismissed);
+  const show = view === 'replay' && (page === 'desk' || (page === 'decision' && !active?.saved))
+    && !!active?.serverId && !(active.saved && recordingBarDismissed);
   bar.hidden = !show;
   if (!show) return;
   const pending = !active.saved;
@@ -1712,6 +1720,7 @@ function renderLaunchStatus(j, connected) {
     disturbance.error = '';
   }
   launchApi.status = j;
+  if (page === 'decision') window.renderDecision?.();
   renderDisturbance();
   $('saveMapping').hidden = !connected || !j?.mapping_session || j.state === 'stopping';
   teleop.setAllowed(connected && j?.state === 'running' && j.config?.mode === 'sim' && j.config?.task === 'mapping');
@@ -1842,6 +1851,8 @@ function launchConfig() {
       mapping_frontend: val('mappingFrontend'),
       mapping_name: val('mappingName'),
       behavior_tree: val('behaviorTree') || '',
+      ...(val('launchTask') === 'navigation' && checked('behavior') && val('behaviorTree') === 'rmul_2027'
+        ? { ul_route: val('ulRoute'), ul_sim_referee: val('launchMode') === 'sim' && checked('ulFixture') } : {}),
       save_pcd: checked('savePcd'),
       record_bag: checked('recordBag'),
       start_chassis: val('launchMode') === 'real' &&
@@ -2001,6 +2012,9 @@ function launchConfig() {
       behavior.checked = false;
       $('behaviorRow').title = '没有找到可用的决策行为树';
     }
+    const ul = nav && behavior.checked && behaviorTree.value === 'rmul_2027';
+    $('ulRouteRow').hidden = !ul;
+    $('ulFixtureRow').hidden = !ul || !sim;
     $('behaviorTreeRow').hidden = !(nav && behavior.checked && Array.isArray(trees) && trees.length);
     behaviorTree.disabled = !nav || !behavior.checked || !Array.isArray(trees) || !trees.length;
   };

@@ -26,6 +26,7 @@ ament_auto_find_build_dependencies()
 ###########
 
 ament_auto_add_executable(srm27_behavior_server src/srm27_behavior_server.cpp src/referee_inputs.cpp)
+target_link_libraries(srm27_behavior_server yaml-cpp)
 
 ament_auto_add_library(srm27_behavior_action_client SHARED
   src/srm27_behavior_client.cpp
@@ -54,6 +55,8 @@ endif()
 #############
 ## Install ##
 #############
+
+install(PROGRAMS scripts/ul_referee_sim.py DESTINATION lib/${PROJECT_NAME})
 
 ament_auto_package(
   INSTALL_TO_SHARE

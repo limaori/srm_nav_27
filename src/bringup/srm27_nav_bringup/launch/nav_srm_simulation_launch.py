@@ -95,6 +95,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
         sys.path.insert(0, _dir)
 
 from srm_passage import (  # noqa: E402
+    block_low_passages as _block_low_passages,
     configure_passage_goal_recovery,
     configure_passages,
     passage_geometry,
@@ -129,37 +130,6 @@ def _scene_for_robot(scene, geometry):
     return config
 
 
-def _block_low_passages(map_file, passages):
-    """COS 投影图已挖空门洞。只在临时副本上将不适用的门洞截面标为占据。"""
-    import atexit
-    import shutil
-    from PIL import Image, ImageDraw
-
-    data = load_yaml(map_file)
-    ox, oy, yaw = data["origin"]
-    scale = data["resolution"]
-    c, s = math.cos(yaw), math.sin(yaw)
-    with Image.open(Path(map_file).parent / data["image"]) as source:
-        image = source.convert("L")
-    draw = ImageDraw.Draw(image)
-    for ax, ay, bx, by, half_width, _, _, start, end in passages:
-        length = math.hypot(bx - ax, by - ay)
-        dx, dy = (bx - ax) / length, (by - ay) / length
-        corners = []
-        for along, side in ((start, -1), (end, -1), (end, 1), (start, 1)):
-            x = ax + along * dx - side * half_width * dy - ox
-            y = ay + along * dy + side * half_width * dx - oy
-            corners.append(((c*x + s*y) / scale, image.height - 1 - (c*y - s*x) / scale))
-        draw.polygon(corners, fill=255 if int(data.get("negate", 0)) else 0)
-    directory = Path(tempfile.mkdtemp(prefix="srm27_clearance_"))
-    atexit.register(shutil.rmtree, directory, ignore_errors=True)
-    data["image"] = str(directory / "navigation.pgm")
-    image.save(data["image"])
-    target = directory / "navigation.yaml"
-    target.write_text(yaml.safe_dump(data), encoding="utf-8")
-    return str(target)
-
-
 def _resolve_simulation_scene(context):
     share = get_package_share_directory("srm27_gazebo_simulator")
     bringup = get_package_share_directory("srm27_nav_bringup")
@@ -174,6 +144,8 @@ def _resolve_simulation_scene(context):
                              dongshao_mode=settings.get("dongshao_mode", "normal"))
     scene = _scene_for_robot(selected.scene.data, geometry)
     slam = _as_bool(settings["slam"])
+    if _as_bool(settings.get("block_passages", "False")):
+        scene.pop("passage_model", None)
     has_passages = not slam and bool(scene.get("passage_model"))
     if not slam and not has_passages and selected.scene.data.get("passage_model") and selected.map_file:
         values["map"] = _block_low_passages(selected.map_file, selected.scene.data["passage_model"])
@@ -525,6 +497,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
         geometry = load_geometry(model=context.launch_configurations.get("robot_model"),
                                dongshao_mode=context.launch_configurations.get("dongshao_mode", "normal"))
         scene_config = _scene_for_robot(scene.data if scene else {}, geometry)
+        if _as_bool(context.launch_configurations.get("block_passages", "False")):
+            scene_config.pop("passage_model", None)
         if _as_bool(context.launch_configurations.get("slam", "False")):
             # 建图参数使用底盘系，不装配场地专用的导航控制器和通道插件。
             scene_config.pop("passage_model", None)
@@ -678,6 +652,14 @@ class SimPlannerSmootherParams(RewrittenYaml):
             checker["require_localization"] = True
 
         if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
+            if _as_bool(settings.get("ul_bypass_yield", "false")) and "recovery" in follow:
+                # In the west lane a moving obstacle can reach a stopped robot
+                # before ten failed replans. Ask the controller's ESDF recovery
+                # to find clearance early, keeping its normal validation gates.
+                recovery = follow["recovery"]
+                stuck = max(.66, recovery["stuck_clearance"])
+                recovery.update(fail_threshold=2, cooldown_sec=.20, window_sec=1.20,
+                                stuck_clearance=stuck, escaped_clearance=stuck + .08)
             # One terrain acquisition per costmap. Ext already includes its
             # same-stamp near field, so do not merge two asynchronous buffers.
             for name in ("local_costmap", "global_costmap"):
@@ -988,6 +970,8 @@ def generate_launch_description():
             },
             {"odometry_topic": "lidar_odometry"},
             {"command_topic": "cmd_gimbal_vel"},
+            {"ul_supply_scan": ParameterValue(LaunchConfiguration("ul_supply_scan"), value_type=bool)},
+            {"ul_bypass_view": ParameterValue(LaunchConfiguration("ul_bypass_view"), value_type=bool)},
             {"require_map_to_odom": ParameterValue(use_zlocalization_backend, value_type=bool)},
         ],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
@@ -998,7 +982,9 @@ def generate_launch_description():
         condition=IfCondition(cloud_avoidance),
         package="srm27_nav_tools", executable="cloud_avoidance.py",
         name="cloud_avoidance", namespace=namespace, output="screen",
-        parameters=[{"use_sim_time": use_sim_time, "terrain_heights": ParameterValue(
+        parameters=[{"use_sim_time": use_sim_time,
+                     "yield_on_turn": ParameterValue(LaunchConfiguration("ul_bypass_yield"), value_type=bool),
+                     "terrain_heights": ParameterValue(
             PythonExpression(["'", world, "' == 'rmuc_2027'"]), value_type=bool)}],
         remappings=[("output", cmd_vel_nav_topic)],
         additional_env={"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
@@ -1395,6 +1381,10 @@ def generate_launch_description():
             description="同时启动 Gazebo 与 SRM 模型；外部已经启动时传 False",
         )
     )
+    ld.add_action(DeclareLaunchArgument("block_passages", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("ul_supply_scan", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("ul_bypass_view", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("ul_bypass_yield", default_value="False"))
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
     ld.add_action(
         DeclareLaunchArgument(

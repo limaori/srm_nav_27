@@ -32,13 +32,14 @@
   <depend>srm27_minco_interfaces</depend>
   <depend>std_msgs</depend>
   <depend>tf2_ros</depend>
+  <depend>yaml-cpp</depend>
 
   <!-- 运行时由服务端参数 plugins 枚举并 dlopen 的 BT 插件包。 -->
   <exec_depend>srm27_behavior_plugins</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>python3-pytest</test_depend>
-  <test_depend>rclpy</test_depend>
+  <exec_depend>rclpy</exec_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
   <test_depend>ament_cmake_clang_format</test_depend>

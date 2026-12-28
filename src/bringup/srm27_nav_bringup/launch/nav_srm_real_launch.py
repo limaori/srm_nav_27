@@ -104,6 +104,8 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
         sys.path.insert(0, _dir)
 
 from srm_passage import (  # noqa: E402
+    block_low_passages,
+    calibrated_profile,
     configure_passage_goal_recovery,
     configure_real_passages,
     passage_spin_guard_node,
@@ -393,6 +395,19 @@ def _resolve_passage_rotation(context):
     settings = context.launch_configurations
     enabled = bool(settings["passage_profile"])
     upstream = settings["mux_spin_topic"]
+    if _as_bool(settings.get("block_passages", "False")):
+        if not enabled:
+            raise ValueError("封洞绕行需要已标定的通道配置")
+        profile = calibrated_profile(settings["passage_profile"], settings["map"], settings["robot_model"])
+        if not profile.get("map_name"):
+            raise ValueError("封洞配置必须绑定实测地图")
+        blocked = block_low_passages(settings["map"], profile["passage_model"])
+        return [
+            SetLaunchConfiguration("map", blocked),
+            SetLaunchConfiguration("passage_profile", ""),
+            SetLaunchConfiguration("passage_rotation_enabled", "False"),
+            SetLaunchConfiguration("selected_spin_topic", upstream),
+        ]
     if enabled and (not _as_bool(settings["use_chassis_mux"]) or not upstream):
         raise ValueError("实车过洞需要底盘 mux 和独立自转话题")
     return [
@@ -972,6 +987,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument(
         "passage_geometry", default_value="",
         description="可选：覆盖实车标定几何 YAML；留空默认使用 srm27_robot_description 唯一车模"))
+    ld.add_action(DeclareLaunchArgument("block_passages", default_value="False"))
     ld.add_action(OpaqueFunction(function=_resolve_passage_rotation))
     ld.add_action(cloud_guard)
     ld.add_action(bringup_cmd)

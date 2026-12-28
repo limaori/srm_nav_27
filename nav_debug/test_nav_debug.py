@@ -419,6 +419,58 @@ class TeleopTests(unittest.TestCase):
             self.assertIn(key, server.TELEOP_KEYS)
 
 
+class DecisionBenchTests(unittest.TestCase):
+    def setUp(self):
+        self.config = dict(mode="sim", task="navigation", map="rmul_2027", world="rmul_2027",
+                           robot_model="dongshao", dongshao_mode="normal", behavior=True,
+                           behavior_tree="rmul_2027", ul_route="passage", ul_sim_referee=True,
+                           localization_mode="ground_truth", backend_enabled=False)
+
+    def test_route_and_fixture_are_scoped_to_the_automatic_ul_tree(self):
+        for route in ("bypass", "passage"):
+            argv = server.build_command(dict(self.config, ul_route=route))
+            self.assertIn("--ul-sim-referee", argv)
+            self.assertIn("--behavior", argv)
+            self.assertNotIn("--test-behavior", argv)
+            self.assertEqual(argv[argv.index("--ul-route") + 1], route)
+        for change in (dict(ul_route="unknown"), dict(ul_sim_referee=1), dict(mode="real"),
+                       dict(world="rmuc_2027"), dict(behavior_tree="rmuc_2027"),
+                       dict(behavior=False), dict(robot_model="legacy"), dict(dongshao_mode="passage")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                server.build_command(dict(self.config, **change))
+
+    def test_damage_is_session_local_and_requires_live_referee(self):
+        current = {"config": self.config, "ul_session": "current"}
+        request = {"session": "current", "amount": 1}
+        state = dict(tree="rmul_2027", game_progress=4, status_valid=True, hp=120)
+        snapshot = dict(active=True, end=4000, ul_session="current", snapshot_age_ms=10,
+                        decision=[[3950, state]], simIdentity=[[3970, {"current_hp": 120}]])
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "ul_control", Path(directory)), \
+                patch.object(server, "status", return_value=current), \
+                patch.object(server, "live_snapshot", return_value=snapshot):
+            for bad in (0, -1, 401, True, 1.0, "80", None):
+                with self.assertRaises(ValueError):
+                    server.damage_ul(dict(request, amount=bad))
+            for bad in (dict(session="old"), dict(extra=1)):
+                with self.assertRaises(ValueError):
+                    server.damage_ul(dict(request, **bad))
+            for bad in (dict(active=False), dict(ul_session="old"), dict(end=9000),
+                        dict(decision=[]), dict(simIdentity=[]), dict(snapshot_age_ms=5000)):
+                with patch.dict(snapshot, bad), self.assertRaises(ValueError):
+                    server.damage_ul(request)
+            for bad in (dict(hp=0), dict(status_valid=False), dict(game_progress=5)):
+                with patch.dict(state, bad), self.assertRaises(ValueError):
+                    server.damage_ul(request)
+            with patch.dict(self.config, mode="real"), self.assertRaises(ValueError):
+                server.damage_ul(request)
+            self.assertFalse(list(Path(directory).iterdir()))
+            for amount in (1, 400):
+                self.assertEqual(server.damage_ul(dict(request, amount=amount)), {"queued": amount})
+            files = list(Path(directory).iterdir())
+            self.assertEqual(len(files), 2)
+            self.assertEqual(sorted(int(f.read_text()) for f in files if f.suffix == ".damage"), [1, 400])
+
+
 class MappingSaveTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -866,6 +918,65 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(collector.current_mode(), 'real')
         collector.topic_counts['/chassis_odometry_gt'] = 1
         self.assertEqual(collector.current_mode(), 'sim')
+
+    def test_untrusted_then_normal_retained_within_throttle_period(self):
+        collector = object.__new__(live.LiveCollector)
+        collector.prev_loc = 'NORMAL'
+        calls = []
+        collector.throttle = lambda *args: False
+        collector.add_sample = lambda key, values: calls.append((key, values[0]))
+        collector.add_event = lambda title, status, level: calls.append(('event', status))
+        for state in ('NORMAL', 'LOST', 'NORMAL'):
+            collector.handle_loc(SimpleNamespace(data='status=' + state))
+        self.assertEqual(calls, [('loc', 'LOST'), ('event', 'LOST'), ('loc', 'NORMAL'), ('event', 'NORMAL')])
+
+
+@unittest.skipIf(live is None, 'requires ROS message imports')
+class ObstacleReplayTests(unittest.TestCase):
+    def test_contact_between_truth_samples_and_merged_episode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for i in range(1, 6):
+                rows = [f'{1 + step / 50:.2f},{i},2,{int(i == 2 and step in {1, 4, 17})}'
+                        for step in range(21)]
+                (root / f'random_obstacle_legacy_{i}.csv').write_text(
+                    't,x,y,ego_contact\n' + '\n'.join(rows) + '\n')
+            truth = [[i * 70, 0, 0, 0, 'map', [], 0, 1 + i / 20] for i in range(9)]
+            frames, events = live.obstacle_replay(root, truth, 0.)
+            self.assertEqual([e[0] for e in events], [0, 490])
+            self.assertEqual(frames[0][1][1], [2, 2., 2., True])
+            self.assertEqual(len(frames[2][1]), 5)
+            with self.assertRaises(ValueError):
+                live.obstacle_replay(root, truth, time.time() + 30.)
+            with self.assertRaises(ValueError):
+                live.obstacle_replay(root, truth[::-1], 0.)
+            with self.assertRaises(ValueError):
+                live.obstacle_replay(root, truth + [[700, 0, 0, 0, 'map', [], 0, 10.]], 0.)
+
+    def test_delayed_flush_and_unfinished_tail_are_not_zero_contact(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = [root / f'random_obstacle_legacy_{i}.csv' for i in range(1, 6)]
+            for path in files:
+                path.write_text('t,x,y,ego_contact\n1,1,2,0\n1.05,1,2,0\n1.10,1,2,')
+            truth = [[i * 50, 0, 0, 0, 'map', [], 0, 1 + i / 20] for i in range(10)]
+            frames, events = live.obstacle_replay(root, truth, 0.)
+            self.assertEqual(events[-1][1], '动态车回放截断')
+            self.assertEqual(frames[-1][1], [])
+
+            def flush(_):
+                for i, path in enumerate(files):
+                    with path.open('a') as stream:
+                        stream.write(f'{int(i == 1)}\n1.45,1,2,0\n')
+
+            with patch.object(live.time, 'sleep', side_effect=flush) as wait:
+                frames, events = live.obstacle_replay(root, truth, 0., flush_timeout=.75)
+            self.assertEqual(wait.call_count, 1)
+            self.assertEqual([(e[0], e[1]) for e in events], [(100, '动态车接触')])
+            self.assertEqual(len(frames[-1][1]), 5)
+            files[0].write_text('t,x,y,ego_contact\n1,1,2,0\n1.1,1,2,X\n')
+            with self.assertRaises(ValueError):
+                live.obstacle_replay(root, truth, 0.)
 
 
 if __name__ == '__main__':

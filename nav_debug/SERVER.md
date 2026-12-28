@@ -84,6 +84,14 @@ ZLIO 桥接节点检查仿真时钟和后端可信度。扰动绕当前传感器
 - 每张波形可单独滚动、暂停、查看全程、复位。滚轮横向缩放，Shift + 滚轮纵向缩放，拖动暂停并平移；也可使用横、纵加减按钮。冻结只影响当前图，不暂停采集或录制。回放跟随播放光标，独立 CSV / 历史样例使用自己的时钟。
 - 回放全局膨胀为紫色，局部为青色；“局部地图范围”独立开关，按原点、朝向、分辨率和宽高绘制虚线框。新录制以最高 5 Hz 单独保存窗口几何，不占栅格预算。没有局部栅格但有轨迹的旧包按默认 MINCO 的 14 × 14 m 示意并标注“估算”，不补造膨胀像素。
 
+## 决策测试台
+
+从 [本机决策页](http://127.0.0.1:8765/?decision) 启动 UL 时，导航配置使用 `behavior_tree=rmul_2027`、`ul_route=bypass|passage`、`ul_sim_referee=true`。模拟裁判只支持配套 RMUL 仿真，过洞须使用常态洞哨。UC 和 test 沿用各自的行为树。详见[操作和回放](README.md#决策测试台)。
+
+- `POST /api/decision/damage` 只接受同源本机页面。请求体包含本次会话的 `session` 和整数 `amount`（1 至 400）。服务端比对当前托管的仿真会话和实时采集代次，检查比赛阶段、身份和决策时效。成功时的 `queued` 表示已交给模拟裁判，实际血量以回传为准。该操作不写下位机或真实裁判话题。
+- 新录制包含 `decision/status`、`decision/tree`、身份与裁判字段。带五车的 UL 仿真会在停止录制时附加对应的动态车轨迹和接触事件，请先停止录制再结束仿真。回放页的补血记录和本帧链接均为只读操作。
+- `?decision=<录制 ID>&ms=<毫秒>` 可直接打开保存在该服务器上的录制。仅本地导入的文件没有服务器链接。
+
 ## 实时录制与调试台回放包
 
 实时视图顶部“开始录制”由服务端向同一个实时采集器写入录制控制，停止后生成一份调试台自有的回放包；这不是
@@ -107,7 +115,7 @@ MINCO 轨迹、位姿/速度、定位与导航状态、诊断、关键事件，�
   调试服务正常退出时也会尝试先结束正在进行的录制。服务端重启后，已保存录制仍可通过“服务端录制”列表打开，
   没有点保存的临时录制仍保留在 `pending/`，可以继续保存或手动丢弃。
 
-相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，兼容保留；实时视图已不轮询）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`POST /api/waypoints/delete`（`{"file":"文件名"}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
+相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，决策页按地图版本读取）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`POST /api/waypoints/delete`（`{"file":"文件名"}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
 
 
 ### 仿真建图键盘控制接口

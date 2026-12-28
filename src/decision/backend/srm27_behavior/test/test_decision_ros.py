@@ -55,8 +55,9 @@ def wait_for(predicate, message, timeout=7):
 
 
 class Arena:
-    def __init__(self, league, scenario="match", navigation="fake", overrides=None, delay_first_guard=False):
+    def __init__(self, league, scenario="match", navigation="fake", overrides=None, delay_first_guard=False, tree_id=None):
         self.league = league
+        self.tree_id = tree_id or ("rmul_2027_tactical" if league == "ul" else "rmuc_2027")
         self.out = OUT / f"{league}-{scenario}"
         self.events = []
         self.spins = []
@@ -255,7 +256,7 @@ class Arena:
         return future.result()
 
     def send_tree(self):
-        return self.future(self.client.send_goal_async(ExecuteTree.Goal(target_tree=f"rm{self.league}_2027")))
+        return self.future(self.client.send_goal_async(ExecuteTree.Goal(target_tree=self.tree_id)))
 
     def accepted(self):
         return [e for e in self.events if e["event"] == "accepted"]
@@ -1006,6 +1007,7 @@ def test_serial_referee_2027_and_legacy_frames():
     import struct
     import sys
     import tty
+    import yaml
     sys.path.insert(0, str(Path(__file__).resolve().parents[5] / 'scripts/test'))
     from test_chassis_speed_feedback import build_frame, crc16
     init_test_ros()
@@ -1031,10 +1033,15 @@ def test_serial_referee_2027_and_legacy_frames():
     out = OUT / 'serial-referee'
     out.mkdir(parents=True, exist_ok=True)
     log = (out / 'protocol.log').open('w')
+    config = Path(get_package_share_directory('srm27_nav_protocol')) / 'config/srm27_nav_protocol.yaml'
+    limits = yaml.safe_load(config.read_text())['/srm27_nav_protocol']['ros__parameters']
+    linear_limit = limits['max_linear_speed']
+    spin_limit = limits['max_wz']
+    assert spin_limit >= 8., 'UL guard spin exceeds serial limit'
     process = subprocess.Popen([
         'ros2', 'run', 'srm27_nav_protocol', 'srm27_nav_protocol_node', '--ros-args',
         '-r', '__node:=srm27_nav_protocol', '--params-file',
-        str(Path(get_package_share_directory('srm27_nav_protocol')) / 'config/srm27_nav_protocol.yaml'),
+        str(config),
         '-p', f'device_name:={os.ttyname(slave)}', '-p', 'baud_rate:=115200',
         '-p', 'flow_control:=none', '-p', 'parity:=none', "-p", "stop_bits:='1'",
         '-r', '/srm/sefdefined:=test/serial_identity',
@@ -1051,13 +1058,14 @@ def test_serial_referee_2027_and_legacy_frames():
             import select
             if select.select([master], [], [], 0)[0]:
                 downlink_buffer.extend(os.read(master, 4096))
-                while len(downlink_buffer) >= 19:
-                    frame = bytes(downlink_buffer[:19])
-                    if frame[:3] != b'\xa5\x0c\x00' or crc16(frame[:-2]) != int.from_bytes(frame[-2:], 'little'):
+                # SendRobotCmdData contains 3 floats, passage_flag and yaw_delta.
+                while len(downlink_buffer) >= 24:
+                    frame = bytes(downlink_buffer[:24])
+                    if frame[:3] != b'\xa5\x11\x00' or crc16(frame[:-2]) != int.from_bytes(frame[-2:], 'little'):
                         del downlink_buffer[0]
                         continue
                     downlink.append(struct.unpack_from('<fff', frame, 5))
-                    del downlink_buffer[:19]
+                    del downlink_buffer[:24]
     feeder = threading.Thread(target=feed, daemon=True)
     feeder.start()
     try:
@@ -1086,12 +1094,17 @@ def test_serial_referee_2027_and_legacy_frames():
         command.angular.z = 20.
         start = len(downlink)
         speed_command = command
-        wait_for(lambda: len(downlink) > start and downlink[-1][2] > 8.49 and
-                 math.hypot(*downlink[-1][:2]) > 2.59, 'serial output did not reach the configured caps')
+        wait_for(lambda: len(downlink) > start and downlink[-1][2] > spin_limit - .01 and
+                 math.hypot(*downlink[-1][:2]) > linear_limit - .01, 'serial output did not reach the configured caps')
         applied = downlink[start:]
-        assert all(math.hypot(vx, vy) <= 2.601 and abs(wz) <= 8.501 for vx, vy, wz in applied)
+        assert all(math.hypot(vx, vy) <= linear_limit + .001 and abs(wz) <= spin_limit + .001 for vx, vy, wz in applied)
         assert math.isclose(applied[-1][0], applied[-1][1], abs_tol=.001)
         assert any(0. < wz < 8. for _, _, wz in applied), 'serial output skipped the ramp'
+        for requested in (2.5, 8.):
+            command = Twist()
+            command.angular.z = requested
+            speed_command = command
+            wait_for(lambda: downlink[-1] == (0., 0., requested), 'UL spin speed not transmitted')
         speed_command = None
         wait_for(lambda: downlink[-1] == (0., 0., 0.), 'serial watchdog did not stop output')
         (out / 'manifest.json').write_text(json.dumps({'checks': [
@@ -1238,3 +1251,149 @@ def test_mux_all_inputs_obey_decision_lease(spin_topic):
             node.destroy_subscription(subscription)
             node.destroy_node()
             rclpy.shutdown()
+
+
+@pytest.fixture
+def ul_auto(request):
+    init_test_ros()
+    a = Arena.__new__(Arena)
+    try:
+        a.__init__("ul", request.node.name, tree_id="rmul_2027",
+                   overrides=getattr(request, "param", None))
+        yield a
+    finally:
+        try:
+            if hasattr(a, "executor"):
+                a.close()
+        finally:
+            rclpy.shutdown()
+
+
+@pytest.mark.parametrize("maximum", [400, 500])
+def test_ul_auto_thresholds_and_hold(ul_auto, maximum):
+    a = ul_auto
+    a.status.maximum_hp = maximum
+    a.status.current_hp = maximum
+    a.game.game_progress = 4
+    a.goal(4.5, -3.2)
+    wait_for(lambda: a.spin_requests and a.spin_requests[-1] == 2.5, "travel spin")
+    a.x, a.y = 4.5, -3.2
+    a.rfid.center_gain_point_rmul = 1
+    a.succeed = True
+    wait_for(lambda: a.reports[-1]["spin_mode"] == "ARRIVED_FAST", "missing hold")
+    a.succeed = False
+    trigger = maximum * 30 // 100
+    release = maximum * 95 // 100
+    a.status.current_hp = trigger
+    wait_for(lambda: a.reports[-1]["hp"] == trigger, "missing 30% sample")
+    time.sleep(.15)
+    assert a.reports[-1]["mode"] == "control" and not a.reports[-1]["returning"]
+    assert len(a.accepted()) == 1 and a.spin_requests[-1] == 8.
+    assert a.reports[-1]["tree"] == "rmul_2027" and "1" in a.reports[-1]["states"]
+    a.status.current_hp = trigger - 1
+    a.goal(0., 0., after=1)
+    wait_for(lambda: a.spin_requests[-1] == 2.5, "home spin")
+    a.rfid.center_gain_point_rmul = 0
+    a.rfid.friendly_supply_zone_non_overlap = 1
+    wait_for(lambda: a.reports[-1]["rfid_supply"], "missing supply RFID")
+    assert a.reports[-1]["spin_mode"] == "MOVING_SLOW"  # clear the approach lane
+    a.x, a.y = 0., 0.
+    a.succeed = True
+    wait_for(lambda: a.reports[-1]["spin_mode"] == "SUPPLY_HOLD", "supply goal did not hold")
+    a.succeed = False
+    a.status.current_hp = release - 1
+    wait_for(lambda: a.reports[-1]["hp"] == release - 1, "missing heal feedback")
+    time.sleep(.15)
+    assert a.reports[-1]["returning"] and len(a.accepted()) == 2 and a.spin_requests[-1] == 0.
+    a.status.current_hp = release
+    a.goal(4.5, -3.2, after=2)
+    assert not a.reports[-1]["returning"]
+    a.check("strict_30_inclusive_95_spin_and_hold")
+
+
+def test_ul_auto_death_revival_and_input_timeout(ul_auto):
+    a = ul_auto
+    a.game.game_progress = 4
+    a.goal(4.5, -3.2)
+    before = len(a.events)
+    a.status.current_hp = 0
+    a.stopped(before)
+    wait_for(lambda: not a.reports[-1]["motion_permit"] and a.reports[-1]["wz"] == 0., "death did not stop")
+    a.status.current_hp = 80
+    a.goal(0., 0., after=1)
+    before = len(a.events)
+    a.suspended.add("identity")
+    a.stopped(before)
+    assert not a.reports[-1]["status_valid"]
+    a.suspended.remove("identity")
+    a.goal(0., 0., after=2)
+    before = len(a.events)
+    a.game.game_progress = 5
+    a.stopped(before)
+    assert not a.reports[-1]["motion_permit"]
+    a.check("death_revive_lease_match_end")
+
+
+@pytest.mark.parametrize("ul_auto", [{
+    "waypoints_file": Path(__file__).resolve().parents[1] / "params/rmul_2027_sim.yaml",
+}], indirect=True)
+@pytest.mark.parametrize("x,y,sector,initial,home", [
+    (1.275, 4.425, 1, (2.26, 2.89), (.95, 4.4)),
+    (3.4, 2.8, 2, (5.43, 2.89), (2.26, 2.89)),
+    (5.6, 4.3, 3, (5.6, 4.3), (5.43, 2.89)),
+])
+def test_ul_auto_detour_preemption(ul_auto, x, y, sector, initial, home):
+    a = ul_auto
+    a.x, a.y = x, y
+    wait_for(lambda: a.reports and a.reports[-1]['bypass_sector'] == sector, 'wrong detour sector')
+    a.game.game_progress = 4
+    a.goal(*initial)
+    a.status.current_hp = 119
+    a.goal(*home, after=1)
+    assert len(a.accepted()) == 2
+    assert [e['event'] for e in a.events[:3]] == ['accepted', 'canceled', 'accepted']
+    wait_for(lambda: a.reports[-1]['mode'] == 'recover' and a.reports[-1]['wz'] == 2.5,
+             'preempted corner did not resume navigation spin')
+    a.check('detour_cancels_old_goal_and_skips_corners_behind_robot')
+
+
+@pytest.mark.parametrize("ul_auto", [{"ul.require_localization": "true"}], indirect=True)
+def test_ul_auto_backend_gate_cuts_translation_and_both_spin_leases(ul_auto):
+    a = ul_auto
+    pub = a.node.create_publisher(String, "backend_node/localization_state", 1)
+    a.game.game_progress = 4
+    a.goal(4.5, -3.2)
+    wait_for(lambda: a.reports and a.outputs and pub.get_subscription_count(), "projection listener")
+    assert not a.reports[-1]["motion_permit"] and a.reports[-1]["localization_required"]
+
+    def stopped():
+        return (not a.reports[-1]["motion_permit"] and not a.reports[-1]["localization_ready"]
+                and a.outputs[-1].linear.x == 0. and a.outputs[-1].angular.z == 0.)
+
+    state = ["status=NORMAL;pose_trusted=true;tf_frozen=false;tf_published=true"]
+    stamp = [None]
+
+    def update():
+        now = stamp[0] or a.node.get_clock().now().nanoseconds
+        pub.publish(String(data=f"{state[0]};stamp_ns={now}"))
+
+    timer = a.node.create_timer(.04, update)
+    wait_for(lambda: a.outputs[-1].linear.x > 0, "no movement with a fresh projection")
+    stamp[0] = a.node.get_clock().now().nanoseconds
+    wait_for(stopped, "duplicate projection stamps kept the command alive")
+    stamp[0] = None
+    wait_for(lambda: a.outputs[-1].linear.x > 0, "no projection recovery")
+    good = state[0]
+    state[0] = "status=LOST;pose_trusted=false;tf_frozen=true;tf_published=false"
+    wait_for(stopped, "LOST during translation kept the mux enabled")
+    state[0] = good
+    a.x, a.y, a.succeed = 4.5, -3.2, True
+    wait_for(lambda: a.outputs[-1].angular.z > 7.9, "no stationary spin")
+    state[0] = good.replace("tf_published=true", "tf_published=false")
+    wait_for(stopped, "status-only heartbeat renewed the hold lease")
+    state[0] = good
+    wait_for(lambda: a.outputs[-1].angular.z > 7.9, "no hold recovery")
+    timer.cancel()
+    wait_for(stopped, "missing projections kept the hold lease alive")
+    assert len(a.accepted()) == 1
+    a.check("backend_trust_and_stamp_guard")

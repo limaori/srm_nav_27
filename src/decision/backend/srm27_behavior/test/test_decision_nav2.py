@@ -6,11 +6,13 @@ hardware nodes are started. Production navigation parameters and BT XML are reus
 """
 import math
 from pathlib import Path
+import runpy
 import time
 
 import pytest
 import rclpy
 from geometry_msgs.msg import TransformStamped
+from launch import LaunchContext
 from nav_msgs.msg import OccupancyGrid
 from lifecycle_msgs.srv import GetState
 from rclpy.qos import QoSProfile, DurabilityPolicy
@@ -131,6 +133,14 @@ class Nav2Arena(Arena):
             bt_params[key] = bt_params[key].replace("$(find-pkg-share srm27_nav_bringup)", str(NAV))
         config_file = self.out / "nav2-params.yaml"
         config_file.write_text(yaml.safe_dump(config))
+        # Planning moved out of the controller. Apply the same YAstar/MINCO topic
+        # migration as nav2_stack_launch, including shared validation and limits.
+        rewrite = runpy.run_path(str(NAV / "launch/nav2_stack_launch.py"))["MincoPlannerParams"]
+        generated = Path(rewrite(source_file=str(config_file), param_rewrites={}).perform(LaunchContext()))
+        try:
+            config_file.write_bytes(generated.read_bytes())
+        finally:
+            generated.unlink()
         for name, package in [("controller_server", "nav2_controller"), ("planner_server", "nav2_planner"),
                               ("smoother_server", "nav2_smoother"), ("behavior_server", "nav2_behaviors"),
                               ("bt_navigator", "nav2_bt_navigator")]:

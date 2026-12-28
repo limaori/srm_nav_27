@@ -32,6 +32,7 @@ class CloudAvoidance(Node):
         self.sources = {}
         self.epoch = 0
         self.trusted = True
+        self.yield_on_turn = self.declare_parameter("yield_on_turn", False).value
         self.velocity = np.zeros(2)
         self.previous = np.zeros(2)
         self.scan_stamp = self.pose_stamp = -math.inf
@@ -196,7 +197,7 @@ class CloudAvoidance(Node):
             position = self.position + self.velocity * max(0., now - self.pose_stamp)
             safe = protect(command, position, self.tracker.tracks, self.field, now,
                            self.velocity, self.previous, scan_stamp=self.scan_stamp,
-                           sources=self.sources)
+                           sources=self.sources, yield_on_turn=self.yield_on_turn)
             self.previous = safe
             msg.linear.x, msg.linear.y = map(float, safe)
         else:

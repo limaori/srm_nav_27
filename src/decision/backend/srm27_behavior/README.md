@@ -16,11 +16,24 @@
 服务端在运行时按 `params/sentry_behavior.yaml` 的 `plugins: [srm27_behavior_plugins/bt_plugins]`
 枚举并加载插件，不需要编译期依赖插件包。C++ 命名空间统一为 `srm27_behavior`。
 
+## UL 自动控区
+
+默认 `rmul_2027` 适用于 RMUL 3V3。开赛后满足裁判、身份、底盘供电、定位、标定和 mux 许可条件时前往 `rmul_center`。HP 严格低于上限的 30% 锁存返家，在己方补给区恢复至至少 95% 后出发。400 HP 时，120 保持原策略、119 返家、379 继续补给、380 放行。战亡立即撤销运动许可，复活后优先解除虚弱。目标偏移超过 0.5 m 重发。导航自转为 +2.5 rad/s，中央驻守 +8 rad/s，补给驻留和过洞接管期间为零。掉血变速和敌控回退只适用于旧战术树。
+
+- 在导航启动脚本里同时选 `--behavior rmul_2027` 和 `--ul-route bypass`（默认，封洞）或 `--ul-route passage`（常态洞哨，经己方洞往返）。只起行为树无法修改 Nav2 地图。过洞需 `rmul_passage_exit`，已进洞的低血请求在出洞后抢占。
+- 绕行可标定补给区入口 `rmul_bypass_approach`，以及成对的家侧、中央侧转角 `rmul_bypass_west`、`rmul_bypass_east`。两转角在同一地图坐标系下相距至少 1 m。按方向轴投影判断当前位于家侧、两转角之间或中央侧。出发和返家沿相反次序取点，中途掉血时只发返程剩余的点。未标定的可选点不参与导航。红方仿真使用南侧两转角，五车模式额外开启基于点云的转向预测、减速和提前脱困。
+- `--ul-sim-referee` 仅用于红方单机 Gazebo 训练。仿真自动加载 `params/rmul_2027_sim.yaml`。实车须为当前地图和己方颜色独立标定。过洞另需地图旁的通道配置和决策参数文件。调试台启动和回放见[验收记录](../../../../docs/records/2026-12-28_RMUL2027自动决策.md)。
+- 两个启动脚本在启用 Z-Localization 时同时开启 `ul_require_localization:=true`。若分开启动，请按所用后端配置此开关。定位不可信、TF 冻结、投影无效或超过 350 ms 时，撤销 mux 的平移和自转许可，保留导航目标。状态心跳与重复时间戳不能续期。恢复后仍需满足比赛和底盘门控。
+- `decision/tree` 发布可持久订阅的节点拓扑，`decision/status` 每 tick 发布对应的 `states`、模式、锁存、赛况、目标、转速和过洞状态。`bypass_sector` 的 0、1、2、3 分别表示未启用转角、家侧、两转角之间、中央侧。调试台可按时间轴回看行为树、当前规划和 MPC 执行状态，点「本帧链接」保存查看位置。旧 UL 入口为 `rmul_2027_tactical`，UC 入口为 `rmuc_2027`。
+
 ## 运行与改策略
 
 ```bash
 # 已有 ROS 2 Humble 工作区
-colcon build --packages-up-to srm27_behavior srm27_chassis_control srm27_nav_protocol
+# 已有依赖时仅构建改动包，先检查残留进程与可用内存
+ps aux | grep -E "cc1plus|make|colcon" | grep -v grep
+free -h
+JOBS=2 PKG_WORKERS=1 ./scripts/build/build_safe.sh --symlink-install --packages-select srm27_behavior
 source install/setup.bash
 ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_sim_time:=false
 # UC 换 target_tree:=rmuc_2027；Gazebo 换 use_sim_time:=true
@@ -29,7 +42,8 @@ ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_s
 完整导航已有入口：
 
 ```bash
-./scripts/bringup/start_sim_nav.sh --behavior rmul_2027
+./scripts/bringup/start_sim_nav.sh -m rmul_2027 --robot-model dongshao --dongshao-mode normal \
+  --behavior rmul_2027 --ul-route bypass --ul-sim-referee
 ./scripts/bringup/start_real_nav.sh --behavior rmuc_2027
 ```
 
@@ -43,7 +57,7 @@ ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_s
 | UL 回补/控区 | `decision_trees/rmul_2027.xml` |
 | 一个战术的条件/动作、比赛门控、自转仲裁 | 直接编辑对应赛制 XML 内的命名子树，附中文注释 |
 | 坐标、巡逻路线 | `params/waypoints.yaml`；命名点 `named_waypoints`，连续路线 `waypoint_groups` |
-| 回补阈值、早期时段、UL 中心攻守 | `params/sentry_behavior.yaml` |
+| 旧战术树和 UC 的回补阈值、早期时段、UL 中心攻守 | `params/sentry_behavior.yaml` |
 | UL 架枪回退点、回位半径、受击变速约束 | `ul.fallback_waypoint`、`ul.hold_radius`、`spin.evasion_speed/max_accel/max_jerk/seed`；坐标在 `waypoints.yaml` |
 | UC 坡道限转 | `params/rmuc_semantic_map.yaml` |
 
@@ -51,17 +65,19 @@ ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_s
 
 点位表仅保留当前策略使用的点/路线；UC 仅保留 `slope` 坡道限转，UL 不使用语义区，过洞停转与底盘对正统一由导航过洞模块接管。所有随包航点、区域多边形都是示例，需按当前场地 map 原点和己方颜色标定，查询不到区域会继续普通自转。目标朝向单位 rad。无效路线整体拒绝，不跳过错误点继续执行。
 
-两份 2027 XML 均采用单文件内 `SubTree`：主树只展示模块入口，所有 `BehaviorTree` 定义留在本文件，不依赖外部模块。Groot 中打开 `Project.btproj`，选择 `rmul_2027` / `rmuc_2027`，Ctrl+单击子树卡片，在独立页签中查看。UL 顶层为比赛门控、回补解虚弱、中心回退、持续占守；UC 顶层为比赛门控、回补、紧急防御、阵地攻守、巡逻兜底。所有子树调用使用 `_autoremap="true"`，全局 `{@key}` / `@key` 仍直达全局黑板；原有 Reactive 抢占顺序保持不变。服务端加载目录和 Groot 工程引用无需改动。
+2027 赛制 XML 均采用单文件内 `SubTree`：主树只展示模块入口，所有 `BehaviorTree` 定义留在本文件，不依赖外部模块。Groot 中打开 `Project.btproj`，选择 `rmul_2027` / `rmuc_2027`，Ctrl+单击子树卡片，在独立页签中查看。自动 UL 顶层按门控、返家和驻守组织，旧 UL 战术树包含中心回退；UC 顶层为比赛门控、回补、紧急防御、阵地攻守、巡逻兜底。所有子树调用使用 `_autoremap="true"`，全局 `{@key}` / `@key` 仍直达全局黑板；原有 Reactive 抢占顺序保持不变。服务端加载目录和 Groot 工程引用无需改动。
 
 ### Groot 查看方式
 
 1. 关闭旧工程时选择不保存，再用 `groot2 src/decision/backend/srm27_behavior/decision_trees/Project.btproj` 重新打开磁盘版本；避免旧画布保存覆盖外部更新的 XML。
-2. 在左侧 Trees 中双击带星标的 `rmuc_2027` / `rmul_2027` 主树，查看 5 / 4 个模块入口。
+2. 在左侧 Trees 中双击带星标的 `rmuc_2027` / `rmul_2027` 主树，查看各模块入口。
 3. **Ctrl+单击子树卡片**，在独立页签中查看该模块；返回总览时点击上方主树页签。直接双击卡片会打开属性编辑窗口。
 4. 卡片右下角 `+` 用于就地展开；日常查看保持折叠，按需进入一个模块，避免把全部子树铺回同一画布。
 5. `Ctrl+0` 适配当前树到窗口，`Ctrl++` / `Ctrl+-` 缩放，`Ctrl+A` 自动排布，`Ctrl+H` 查看快捷键。
 
-## 两套策略
+## 旧 UL 战术树与 UC 策略
+
+本节的绝对血量阈值、回补超时、中心回退和随机变速仅描述 `rmul_2027_tactical` 与 `rmuc_2027`。
 
 ```mermaid
 flowchart TD
@@ -78,9 +94,9 @@ flowchart TD
 
 回补尝试默认最多 25 秒（包括赶路与等待），失败后暂避并冷却 15 秒再尝试；UL 仍属于“回补/占守”两种主行为，不增加追敌、多机通信或补弹。`supply_timeout/supply_retry` 可调，必须结合实际路径长度标定。
 
-**UL**：5 分钟、400 HP、750 发、100 W，无姿态、无多机通信、无局内补弹。默认只保留回补和占守；低血 150 触发、恢复到 360 离开。复活后即使血量已经抬高，也必须检测到己方补给区 RFID 才清除回补要求；若现场 RFID 读卡失效，血量满值（HP >= max_hp）作为兜底放行。弹量耗尽继续控区。控制区需要持续激活，默认驻留，不因“已占领”就离开，也不追敌丢点。
+**旧 UL 战术树** 5 分钟、400 HP、750 发、100 W，无姿态、无多机通信、无局内补弹。默认只保留回补和占守；低血 150 触发、恢复到 360 离开。复活后即使血量已经抬高，也必须检测到己方补给区 RFID 才清除回补要求；若现场 RFID 读卡失效，血量满值（HP >= max_hp）作为兜底放行。弹量耗尽继续控区。控制区需要持续激活，默认驻留，不因“已占领”就离开，也不追敌丢点。
 
-**UL 中心攻守（2027 规则适配）**：优先级为低血/复活回补 → 中心回退架枪 → 正常占守。中心由敌方完全控制（control=2）或反馈失效/过期，前往 `ul.fallback_waypoint`（默认 `rmul_center_fallback`）；若中心仍处于中立但敌方单独激活（activation=2），`ul.contest_neutral=true` 且血量健康（HP >= `ul.contest_hp_min`，默认 250）时允许主动进点争夺打断敌方进度，仅在低血或未开启争夺时保守回退。双方激活时允许返回中心参与争夺；中立/己控且无敌方单独激活时正常进点。架枪点仅为导航目标，不保证火力射界或命中收益，必须实测标定。
+**旧 UL 中心攻守** 优先级为低血/复活回补 → 中心回退架枪 → 正常占守。中心由敌方完全控制（control=2）或反馈失效/过期，前往 `ul.fallback_waypoint`（默认 `rmul_center_fallback`）；若中心仍处于中立但敌方单独激活（activation=2），`ul.contest_neutral=true` 且血量健康（HP >= `ul.contest_hp_min`，默认 250）时允许主动进点争夺打断敌方进度，仅在低血或未开启争夺时保守回退。双方激活时允许返回中心参与争夺；中立/己控且无敌方单独激活时正常进点。架枪点仅为导航目标，不保证火力射界或命中收益，必须实测标定。
 
 规则依据为 UL §3.3.4.1、§3.3.5.3 和通信协议表 1-9：中心激活状态为 `0=无人/1=己方/2=对方/3=双方`，控制权为 `0=中立/1=己方/2=对方`，二者独立。双方激活只会暂停占领进度；双方均不激活非中立控制区时进度每秒减少 1；激活状态有 2 秒失效延迟。决策不根据抵达、计时或 RFID 伪造控制权，也不假定敌方已残血。中心字段仅接受新鲜的 2027 原生 8 字节反馈，旧转发包不具备该信息。
 
@@ -88,7 +104,7 @@ flowchart TD
 
 仿真云台系 Nav2 的 XY 容差改为 `0.40m`，为驻守半径留出 `0.10m` 栅格端点误差余量，同时保留与连续巡逻 `0.35m` 过点半径的兼容；实车云台系原有 `0.20m` 配置保持原值。仿真示例架枪点仅对平面测试地图验证进退路线，不能替代实际赛场的路线、全车净空和射界标定。
 
-**掉血随机变速**：有效 HP 相邻采样下降至少 10，反制窗口默认维持 5 秒（`spin.evasion_duration_ms=5000`），再次掉血会续时。UL 保持中心/回退目标，不另选躲避点；UC 保留原来的 `rmuc_hp_evasion` 路线。仅此反制窗口使用随机变速，移动、驻守、补给维持原恒速目标。
+**旧 UL 与 UC 的掉血随机变速** 有效 HP 相邻采样下降至少 10，反制窗口默认维持 5 秒（`spin.evasion_duration_ms=5000`），再次掉血会续时。UL 保持中心/回退目标，不另选躲避点；UC 保留原来的 `rmuc_hp_evasion` 路线。仅此反制窗口使用随机变速，移动、驻守、补给维持原恒速目标。
 
 参考生成器提取自 `feat/ul-motion-optimization`：在 `spin.evasion_min_speed` 至 `spin.evasion_speed` 中随机选正转速目标，默认 **3~8 rad/s**。用五次多项式连接前后转速，段首尾角加速度与角加加速度均为零；每段至少随机取 0.7~1.2 秒，按 `spin.max_accel=8 rad/s²`、`spin.max_jerk=40 rad/s³` 延长到可行时长，段后随机停留 0.2~0.8 秒。随机目标、过渡时长和停留时间使它没有固定正弦周期；这不代表敌方算法无法估计或预测。
 
@@ -116,7 +132,7 @@ flowchart TD
 - MINCO 终点停车使用 Nav2 的实际 TF 位姿，与 GoalChecker 同源，避免里程计外推提前锁住停车。轨迹跟踪仍使用原有外推状态。
 - 云台系入口的 `OmniStoppedGoalChecker` 支持现有 `stateful=true` 配置：同一目标先捕获 XY，再等平动刹停，避免漂出容差几毫米就无法完成；reset/目标改变会清除捕获。
 - 行进转速通过 `rotation_cmd` 直接进入 mux；MINCO 在云台系只输出平移。到点 Action 已完成或补给 RFID 驻留时，通过 `behavior/hold_spin` (`std_msgs/Float64`) 向 mux 续租原地自转；只有导航输入为零/超时时可接管 wz，覆盖行进自转请求、绝不提供平移。租约 0.2 秒失效，`stop_all` 和决策许可门控同时清除所有输入。
-- `spin.moving_speed=2.5`、`arrived_speed=7.0`，到点/离点半径默认 `0.35/0.55 m`；Nav2 成功时记录实际停车点，兼容栅格端点与 Nav2 容差；之后仍检查离点漂移。底盘转速受 mux 与硬件限幅。
+- 自动 UL 驻守为 +8 rad/s。旧 UL 战术树与 UC 默认 `spin.moving_speed=2.5`、`arrived_speed=7.0`，到点/离点半径默认 `0.35/0.55 m`；Nav2 成功时记录实际停车点，兼容栅格端点与 Nav2 容差；之后仍检查离点漂移。底盘转速受 mux 与硬件限幅。
 
 ```bash
 ros2 topic echo /decision/status
@@ -151,7 +167,7 @@ LIO 仿真由 `gimbal_spin_gate` 接收决策指令，转换为 `cmd_gimbal_vel`
 取消目标或到达目标不会停止自转，需要停止导航、停止行为树或使用急停来停止。
 过洞协调期间仍请求 `0.0 rad/s`，协调结束后恢复 `-2.5 rad/s`。
 
-恒定转速 `2.0` 写死在 XML 里，不受正式策略使用的 `spin.*` 参数影响；实际出口仍受 `srm_cmd_mux`
+恒定转速 `-2.5` 写死在 XML 里，不受正式策略使用的 `spin.*` 参数影响；实际出口仍受 `srm_cmd_mux`
 的 `wz_max` / `wz_ramp` 限幅。树里会置
 `@motion_allowed=true`，但不含比赛门控，禁止在正式比赛选择；外部目标不会经过
 `SendNav2Goal`，所以必须用 `--test-behavior`（mux 不要求决策许可），`--behavior` 下
@@ -177,7 +193,7 @@ ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_s
 
 ## 裁判协议兼容
 
-`EventData` 包含 2027 R/B 阵地控制/激活数组和 `battlefield_valid`，并分别提供 UL 中心激活 `center_gain_point_status`、控制权 `center_control` 及有效位 `center_control_valid`；`AllyRobotHP` 包含 R/B 前哨 HP、双方控制度和 `control_score_valid`，对应通信协议 V1.0.0（2026-10-29）表 1-8/1-9。旧转发包保留原字段，新有效位为 false；速度下行仍为 19 字节。ROS 消息定义更新后，生产者和消费者须一起重新构建，避免混用旧消息类型。
+`EventData` 包含 2027 R/B 阵地控制/激活数组和 `battlefield_valid`，并分别提供 UL 中心激活 `center_gain_point_status`、控制权 `center_control` 及有效位 `center_control_valid`；`AllyRobotHP` 包含 R/B 前哨 HP、双方控制度和 `control_score_valid`，对应通信协议 V1.0.0（2026-10-29）表 1-8/1-9。旧转发包保留原字段，新有效位为 false；当前速度下行帧为 24 字节。ROS 消息定义更新后，生产者和消费者须一起重新构建，避免混用旧消息类型。
 
 ## 黑板与接口
 
@@ -204,10 +220,12 @@ ros2 topic echo /cmd_vel_chassis                     # 实车；仿真看 /red_s
 # 包含真实 Nav2/MINCO + fakeyaw + mux 的平面运动闭环仿真
 ./src/decision/backend/srm27_behavior/scripts/validate_decision.sh --docker --nav2
 # Ubuntu 22.04 / ROS Humble 开发机或上位机，测试与在役 ROS 域隔离
-./src/decision/backend/srm27_behavior/scripts/validate_decision.sh --nav2
+source scripts/setup/env_srm27.sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest -q \
+  src/decision/backend/srm27_behavior/test/test_decision_{ros,nav2}.py
 ```
 
-默认构建只涉及决策、接口和 mux。回归使用生产服务端、生产 XML、真实 ROS Action、真实 mux，替代边界只有裁判输入、定位和 Nav2；`--nav2` 再把 Nav2 替代物换成真实 Nav2/MINCO，仅保留平面运动模型和裁判输入。测试不连接串口、不移动实车。
+上述命令复用已有工作区。回归使用生产服务端、生产 XML、真实 ROS Action、真实 mux，替代边界只有裁判输入、定位和 Nav2；其中 `test_decision_nav2.py` 把 Nav2 替代物换成真实 Nav2/MINCO，仅保留平面运动模型和裁判输入。测试不连接串口、不移动实车。
 
 验证在本地运行，不使用 GitHub CI。输出位于已忽略的 `.cache/decision-validation/results/`：JUnit、逐场景 manifest、服务端/导航/mux 日志；决策核心、协议和底盘 gtest 由 CTest 执行。
 

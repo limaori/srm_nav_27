@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <root BTCPP_format="4" project_name="Project">
     <include path="rmul_2027.xml" />
+    <include path="rmul_2027_tactical.xml" />
     <include path="rmuc_2027.xml" />
     <include path="dev_rm.xml" />
     <include path="rmul_2025.xml" />

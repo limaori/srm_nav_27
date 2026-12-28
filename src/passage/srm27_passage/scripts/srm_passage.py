@@ -20,7 +20,39 @@ def passage_geometry(profile, geometry, *, real=False):
     return geometry
 
 
-def configure_real_passages(config, profile_file, map_file, model, mode, geometry_file=None):
+def block_low_passages(map_file, passages):
+    """COS 投影图已挖空门洞。只在临时副本上将不适用的门洞截面标为占据。"""
+    import atexit
+    import shutil
+    import tempfile
+    from PIL import Image, ImageDraw
+
+    data = yaml.safe_load(Path(map_file).read_text(encoding="utf-8"))
+    ox, oy, yaw = data["origin"]
+    scale = data["resolution"]
+    c, s = math.cos(yaw), math.sin(yaw)
+    with Image.open(Path(map_file).parent / data["image"]) as source:
+        image = source.convert("L")
+    draw = ImageDraw.Draw(image)
+    for ax, ay, bx, by, half_width, _, _, start, end in passages:
+        length = math.hypot(bx - ax, by - ay)
+        dx, dy = (bx - ax) / length, (by - ay) / length
+        corners = []
+        for along, side in ((start, -1), (end, -1), (end, 1), (start, 1)):
+            x = ax + along * dx - side * half_width * dy - ox
+            y = ay + along * dy + side * half_width * dx - oy
+            corners.append(((c*x + s*y) / scale, image.height - 1 - (c*y - s*x) / scale))
+        draw.polygon(corners, fill=255 if int(data.get("negate", 0)) else 0)
+    directory = Path(tempfile.mkdtemp(prefix="srm27_clearance_"))
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    data["image"] = str(directory / "navigation.pgm")
+    image.save(data["image"])
+    target = directory / "navigation.yaml"
+    target.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return str(target)
+
+
+def calibrated_profile(profile_file, map_file, model):
     """启动脚本预检和 launch 共用校验，避免硬件启动后才发现地图或车型不符。"""
     profile = yaml.safe_load(Path(profile_file).read_text(encoding="utf-8"))
     if not isinstance(profile, dict) or profile.get("calibrated") is not True:
@@ -32,6 +64,13 @@ def configure_real_passages(config, profile_file, map_file, model, mode, geometr
         raise ValueError("洞哨通道配置必须用 map_name 绑定实车地图")
     if profile.get("robot_model", model) != model:
         raise ValueError(f"通道配置绑定车型 {profile['robot_model']}，与当前车型 {model} 不一致")
+    if not profile.get("passage_model"):
+        raise ValueError("通道配置缺少门洞记录")
+    return profile
+
+
+def configure_real_passages(config, profile_file, map_file, model, mode, geometry_file=None):
+    profile = calibrated_profile(profile_file, map_file, model)
     active = load_geometry(geometry_file, model=model, real=True, dongshao_mode=mode)
     if model == "dongshao" and "dongshao" not in active:
         raise ValueError("洞哨过洞必须使用洞哨车体几何")

@@ -35,6 +35,7 @@ LOG_GROUPS = (
 )
 live_dir = ROOT / ".nav_debug"
 LIVE_JSON = live_dir / "live.json"
+LAUNCH_SESSION = live_dir / "launch-session.json"
 LIVE_MAP = live_dir / "live-map.json"
 LIVE_LOG = live_dir / "live.log"
 RECORD_ROOT = live_dir / "recordings"
@@ -71,6 +72,7 @@ last_config = None
 last_command = []
 last_result = ""
 disturbance_session = None
+ul_control = None
 
 waypoint_lock = threading.Lock()
 waypoint_proc = None
@@ -734,6 +736,20 @@ def validate(c):
     if world and world not in available_worlds():
         raise ValueError(f"仿真世界不在允许列表: {world}")
     map_name = clean(c.get("map"))
+    fixture = c.get("ul_sim_referee", False)
+    route = c.get("ul_route", "bypass")
+    ul = task == "navigation" and c.get("behavior") is True and clean(c.get("behavior_tree"), map_name) == "rmul_2027"
+    if not isinstance(fixture, bool) or route not in ("passage", "bypass"):
+        raise ValueError("仿真裁判必须是布尔值，UL 路线只能是 passage 或 bypass")
+    if fixture and (not ul or mode != "sim"):
+        raise ValueError("仿真裁判仅支持 UL 仿真导航")
+    if "ul_route" in c and not ul:
+        raise ValueError("UL 路线仅支持 rmul_2027 决策")
+    if ul:
+        if mode == "sim" and (map_name != "rmul_2027" or world not in ("", map_name)):
+            raise ValueError("UL 决策需要 RMUL 2027 配套的仿真世界和地图")
+        if route == "passage" and (c.get("robot_model") != "dongshao" or c.get("dongshao_mode", "normal") != "normal"):
+            raise ValueError("UL 过洞需要常态洞哨")
     disturb = c.get("disturb_localization_on_start", False)
     if not isinstance(disturb, bool):
         raise ValueError("启动随机定位扰动必须是布尔值")
@@ -903,6 +919,10 @@ def build_command(c):
         tree = clean(c.get("behavior_tree"), c["map"])
         argv += (["--test-behavior", tree] if tree.startswith("test_")
                  else ["--behavior", tree])
+        if tree == "rmul_2027":
+            argv += ["--ul-route", c.get("ul_route", "bypass")]
+            if c.get("ul_sim_referee"):
+                argv.append("--ul-sim-referee")
     if not c.get("rviz", True): argv += ["--no-rviz"]
     if not sim:
         argv.append("--chassis" if c.get("start_chassis", True) is True else "--no-chassis")
@@ -966,6 +986,7 @@ def status():
         return {"state": state, "pid": proc.pid if alive else None,
                 "started_at": proc_started if alive else None, "command": shell_display(last_command),
                 "disturbance_session": disturbance_session if state == "running" else None,
+                "ul_session": ul_control.name if state == "running" and ul_control else None,
                 "config": last_config, "log_tail": _tail_text(LOG), "error": error,
                 "exit_code": proc_exit_code, "mapping_session": mapping_dir.name if mapping_dir else None,
                 "mapping_cloud": bool(mapping_dir and (alive or (mapping_dir / "scans.pcd").is_file()))}
@@ -1536,8 +1557,50 @@ def basic_test(c):
         return dict(state, mode=basic_mode)
 
 
+def _clear_ul_control():
+    global ul_control
+    if ul_control is not None:
+        import shutil
+        shutil.rmtree(ul_control, ignore_errors=True)
+        ul_control = None
+
+
+@_launch_operation
+def damage_ul(request):
+    current = status()
+    config = current["config"] or {}
+    if (not ul_control or not current["ul_session"] or config.get("mode") != "sim"
+            or not config.get("ul_sim_referee") or config.get("behavior_tree", config.get("map")) != "rmul_2027"):
+        raise ValueError("请先启动带仿真裁判的 UL 决策")
+    if not isinstance(request, dict) or set(request) != {"session", "amount"} or request["session"] != current["ul_session"]:
+        raise ValueError("仿真已切换或参数无效，请刷新实时数据")
+    amount = request["amount"]
+    if type(amount) is not int or not 1 <= amount <= 400:
+        raise ValueError("扣血量应为 1 至 400 的整数")
+    live = live_snapshot()
+    states = live.get("decision") or []
+    identities = live.get("simIdentity") or []
+    state = states[-1][1] if states else {}
+    if (not live.get("active") or live.get("ul_session") != request["session"]
+            or live.get("snapshot_age_ms", 9999) > 1500 or not states or not identities
+            or live["end"] - min(states[-1][0], identities[-1][0]) > 1500
+            or state.get("tree") != "rmul_2027" or not state.get("status_valid")
+            or state.get("game_progress") != 4 or state.get("hp", 0) <= 0
+            or identities[-1][1].get("current_hp", 0) <= 0):
+        raise ValueError("仅在当前仿真比赛中且存活、裁判状态新鲜时可扣血")
+    # The fixture consumes each completed file once. A partial write is never visible.
+    tmp = ul_control / (os.urandom(12).hex() + ".tmp")
+    tmp.write_text(str(amount), encoding="ascii")
+    tmp.replace(tmp.with_suffix(".damage"))
+    return {"queued": amount}
+
+
+atexit.register(_clear_ul_control)
+
+
 @_launch_operation
 def start(c, dry_run=False):
+    global ul_control
     global mapping_dir, mapping_ended, disturbance_session
     global proc, proc_started, proc_exit_code, last_config, last_command, last_result
     argv = build_command(c)
@@ -1572,6 +1635,11 @@ def start(c, dry_run=False):
         LOG.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy(); env.update({"OPEN_MODE": "direct", "DRY_RUN": "0", "PREKILL": "1", "PYTHONUNBUFFERED": "1"})
         disturbance_session = None
+        _clear_ul_control()
+        env.pop("SRM27_UL_CONTROL_DIR", None)
+        if c.get("ul_sim_referee"):
+            ul_control = Path(tempfile.mkdtemp(prefix="ul-", dir=live_dir))
+            env["SRM27_UL_CONTROL_DIR"] = str(ul_control)
         env.pop("SRM27_SIM_DISTURBANCE_SESSION", None)
         env.pop("SRM27_SIM_DISTURBANCE_AUTO", None)
         if supports_disturbance(c):
@@ -1593,10 +1661,12 @@ def start(c, dry_run=False):
                 out.flush()
                 proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         except Exception:
+            _clear_ul_control()
             mapping_dir = None
             last_result = "error"
             raise
         proc_started = time.time()
+        _atomic_write_json(LAUNCH_SESSION, proc_started)
     # 开始启栈时同时准备实时采集器，这样进入“实时”视图时能接上运行中的栈。
     ensure_live_collector()
     return status()
@@ -1670,6 +1740,7 @@ def stop():
     with lock:
         _refresh_locked()
         snapshot = dict(last_config or {})
+        _clear_ul_control()
         last_result = "stopping"
     mode, task = clean(snapshot.get("mode")), clean(snapshot.get("task"))
     try:
@@ -2004,10 +2075,16 @@ def live_snapshot():
         data['host'] = None
     with lock:
         if _running_locked() and last_config:
+            # A persistent collector can still be displaying the previous match
+            # while Gazebo boots. Never attach a new damage session to that frame.
+            if data.get('launch_generation') != proc_started:
+                data = {"active": False, "end": 0, "events": [], "topics": [], "map_version": 0,
+                        "format": "ROS 实时", "name": "实时栈"}
             data['mode'] = last_config['mode']
             data['launch'] = {key: last_config.get(key) for key in (
                 'task', 'robot_model', 'dongshao_mode', 'localization_mode', 'localization_frontend', 'localization_backend',
-                'backend_enabled', 'start_chassis')}
+                'backend_enabled', 'start_chassis', 'behavior_tree', 'ul_route', 'ul_sim_referee')}
+            data['ul_session'] = ul_control.name if ul_control else None
             if last_config.get('task') == 'mapping':
                 mapping_frontend = last_config.get('mapping_frontend')
                 if not mapping_frontend:
@@ -2122,8 +2199,17 @@ def record_start():
             raise ValueError(live_error or "实时采集器未启动")
         rid = _new_record_id()
         title = "实时录制 " + time.strftime("%Y-%m-%d %H:%M:%S")
+        obstacle_generation = None
+        with lock:
+            if _running_locked() and last_config and last_config.get("behavior"):
+                tree = last_config.get("behavior_tree") or last_config.get("map")
+                route = ("己方洞往返" if last_config.get("ul_route") == "passage" else "全程绕行") if tree == "rmul_2027" else ""
+                title = f"{tree} {route} · {title}"
+                if route and last_config.get("mode") == "sim" and last_config.get("dynamic_obstacles"):
+                    obstacle_generation = proc_started
         _write_record_control({
             "action": "start", "id": rid, "title": title, "started_at": time.time(),
+            "obstacle_generation": obstacle_generation,
         })
         status = _wait_record_status(
             lambda s: s.get("id") == rid and s.get("state") in {"recording", "error"},
@@ -2437,12 +2523,14 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         try:
             n=int(self.headers.get("Content-Length", "0")); c=json.loads(self.rfile.read(n) or b"{}")
-            if path == "/api/launch/disturb-localization":
+            if path in ("/api/launch/disturb-localization", "/api/decision/damage"):
                 host = self.headers.get("Host", "")
                 if (self.client_address[0] != "127.0.0.1"
                         or host not in (f"localhost:{PORT}", f"127.0.0.1:{PORT}")
                         or self.headers.get("Origin") != "http://" + host):
-                    raise ValueError("定位扰动仅支持本机调试台")
+                    raise ValueError("仿真操作仅支持本机调试台")
+                if path == "/api/decision/damage":
+                    return self.send_json(damage_ul(c))
                 return self.send_json(disturb_localization(c))
             if path == "/api/basic":
                 host = self.headers.get("Host", "")

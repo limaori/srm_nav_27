@@ -127,6 +127,7 @@
 #       --prior-pcd-manifest <路径>   仿真专用, 实车只提示忽略
 #       --yaw-mode <auto|xy_only>    MINCO 航向策略（实车默认 xy_only；se2/spin 会被告警/拒绝）
 #       --behavior <树名>        同时起决策行为树（如 rmul_2027）；mux 要求决策许可
+#       --ul-route bypass|passage   UL 全程绕行（默认）或经己方洞往返，须标定当前地图
 #       --test-behavior [树名]   测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                决策许可，无裁判输入也能动（空场/架起车辆使用）
 #       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
@@ -395,6 +396,7 @@ WORLD_ARG="${WORLD:-}"
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
 BEHAVIOR_TREE="${BEHAVIOR_TREE:-}"
 BEHAVIOR_PARAMS_FILE=""
+UL_ROUTE=""
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_chassis_spin}"
@@ -881,6 +883,7 @@ while [ $# -gt 0 ]; do
                         BEHAVIOR_TREE="$TEST_BEHAVIOR_TREE"; shift
                       fi ;;
     --behavior-params) BEHAVIOR_PARAMS_FILE="${2:?--behavior-params 需要绝对路径}"; shift 2 ;;
+    --ul-route) UL_ROUTE="${2:?--ul-route 需要 bypass 或 passage}"; shift 2 ;;
     --no-behavior)    BEHAVIOR_TREE=""; BEHAVIOR_TEST=0; shift ;;
     --gimbal-joint-topic) GIMBAL_JOINT_TOPIC="${2:?--gimbal-joint-topic 需要话题}"
                       GIMBAL_JOINT_TOPIC_GIVEN=1; shift 2 ;;
@@ -917,6 +920,21 @@ while [ $# -gt 0 ]; do
 done
 source "$SCRIPT_DIR/robot_model.sh"
 select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
+
+if [[ "$BEHAVIOR_TREE" = rmul_2027 ]]; then
+  UL_ROUTE="${UL_ROUTE:-bypass}"
+  if [[ "$BEHAVIOR_TEST" = 1 || ( "$UL_ROUTE" != passage && "$UL_ROUTE" != bypass ) ]]; then
+    echo "[错误] 请使用 --behavior rmul_2027 --ul-route bypass|passage 并保留决策许可。" >&2
+    exit 2
+  fi
+  if [[ "$UL_ROUTE" = passage && ( "$SRM27_ROBOT_MODEL" != dongshao || "$SRM27_DONGSHAO_MODE" != normal ) ]]; then
+    echo "[错误] UL 过洞需要常态洞哨。" >&2
+    exit 2
+  fi
+elif [[ -n "$UL_ROUTE" ]]; then
+  echo "[错误] --ul-route 仅供 --behavior rmul_2027 使用。" >&2
+  exit 2
+fi
 
 if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
   if [[ "$BEHAVIOR_PARAMS_FILE" != /* || ! -f "$BEHAVIOR_PARAMS_FILE" || -z "$BEHAVIOR_TREE" ]]; then
@@ -1493,6 +1511,10 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "0" ] && [ "$USE_CHASSIS_MUX" = "1" ] \
   fi
   USE_CHASSIS_MUX=0
 fi
+if [[ -n "$UL_ROUTE" && ( "$USE_CHASSIS_MUX" != 1 || "$MINCO_FAKEYAW_CHAIN" != 1 ) ]]; then
+  echo "[错误] UL 自动决策需要 MINCO 导航链与底盘 mux。" >&2
+  exit 2
+fi
 # 测试树靠 rotation_cmd -> mux 驱动底盘；旧链/no-mux 下请求没人消费，提前说清楚。
 if [ "$BEHAVIOR_TEST" = "1" ] && [ -n "$BEHAVIOR_TREE" ] &&
    { [ "$MINCO_FAKEYAW_CHAIN" != "1" ] || [ "$USE_CHASSIS_MUX" != "1" ]; }; then
@@ -1830,6 +1852,9 @@ else
   fi
 fi
 
+if [[ -n "$UL_ROUTE" && -z "$BEHAVIOR_PARAMS_FILE" && -f "$(dirname "$MAP_YAML")/sentry_behavior.yaml" ]]; then
+  BEHAVIOR_PARAMS_FILE="$(realpath "$(dirname "$MAP_YAML")/sentry_behavior.yaml")"
+fi
 if [ "$BEHAVIOR_TEST" != "1" ] && [ -z "$BEHAVIOR_PARAMS_FILE" ] &&
    [[ "$BEHAVIOR_TREE" == rm?*_2027 && "$(basename "$MAP_YAML")" == 219_1121.yaml ]]; then
   echo "[错误] 219_1121 的赛制决策需要 --behavior-params 指向为该地图配置的航点和语义区。" >&2
@@ -1910,6 +1935,66 @@ PY
     if [ "$USE_CHASSIS" != "1" ]; then
       echo "[提示] --no-chassis 未启动串口，过洞需要外部提供真实底盘航向与压头反馈。" >&2
     fi
+  fi
+fi
+
+if [[ -n "$UL_ROUTE" ]]; then
+  if [[ "$SLAM_ON" = 1 || ( "$NO_PASSAGE" = 1 && -f "$(dirname "$MAP_YAML")/passage_profile.yaml" ) ]]; then
+    echo "[错误] UL 决策需要实测地图。绕行时保留通道配置以便封洞。" >&2
+    exit 2
+  fi
+  if [[ "$UL_ROUTE" = passage && ( -z "$PASSAGE_PROFILE" || -z "$BEHAVIOR_PARAMS_FILE" ) ]]; then
+    echo "[错误] 实车过洞需要已标定的 passage_profile.yaml 和 --behavior-params（也可用地图目录的 sentry_behavior.yaml）。" >&2
+    exit 2
+  fi
+  if [[ "$UL_ROUTE" = bypass && -z "$PASSAGE_PROFILE" ]]; then
+    echo "[提示] 当前实测图无通道配置，按原静态图绕行，请确认图上没有开放的低通道。" >&2
+  fi
+  if [[ -z "$BEHAVIOR_PARAMS_FILE" ]]; then
+    echo "[注意] 未指定本图的决策参数，将读取包内默认航点。请核对 rmul_supply 和 rmul_center 的地图原点及己方颜色。" >&2
+  fi
+  if [[ -n "$BEHAVIOR_PARAMS_FILE" ]]; then
+    python3 - "$BEHAVIOR_PARAMS_FILE" "$UL_ROUTE" <<'PY' || exit 2
+import math
+from pathlib import Path
+import sys
+import yaml
+from ament_index_python.packages import get_package_share_directory
+
+try:
+    doc = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    params = doc["srm27_behavior_server"]["ros__parameters"]
+    base = Path(get_package_share_directory("srm27_behavior"))
+    path = (base / params["waypoints_file"]).resolve()
+    if params.get("waypoints_calibrated") is not True or path == (base / "params/rmul_2027_sim.yaml").resolve():
+        raise ValueError("需单独标定实车航点")
+    waypoints = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if waypoints.get("frame_id", "map") != params.get("map_frame", "map"):
+        raise ValueError("航点坐标系与决策地图不一致")
+    points = waypoints["named_waypoints"]
+    required = ["rmul_supply", "rmul_center"]
+    if sys.argv[2] == "passage":
+        required.append("rmul_passage_exit")
+    else:
+        if "rmul_bypass_approach" in points:
+            required.append("rmul_bypass_approach")
+        corners = ("rmul_bypass_west", "rmul_bypass_east")
+        if any(name in points for name in corners):
+            required.extend(corners)
+            a, b = (points[name] for name in corners)
+            if math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < 1.0:
+                raise ValueError("两个绕行转角需要相距至少 1 m")
+    for name in required:
+        if not all(math.isfinite(points[name][key]) for key in ("x", "y", "yaw")):
+            raise ValueError(f"{name} 航点无效")
+    via = "rmul_passage_exit" if sys.argv[2] == "passage" else "rmul_bypass_approach"
+    if via in required:
+        home, target = points["rmul_supply"], points[via]
+        if math.hypot(home["x"] - target["x"], home["y"] - target["y"]) < .5:
+            raise ValueError(f"rmul_supply 与 {via} 需要相距至少 0.5 m")
+except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+    sys.exit(f"[错误] 实车 UL 航点预检失败，{exc}")
+PY
   fi
 fi
 
@@ -2073,6 +2158,9 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD use_chassis_mux:=$Z_MUX_ARG"
   if [[ -n "$PASSAGE_PROFILE" ]]; then
     NAV_CMD="$NAV_CMD passage_profile:=$(q "$PASSAGE_PROFILE")"
+    if [[ "$UL_ROUTE" = bypass ]]; then
+      NAV_CMD="$NAV_CMD block_passages:=True"
+    fi
     if [[ -n "$PASSAGE_GEOMETRY" ]]; then
       NAV_CMD="$NAV_CMD passage_geometry:=$(q "$PASSAGE_GEOMETRY")"
     fi
@@ -2178,6 +2266,12 @@ if [ -n "$BEHAVIOR_TREE" ]; then
   BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py"
   [ -n "$NS_ARG" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD $NS_ARG"
   BEHAVIOR_CMD="$BEHAVIOR_CMD use_sim_time:=False target_tree:=${BEHAVIOR_TREE} log_level:=$LOG_LEVEL"
+  if [[ -n "$UL_ROUTE" ]]; then
+    BEHAVIOR_CMD="$BEHAVIOR_CMD ul_route:=$UL_ROUTE"
+    if [ "$ZLOC_ON" = "1" ]; then
+      BEHAVIOR_CMD="$BEHAVIOR_CMD ul_require_localization:=true"
+    fi
+  fi
   if [ -n "$BEHAVIOR_PARAMS_FILE" ]; then
     BEHAVIOR_CMD="$BEHAVIOR_CMD params_file:=$(q "$BEHAVIOR_PARAMS_FILE")"
   fi
@@ -2284,7 +2378,10 @@ if [ "$RELOC_ON" != "1" ] && [ "$SLAM_ON" != "1" ] && [ "$ZLOC_ON" != "1" ]; the
 fi
 echo "  速度链路    : $VEL_CHAIN"
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
-  if [ -n "$PASSAGE_PROFILE" ]; then
+  if [[ "$UL_ROUTE" = bypass && -n "$PASSAGE_PROFILE" ]]; then
+    echo "  过洞模式    : 关 (UL 全程绕行，按 $PASSAGE_PROFILE 在临时导航图封洞)"
+    echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
+  elif [ -n "$PASSAGE_PROFILE" ]; then
     echo "  过洞模式    : 开 ($PASSAGE_PROFILE [${PASSAGE_SOURCE}], 车模: ${PASSAGE_GEOMETRY:-默认 srm27_robot_description})"
     echo "  wz 归属     : 决策 rotation_cmd → passage_spin_guard → srm_cmd_mux   航向策略: $YAW_DESC"
   elif [ "$PASSAGE_SOURCE" = "disabled" ]; then

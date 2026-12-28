@@ -44,6 +44,8 @@ Point-LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而�
 直接交给 SrmVelocitySystem，起来就匀速转。本节点只在 LIO 模式下启动。
 """
 
+import json
+import math
 import signal
 import sys
 
@@ -58,7 +60,7 @@ from tf2_ros import Buffer, TransformListener
 from nav_msgs.msg import Odometry
 from rm_decision_interfaces.msg import GimbalCmd
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, String
 from srm_gimbal_command import GimbalYawCommand
 
 
@@ -105,6 +107,12 @@ class GimbalSpinGate(Node):
         self.joint_yaw = None
         self.joint_feedback_at = None
         self.warned_pitch = False
+        self.supply_scan_stamp = None
+        self.bypass_heading = None
+        if self.declare_parameter("ul_bypass_view", False).value and self.get_parameter("use_sim_time").value:
+            self.create_subscription(Odometry, "odometry", self._on_ul_pose, qos_profile_sensor_data)
+        if self.declare_parameter("ul_supply_scan", False).value and self.get_parameter("use_sim_time").value:
+            self.create_subscription(String, "decision/status", self._on_ul_status, 1)
 
         self.publisher = self.create_publisher(Float64, command_topic, 10)
         self.subscription = self.create_subscription(
@@ -143,6 +151,41 @@ class GimbalSpinGate(Node):
             self.joint_feedback_at = self._now()
         except (ValueError, IndexError):
             pass
+
+    def _on_ul_status(self, msg):
+        # The supply card is next to the beam. Vary the LiDAR view while
+        # stationary there, never during alignment or with stale permission.
+        self.supply_scan_stamp = None
+        try:
+            state = json.loads(msg.data)
+        except ValueError:
+            return
+        if (isinstance(state, dict) and state.get("tree") == "rmul_2027"
+                and state.get("route") == "passage" and state.get("spin_mode") == "SUPPLY_HOLD"
+                and state.get("motion_permit") is True and state.get("rfid_supply") is True
+                and state.get("passage_phase") == 0 and state.get("passage_committed") is False
+                and state.get("passage_under_beam") is False):
+            self.supply_scan_stamp = self._now()
+
+    def _on_ul_pose(self, msg):
+        # Red-side simulator only. Point the tilted MID-360 toward the bends
+        # before departure, leaving the sparse sector behind the vehicle.
+        self.bypass_heading = None
+        if msg.header.frame_id != "odom" or msg.child_frame_id != "gimbal_yaw":
+            return
+        q = msg.pose.pose.orientation
+        norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+        if not .99 <= norm <= 1.01:
+            return
+        yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
+        # In this simulator the odom origin is at the spawn, +x toward the
+        # central lane. Shift the blind sector onto the wall around the bend.
+        x = msg.pose.pose.position.x
+        if not math.isfinite(x):
+            return
+        u = max(0., min(1., (x - 1.0) / 1.65))
+        target = math.radians(-138. - 85. * u)
+        self.bypass_heading = (Time.from_msg(msg.header.stamp).nanoseconds * 1e-9, target, yaw)
 
     def _on_odometry(self, msg: Odometry):
         del msg
@@ -197,6 +240,14 @@ class GimbalSpinGate(Node):
                 )
                 self.get_logger().warn(f"{reason}，云台回 0（锁定）")
         rate = self.spin_rate if decision_rate is None else decision_rate
+        if (decision_rate is None and self.supply_scan_stamp is not None
+                and 0. <= self._now() - self.supply_scan_stamp < .25):
+            rate = 1.15
+        elif decision_rate is None and self.bypass_heading is not None:
+            stamp, target, yaw = self.bypass_heading
+            if 0. <= self._now() - stamp < .25:
+                error = math.remainder(target - yaw, math.tau)
+                rate = max(-1.9, min(1.9, 2. * error))
         self._publish(rate if self.spinning else 0.0)
 
 

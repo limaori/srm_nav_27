@@ -132,6 +132,72 @@ def test_preserve_speed_including_blind_sector_and_full_speed_turns():
                 assert abs(safe[1]) > .5
 
 
+def test_ul_bypass_yields_without_creating_new_motion():
+    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    p = np.zeros(2)
+    v = np.array([1.8, 0.])
+    cross = Track(1, 0., np.array([1.8, -.6]), np.array([0., 3.]), hits=6,
+                  axis=np.array([0., 1.]), cruise=3.)
+
+    def steer(command, now=0., enabled=True):
+        return protect(command, p, [cross], grid, now, v, v,
+                       scan_stamp=now, yield_on_turn=enabled)
+
+    np.testing.assert_allclose(np.linalg.norm(steer(v, enabled=False)), np.linalg.norm(v))
+    np.testing.assert_allclose(np.linalg.norm(steer(v)), .45 * np.linalg.norm(v))
+    cross.centre[0] = 1.5
+    np.testing.assert_array_equal(steer(v), p)
+    np.testing.assert_array_equal(steer(p), p)
+    np.testing.assert_array_equal(steer(v, .56), v)
+
+
+def test_ul_bypass_reversal_risk_is_axis_sign_invariant_and_expires():
+    from cloud_motion import crossing_cost, rollout
+    cross = Track(1, 0., np.array([1.4, .5]), np.array([0., 2.]),
+                  hits=8, axis=np.array([0., 1.]), cruise=3.)
+    paths = rollout(np.array([[2., 0.], [0., 0.]]), np.zeros(2))
+    risk = crossing_cost(paths, [cross], [cross.centre], 0.)
+    assert risk[0] > risk[1] == 0.
+    cross.axis *= -1.
+    np.testing.assert_allclose(crossing_cost(paths, [cross], [cross.centre], 0.), risk)
+    np.testing.assert_array_equal(crossing_cost(paths, [cross], [cross.centre], .56), [0., 0.])
+
+
+def test_ul_bypass_does_not_shortcut_a_receding_vehicle_at_the_supply_entrance():
+    # Measured before the slow car reversed in the west lane. Its current
+    # velocity alone makes the requested sidestep appear clear.
+    p = np.array([.83, 5.34])
+    v, cmd = np.array([.28, -.27]), np.array([1., 0.])
+    car = Track(1, 0., p + [.64, 1.22], np.array([-.2, 1.]), hits=15, cruise=1.02)
+    grid = field()
+    np.testing.assert_array_equal(protect(cmd, p, [car], grid, .02, v, cmd), cmd)
+    safe = protect(cmd, p, [car], grid, .02, v, cmd, yield_on_turn=True)
+    assert safe[0] < .4 and safe[1] < 0.
+
+
+def test_ul_bypass_leaves_room_to_brake_before_the_fast_car_can_return():
+    # The south bend looks clear if a lateral command can be held for the
+    # whole horizon. A replan can cut that manoeuvre short inside traffic.
+    p = np.array([2.14, 3.22])
+    v, cmd = np.array([-.58, -.11]), np.array([.06, -1.97])
+    car = Track(2, 0., p + [1.33, -1.29], np.array([3.02, -.38]),
+                hits=16, axis=np.array([-.994, .109]), cruise=3.04)
+    safe = protect(cmd, p, [car], field(), .02, v, np.array([-.74, -.16]), yield_on_turn=True)
+    assert np.linalg.norm(safe) < 1. and safe[1] > -.4
+
+
+def test_ul_bypass_anticipates_return_before_entering_the_south_bend():
+    # The other car is still heading away at 3 m/s. Driving straight through
+    # the bend now would put the braking point in its lane during a U-turn.
+    p = np.array([1.85, 3.07])
+    car = Track(2, 0., p + [3., -1.1], np.array([3., -.06]), hits=18,
+                axis=np.array([1., 0.]), cruise=3.)
+    cmd = np.array([.72, -2.05])
+    safe = protect(cmd, p, [car], field(), .02, np.array([-.86, -.59]),
+                   np.array([-.84, -.68]), yield_on_turn=True)
+    assert safe[1] > -.60 and np.linalg.norm(safe) < 1.
+
+
 def test_localization_audit_matches_projection_stamp_and_includes_trusted_errors():
     from rmul_avoidance_report import localization_audit
     rows = dict(gt=[[0., 0., 0., 0.], [5., 5., 0., 0.]],
