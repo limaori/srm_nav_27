@@ -40,6 +40,7 @@ ACTIVE_WINDOW_S = 3.0
 
 TWIST_TYPES = {"geometry_msgs/msg/Twist", "geometry_msgs/msg/TwistStamped"}
 ROUTES = {
+    "avoidance/status": ("avoidance", {"std_msgs/msg/String"}, "avoidance", "reliable"),
     "passage/state": ("passage", {"srm27_minco_interfaces/msg/PassageState"}, "passage", "reliable"),
     "decision/status": ("decision", {"std_msgs/msg/String"}, "decision", "reliable"),
     "decision/tree": ("decisionTree", {"std_msgs/msg/String"}, "decision", "latched"),
@@ -91,7 +92,7 @@ for prefix in ("referee", "decision_sim"):
 SUFFIXES = sorted(ROUTES, key=len, reverse=True)
 LIMITS = {"decisionTree": 1, "decision": 12, **{key: 3 for key, _, kind, _ in ROUTES.values() if kind == "referee"},
           "odom": 1200, "odomVel": 300, "truth": 300, "truthVel": 300,
-          "resources": 120, "lidar": 200, "mpc": 100, "planner": 100,
+          "resources": 120, "lidar": 200, "mpc": 100, "planner": 100, "avoidance": 200,
           "transform": 100, "bridge": 100, "loc": 100, "nav": 100, "matches": 100,
           "terrain": 50, "registered": 50, "imu": 100, "joint": 100, "offset": 100,
           "fake": 200, "body": 200, "controller": 200, "chassis": 200, "sim": 200, "feedback": 200,
@@ -257,7 +258,7 @@ class Recording:
             if not rows:
                 continue
             # 过洞接管状态只在 600 ms 内有效，不能把上一程的陈旧帧重置成首帧。
-            if key == "passage" and cursor_ms is not None and cursor_ms - rows[-1][0] > 600:
+            if key in ("passage", "avoidance") and cursor_ms is not None and cursor_ms - rows[-1][0] > 600:
                 continue
             row = copy.deepcopy(rows[-1])
             row[0] = 0
@@ -722,6 +723,11 @@ class LiveCollector(Node):
                         self.add_event("决策 · " + str(info.get("mode")), f'{info.get("spin_mode")} · {info.get("hp")} HP')
                     if old.get("hp", 0) > info.get("hp", 0):
                         self.add_event("扣血", f'{old["hp"]} → {info["hp"]} HP', "warn")
+            elif category == "avoidance":
+                info = json.loads(msg.data)
+                if (isinstance(info, dict) and info.get("mode") in ("legacy", "shadow", "predictive")
+                        and isinstance(info.get("reason"), str)):
+                    self.add_sample(key, [info])
             elif category == "passage":
                 self.handle_passage(msg)
             elif category == "referee":

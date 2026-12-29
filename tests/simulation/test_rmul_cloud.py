@@ -254,6 +254,19 @@ def test_passage_timing_requires_fold_before_turn_and_new_ready_before_entry():
     assert not passage_timing(dict(passage=[]))
 
 
+def test_path_audit_ignores_trimmed_prefixes_and_goal_and_frame_changes():
+    from rmul_avoidance_report import path_audit
+    original = [[0., 0.], [0., 0.], [5., 0.]]
+    trimmed = [[1., 0.], [2., 0.], [5., 0.]]
+    detour = [[1., 0.], [1., .5], [5., 0.]]
+    plans = [[.1, 'map', original], [.2, 'map', trimmed], [.3, 'map', detour],
+             [.4, 'odom', original], [1.2, 'odom', detour], [1.3, 'odom', []],
+             [1.4, 'odom', original], [2.1, 'map', original]]
+    report = path_audit(plans, [[0.], [1.]], [[.9, 4], [2., 4]])
+    assert report == dict(messages=6, pairs=2, p95_shift_m=.475, shifts_over_40cm=1)
+    assert path_audit(plans[:1], [[0.]], [[.9, 4]])['p95_shift_m'] is None
+
+
 def test_motion_audit_separates_guard_stops_from_speed_changes():
     from rmul_avoidance_report import motion_audit
     rows = dict(raw=[[0., 3., 0.], [.1, 1., 0.], [.2, 2., 0.]],
@@ -261,7 +274,10 @@ def test_motion_audit_separates_guard_stops_from_speed_changes():
                 pitch=[[0., 0., 0.], [.1, .1, -.1], [.2, .2, -.2]],
                 passage=[[.1, 2, 0, 1, True, True, False]])
     ego = np.array([[0., 1.83856, 7.76, 0., 2.9], [.2, 2.03856, 7.76, 0., 2.8]])
+    rows['avoidance'] = [[0., dict(mode='shadow', reason='yield', elapsed_ms=2.)]]
     audit = motion_audit(rows, ego)
+    assert audit['avoidance']['reasons'] == {'yield': 1}
+    assert audit['turns_over_45'] == 1 and audit['forward_mps'] == .5
     assert audit['pitch_start_to_mouth_m'] == [1.]
     recorded_lanes = [[1., 7.76, 4., 7.76, .35, 0., 3., 1., 2.]]
     historical = motion_audit(rows, ego, lanes=recorded_lanes)

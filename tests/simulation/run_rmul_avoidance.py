@@ -12,7 +12,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import Twist, TwistStamped
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path as RosPath
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -72,9 +72,13 @@ class Circuit(Node):
         self.create_subscription(Odometry, 'chassis_odometry_gt', self.ground_truth, recording)
         self.create_subscription(JointState, 'joint_states', self.joints, recording)
         self.create_subscription(PassageState, 'passage/state', self.passage, recording)
+        self.create_subscription(RosPath, 'plan', self.plan, recording)
         self.create_subscription(PassageHeading, 'passage/heading_request', self.heading_request, 100)
         self.create_subscription(PassageHeadingFeedback, 'passage/heading_feedback',
                                  self.heading_feedback, 100)
+        self.create_subscription(String, 'avoidance/status',
+                                 lambda m: self.save('avoidance', self.now(), json.loads(m.data)),
+                                 recording)
         self.create_subscription(String, 'dynamic_tracks',
                                  lambda m: self.save('tracks', self.now(), json.loads(m.data)),
                                  recording)
@@ -82,6 +86,13 @@ class Circuit(Node):
             self.create_subscription(Twist, topic,
                                      lambda m, k=label: self.save(k, self.now(), m.linear.x, m.linear.y),
                                      qos_profile_sensor_data)
+
+    def plan(self, msg):
+        frame = msg.header.frame_id
+        if any(p.header.frame_id not in ('', frame) for p in msg.poses):
+            frame = ''
+        self.save('plan', sec(msg.header.stamp), frame,
+                  [[p.pose.position.x, p.pose.position.y] for p in msg.poses])
 
     def diagnostic(self, msg):
         for status in msg.status:

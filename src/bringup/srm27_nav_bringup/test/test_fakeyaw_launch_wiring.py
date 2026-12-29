@@ -834,13 +834,24 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
 
     module = _load_launch_module()
     scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
-    _, context, includes, _ = _make_context(module, {
+    description, context, includes, _ = _make_context(module, {
         "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
         "world": "rmul_2027", "cloud_avoidance": "true", "robot_model": "dongshao",
         "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
     })
-    path = _nav2_include_arguments(includes, context)["params_file"]
-    config = yaml.safe_load(Path(path).read_text())
+    from launch_ros.actions import Node
+    from launch_ros.utilities import evaluate_parameters
+    assert context.launch_configurations["avoidance_mode"] == "shadow"
+    context.launch_configurations["avoidance_mode"] = "predictive"
+    guard = next(n for n in description.entities if isinstance(n, Node)
+                 and n.node_executable == "cloud_avoidance.py")
+    settings = evaluate_parameters(context, guard._Node__parameters)[0]
+    assert settings["avoidance_mode"] == "predictive" and settings["simulation_profile"]
+    assert settings["controller_config"] == str(FAKEYAW_PARAMS)
+    assert settings["scene_config"] == str(scene) and settings["robot_model"] == "dongshao"
+    nav = _nav2_include_arguments(includes, context)
+    assert nav["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance"
+    config = yaml.safe_load(Path(nav["params_file"]).read_text())
     for name in ("terrain_analysis", "terrain_analysis_ext"):
         terrain = config[name]["ros__parameters"]
         assert terrain["decayTime"] == terrain["noDecayDis"] == terrain["voxelTimeUpdateThre"] == 0.

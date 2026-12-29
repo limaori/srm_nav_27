@@ -28,6 +28,7 @@ function readBag(SQL, bytes, name, mode) {
     ...paths,
     ...velocities,
     ...diagnostics,
+    'avoidance/status': 'avoidance',
     'passage/state': 'passage',
     'planning/minco_trajectory': 'trajectory',
     'backend_node/localization_state': 'loc',
@@ -133,6 +134,11 @@ function readBag(SQL, bytes, name, mode) {
         });
       totalPoints += pts.length;
       add(key, pts, frame);
+    } else if (key === 'avoidance') {
+      const status = JSON.parse(text());
+      if (!['legacy', 'shadow', 'predictive'].includes(status?.mode) || typeof status.reason !== 'string')
+        throw Error('无效避障诊断');
+      add(key, status);
     } else if (key === 'passage') {
       take(8, 4); // builtin_interfaces/Time，没有 frame_id
       add(key, {
@@ -281,6 +287,7 @@ function readBag(SQL, bytes, name, mode) {
         Object.keys(diagnostics).map((k) => [k, 'diagnostic_msgs/msg/DiagnosticArray']),
       ),
       'planning/minco_trajectory': 'srm27_minco_interfaces/msg/MincoTrajectory',
+      'avoidance/status': 'std_msgs/msg/String',
       'passage/state': 'srm27_minco_interfaces/msg/PassageState',
       'backend_node/localization_state': 'std_msgs/msg/String',
       'backend_node/localization_pose': 'geometry_msgs/msg/PoseWithCovarianceStamped',
@@ -322,7 +329,7 @@ function readBag(SQL, bytes, name, mode) {
         n.split('/').filter(Boolean).length > 2
       )
         continue;
-      if (['odometry', 'plan', 'FollowPath/diagnostics', 'passage/state'].includes(suffix))
+      if (['odometry', 'plan', 'FollowPath/diagnostics', 'passage/state', 'avoidance/status'].includes(suffix))
         spaces.add(n.slice(0, -suffix.length));
       selected.set(id, [routes[suffix], type]);
     }

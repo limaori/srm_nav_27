@@ -2,11 +2,14 @@
 """Short-range point cloud guard upstream of the fakeyaw transform."""
 import json
 import math
+import time
 
 import numpy as np
 import rclpy
+import yaml
+from srm27_robot_description import load_geometry, sim_control
 from geometry_msgs.msg import Point, Twist
-from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
@@ -16,10 +19,54 @@ from visualization_msgs.msg import Marker, MarkerArray
 from tf2_msgs.msg import TFMessage
 
 from cloud_motion import FloorMap, Tracker, detect, protect, velocity_field
+from predictive_guard import PredictiveGuard
+from srm_speed_limits import merge_params_files
 
 
 def seconds(stamp):
     return stamp.sec + 1e-9 * stamp.nanosec
+
+
+def guard_profile(config_path, model, posture, simulation, scene_path='', speed_limits='auto'):
+    """Read the same MPC clock and safety settings as the launch chain."""
+    # Simulation uses the physical drive limit from the model. Real runs
+    # can override the controller's acceleration in a separate speed profile.
+    config = merge_params_files(config_path, '' if simulation else speed_limits).merged
+    controller = config['controller_server']['ros__parameters']
+    follow = controller['FollowPath']
+    scene = {}
+    if simulation and scene_path:
+        with open(scene_path, encoding='utf-8') as stream:
+            scene = yaml.safe_load(stream) or {}
+    overrides = scene.get('navigation_overrides', {}).get('controller_server', {}).get('ros__parameters', {})
+    checker = {**controller['general_goal_checker'], **overrides.get('general_goal_checker', {})}
+    local = overrides.get('FollowPath', {})
+    safety = {**follow['safety'], **local.get('safety', {})}
+    mpc = {**follow['mpc'], **local.get('mpc', {})}
+    geometry = load_geometry(model=model, dongshao_mode=posture, real=not simulation)
+    radius = geometry['collision']['envelope_radius']
+    if simulation:
+        control = sim_control(geometry)
+        accel = scene.get('velocity', {}).get('max_drive_acceleration', control['sim_max_drive_acceleration'])
+        delay = control['sim_actuation_delay']
+        reaction = control['sim_reaction_margin']
+        brake = control['sim_braking_deceleration']
+        clearance = (scene.get('navigation_clearance_radius', safety['robot_radius']) +
+                     scene.get('navigation_clearance_margin', safety.get('clearance_margin', 0.)))
+    else:
+        real = config.get('real_robot_geometry', {}).get('ros__parameters', {})
+        override = real.get(model, {}).get(posture, {})
+        radius = override.get('robot_radius', radius)
+        footprint = override or safety
+        clearance = footprint['robot_radius'] + footprint.get('clearance_margin', 0.)
+        accel = follow['limits']['max_linear_accel']
+        delay = safety['reaction_latency']
+        reaction = .10
+        brake = safety['braking_deceleration']
+    return dict(goal_tolerance=float(checker['xy_goal_tolerance']),
+                envelope_radius=float(radius), static_clearance=float(clearance),
+                drive_acceleration=float(accel), braking_deceleration=float(brake), actuation_delay=float(delay),
+                reaction_margin=float(reaction), prediction_dt=float(mpc['prediction_dt']))
 
 
 class CloudAvoidance(Node):
@@ -33,11 +80,42 @@ class CloudAvoidance(Node):
         self.epoch = 0
         self.trusted = True
         self.yield_on_turn = self.declare_parameter("yield_on_turn", False).value
+        mode = self.declare_parameter('avoidance_mode', 'legacy').value
+        profile = {}
+        config = self.declare_parameter('controller_config', '').value
+        if config and mode != 'legacy':
+            profile = guard_profile(config, self.declare_parameter('robot_model', 'dongshao').value,
+                                    self.declare_parameter('dongshao_mode', 'normal').value,
+                                    self.declare_parameter('simulation_profile', False).value,
+                                    self.declare_parameter('scene_config', '').value,
+                                    self.declare_parameter('speed_limits_file', 'auto').value)
+
+        def setting(key, default):
+            return self.declare_parameter(key, profile.get(key, default)).value
+
+        self.goal_tolerance = setting('goal_tolerance', .40)
+        if not math.isfinite(self.goal_tolerance) or self.goal_tolerance <= 0.:
+            raise ValueError('goal_tolerance must be finite and positive')
+        self.endpoint = None
+        self.guard = PredictiveGuard(
+            mode=mode, radius=setting('envelope_radius', .433),
+            clearance=setting('static_clearance', .448), brake=setting('braking_deceleration', 4.949),
+            delay=setting('actuation_delay', .05), reaction=setting('reaction_margin', .10),
+            dt=setting('prediction_dt', .02), accel=setting('drive_acceleration', 10.))
+        self.get_logger().info(f'动态避障策略 {mode}，包络 {self.guard.radius:.3f} m，'
+                               f'加速 {self.guard.accel:.3f} m/s²，制动 {self.guard.brake:.3f} m/s²，'
+                               f'MPC 步长 {self.guard.dt:.3f} s')
+        self.command_stamp = -math.inf
         self.velocity = np.zeros(2)
         self.previous = np.zeros(2)
         self.scan_stamp = self.pose_stamp = -math.inf
         self.committed = False
         self.output = self.create_publisher(Twist, 'output', 1)
+        self.status = self.create_publisher(String, 'avoidance/status', 1)
+        if self.guard.mode != 'legacy':
+            self.create_subscription(Path, 'plan', self.on_plan, qos_profile_sensor_data)
+            self.create_subscription(Path, 'FollowPath/mpc_prediction', self.on_prediction,
+                                     qos_profile_sensor_data)
         self.report = self.create_publisher(String, 'dynamic_tracks', 1)
         self.motion = self.create_publisher(VelocityField, 'dynamic_velocity_field', 1)
         self.markers = self.create_publisher(MarkerArray, 'dynamic_track_markers', 1)
@@ -59,11 +137,54 @@ class CloudAvoidance(Node):
         self.create_subscription(Twist, 'cmd_vel_before_avoidance', self.on_command, 1)
 
     def reset(self):
+        self.endpoint = None
+        self.guard.reset()
+        self.command_stamp = -math.inf
+        self.velocity = np.zeros(2)
         self.tracker = Tracker()
         self.sources = {}
         self.position = None
         self.scan_stamp = self.pose_stamp = -math.inf
         self.previous = np.zeros(2)
+
+    def on_plan(self, msg):
+        self.endpoint = None
+        if not self.trusted or not msg.poses or msg.header.frame_id not in ('map', 'odom'):
+            return
+        last = msg.poses[-1]
+        if last.header.frame_id not in ('', msg.header.frame_id):
+            return
+        p = last.pose.position
+        if math.isfinite(p.x) and math.isfinite(p.y):
+            self.endpoint = (seconds(msg.header.stamp), msg.header.frame_id, np.array([p.x, p.y]))
+
+    def goal_odom(self, now):
+        if self.endpoint is None:
+            return None
+        stamp, frame, point = self.endpoint
+        if not -.05 <= now - stamp <= 2.:
+            return None
+        if frame == 'odom':
+            return point
+        if self.transform is None:
+            return None
+        x, y, yaw = self.transform
+        c, s = math.cos(yaw), math.sin(yaw)
+        return np.array([[c, s], [-s, c]]) @ (point - [x, y])
+
+    def on_prediction(self, msg):
+        if self.committed or not self.trusted or self.position is None:
+            return
+        stamp = seconds(msg.header.stamp)
+        if (msg.header.frame_id != 'odom' or not 4 <= len(msg.poses) <= 300
+                or abs(stamp - self.pose_stamp) > .30
+                or any(p.header.frame_id not in ('', 'odom') for p in msg.poses)):
+            self.guard.predict(None, stamp)
+            return
+        # The controller stamps the entire Path once. Time advances by
+        # prediction_dt per column, including the initial state at index 0.
+        points = np.array([(p.pose.position.x, p.pose.position.y) for p in msg.poses])
+        self.guard.predict(points, stamp)
 
     def on_state(self, msg):
         # Only the backend publishes this latched status. If disabled, use
@@ -81,6 +202,7 @@ class CloudAvoidance(Node):
     def on_epoch(self, msg):
         if msg.data != self.epoch:
             self.reset()
+            self.output.publish(Twist())
         self.epoch = msg.data
 
     def on_map(self, msg):
@@ -97,7 +219,12 @@ class CloudAvoidance(Node):
                                                      1 - 2 * (q.y*q.y + q.z*q.z))
 
     def on_passage(self, msg):
-        self.committed = msg.committed or msg.under_beam
+        committed = msg.committed or msg.under_beam
+        if self.committed != committed:
+            self.guard.release()
+            self.guard.predict(None, 0.)
+            self.previous = np.zeros(2)
+        self.committed = committed
 
     def on_pose(self, msg):
         if msg.header.frame_id == 'odom':
@@ -113,6 +240,8 @@ class CloudAvoidance(Node):
             c, s = 1 - 2*(q.y*q.y + q.z*q.z), 2*(q.w*q.z + q.x*q.y)
             v = msg.twist.twist.linear
             self.velocity = np.array([c*v.x - s*v.y, s*v.x + c*v.y])
+            if not np.isfinite([*self.position, *self.velocity]).all():
+                self.reset()
 
     def on_cloud(self, msg):
         if not self.trusted or self.field is None or self.position is None or self.transform is None:
@@ -137,6 +266,7 @@ class CloudAvoidance(Node):
                                    strides=(msg.row_step, msg.point_step), offset=offset).ravel()
         measured = detect(xyz, self.position, self.field)
         self.tracker.update(stamp, measured)
+        self.guard.observe(self.tracker.tracks)
         self.scan_stamp = stamp
         self.sources = velocity_field(self.tracker.tracks, stamp)
         snapshot = VelocityField(header=msg.header, epoch=self.epoch)
@@ -184,25 +314,84 @@ class CloudAvoidance(Node):
                 markers.markers.append(m)
         self.markers.publish(markers)
 
+    @staticmethod
+    def check_output(safe, speed):
+        if not np.isfinite(safe).all() or np.linalg.norm(safe) > speed + 1.e-8:
+            raise ValueError('invalid guard output')
+        return safe
+
     def on_command(self, msg):
+        started = time.monotonic()
         now = self.get_clock().now().nanoseconds * 1.e-9
-        if (not self.trusted or not -.05 <= now - self.scan_stamp <= .25
-                or not -.05 <= now - self.pose_stamp <= .25):
+        if now < self.command_stamp:
+            self.reset()
+        self.command_stamp = now
+        command = np.array([msg.linear.x, msg.linear.y])
+        speed = math.hypot(*command)
+        info = dict(mode=self.guard.mode, input=speed if math.isfinite(speed) else None)
+        if not self.trusted:
+            reason = 'localization'
+        elif not math.isfinite(speed) or not math.isfinite(msg.angular.z):
+            reason = 'invalid'
+        elif not -.05 <= now - self.scan_stamp <= .25:
+            reason = 'scan'
+        elif not -.05 <= now - self.pose_stamp <= .25:
+            reason = 'pose'
+        else:
+            reason = None
+
+        published = False
+        if reason or self.committed:
+            # Stale sensors always stop. Otherwise only the narrow passage
+            # executor can command motion under the beam.
             self.previous = np.zeros(2)
-            self.output.publish(Twist())
-            return
-        # The narrow passage executor owns its swept rectangular footprint.
-        if not self.committed:
-            command = np.array([msg.linear.x, msg.linear.y])
+            self.guard.release()
+            if reason:
+                msg = Twist()
+            info.update(reason=reason or 'passage', output=0. if reason else speed)
+        else:
             position = self.position + self.velocity * max(0., now - self.pose_stamp)
-            safe = protect(command, position, self.tracker.tracks, self.field, now,
-                           self.velocity, self.previous, scan_stamp=self.scan_stamp,
-                           sources=self.sources, yield_on_turn=self.yield_on_turn)
+            options = dict(scan_stamp=self.scan_stamp, sources=self.sources,
+                           yield_on_turn=self.yield_on_turn)
+            try:
+                if self.guard.mode == 'shadow':
+                    # Send the unmodified legacy decision before computing
+                    # diagnostics. Never hold the current command for a shadow.
+                    safe = protect(command, position, self.tracker.tracks, self.field, now,
+                                   self.velocity, self.previous, **options)
+                    self.check_output(safe, speed)
+                    msg.linear.x, msg.linear.y = map(float, safe)
+                    self.output.publish(msg)
+                    published = True
+                    options['legacy_output'] = safe
+                safe, info = self.guard.choose(command, position, self.tracker.tracks, self.field,
+                                               now, self.velocity, self.previous,
+                                               goal=self.goal_odom(now), tolerance=self.goal_tolerance,
+                                               **options)
+                self.check_output(safe, speed)
+            except (ArithmeticError, ValueError, IndexError) as error:
+                self.get_logger().error(f'避障计算异常 {error}', throttle_duration_sec=2.)
+                self.guard.reset()
+                safe = options.get('legacy_output', np.zeros(2))
+                info = dict(mode=self.guard.mode, reason='error', input=speed,
+                            output=float(np.linalg.norm(safe)))
+            if self.guard.mode == 'predictive' and time.monotonic() - started > .020:
+                # Never execute a prediction which outlived a control cycle.
+                safe = np.zeros(2)
+                self.guard.release()
+                info.update(reason='deadline', output=0., forward=0.)
             self.previous = safe
             msg.linear.x, msg.linear.y = map(float, safe)
-        else:
-            self.previous = np.zeros(2)
-        self.output.publish(msg)
+        if not published:
+            self.output.publish(msg)
+        if self.status.get_subscription_count():
+            info.update(t=now, epoch=self.epoch,
+                        input_xy=command.tolist() if math.isfinite(speed) else None,
+                        output_xy=[msg.linear.x, msg.linear.y],
+                        measured=float(np.linalg.norm(self.velocity))
+                        if self.position is not None else None,
+                        elapsed_ms=(time.monotonic()-started)*1000.)
+            self.status.publish(String(data=json.dumps(info, allow_nan=False)))
 
 
 def main():

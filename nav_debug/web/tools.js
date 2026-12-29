@@ -361,6 +361,17 @@ function numericField(v) {
 function diagnostic(key, field, label) {
   return [key, label, (r) => numericField(r[1]?.[field])];
 }
+function avoidanceWaves() {
+  const trace = (field, label) => diagnostic('avoidance', field, label);
+  return [
+    wave('避障速度', 'm/s', [trace('input', '上游'), trace('output', '实际输出'),
+      trace('proposed', '预测候选'), trace('measured', '里程计')]),
+    wave('沿指令方向速度', 'm/s', [trace('forward', '实际输出'), trace('proposed_forward', '预测候选')]),
+    wave('安全余量', 'm', [trace('gap', '原指令'), trace('brake_gap', '制动'), trace('parking_gap', '停车位置'), trace('selected_gap', '候选近程')]),
+    wave('首次预测冲突', 's', [trace('ttc', '原指令 TTC')]),
+    wave('避障计算耗时', 'ms', [trace('elapsed_ms', '控制回调')]),
+  ];
+}
 function planningReadouts() {
   const planner = d.planner ? 'planner' : 'mpc';
   return [
@@ -481,6 +492,7 @@ function replayMenu() {
   const groups = [
     ['默认', [wave('平移速度', 'm/s', [d.cmd, d.measured].filter(Boolean).map((k) => [k, signalName(k), norm]))]],
     ['控制器', speedWaves()],
+    ['动态避障', avoidanceWaves()],
     ['定位前端', [...poseWaves(frontPoses), ...errorWaves(), matchWave()]],
     ['定位后端', [...poseWaves(backPoses), ...correctionWaves(), ...yawWaves(), ...localizationReadouts()]],
     ['规划前端', [...pathWaves('paths'), wave('路径点数', '', pathTraces('paths', (r) => r[1].length))]],
@@ -662,6 +674,19 @@ function moduleRows() {
       summary || (phase === 0 ? '未接管' : 'passage/state'),
       d.passageFromDecision ? 'decision/status · 旧录制转述' : 'passage/state', 'data',
       guard ? 'warn' : ['idle', 'info', 'info', 'ok', 'warn', 'err'][phase] || 'warn', lastIdle ? 0 : 600);
+  }
+  if (d.avoidance?.length) {
+    const s = sample('avoidance')?.[1];
+    const reason = {clear: '原速', brake: '制动', parking: '驻车让行', yield: '错峰', follow: '跟车', sidestep: '侧移',
+      legacy: '原版', upstream: '上游低速', passage: '过洞接管', scan: '点云超时', pose: '位姿超时',
+      localization: '定位失信', invalid: '输入异常', deadline: '计算超时', error: '计算异常',
+      overload: '目标过多', map: '地图越界', horizon: '制动超界', emergency: '紧急避险'}[s?.reason];
+    const shadow = s?.mode === 'shadow';
+    const output = Number.isFinite(s?.output) ? fmt(s.output) + ' m/s' : '—';
+    const label = shadow && Number.isFinite(s?.proposed) ? '影子 · ' : '';
+    row('avoidance', '动态避障', label + (reason || '未知'),
+      '输出 ' + output + (label ? ' · 候选 ' + fmt(s.proposed) : ''), 'avoidance/status', 'speed',
+      ['legacy', 'clear', 'upstream', 'passage'].includes(s?.reason) ? 'info' : 'warn', 600);
   }
   if (d.imu)
     row('imu', 'IMU', '有帧', `ωz ${fmt(sample('imu')?.[1])} rad/s`, 'livox/imu', 'yaw', 'ok', 180);
@@ -907,6 +932,24 @@ function openDetail(i) {
           lengthOf(v[1]),
         ),
       ];
+    } else if (key === 'avoidance') {
+      const s = r[1];
+      const value = (k, unit = '') => Number.isFinite(s[k]) ? fmt(s[k], 3) + unit : '—';
+      if (t - r[0] > 600) html += note('以下是断流前的末帧。');
+      if (s.mode === 'shadow') html += note('影子模式由原版控制，干预原因和安全余量来自预测候选。');
+      html += note('安全余量含车体和不确定度，负值代表侵入预测安全区。沿指令方向速度为投影值。');
+      details.push(['模式', s.mode], ['原因', s.reason], ['使用 MPC', s.mpc == null ? '—' : s.mpc ? '是' : '否'],
+        ['目标 ID', s.target ?? '—'], ['目标速度', value('target_speed', ' m/s')],
+        ['置信度', value('confidence')], ['观测年龄', value('age', ' s')],
+        ['原指令 TTC', value('ttc', ' s')], ['原指令最小余量', value('gap', ' m')],
+        ['停车位置余量', value('parking_gap', ' m')],
+        ['近期轨迹覆盖到达圈', s.goal_blocked == null ? '—' : s.goal_blocked ? '是' : '否'],
+        ['制动余量', value('brake_gap', ' m')], ['候选近程余量', value('selected_gap', ' m')],
+        ['上游速度', value('input', ' m/s')], ['实际输出', value('output', ' m/s')],
+        ['预测候选', value('proposed', ' m/s')], ['里程计速度', value('measured', ' m/s')],
+        ['输出前向投影', value('forward', ' m/s')], ['候选前向投影', value('proposed_forward', ' m/s')],
+        ['计算耗时', value('elapsed_ms', ' ms')]);
+      graph = avoidanceWaves()[0].traces.map(trace => series(...trace));
     } else if (key === 'passage') {
       const s = r[1];
       const flag = value => value == null ? '—' : value ? '是' : '否';
@@ -1735,7 +1778,7 @@ function renderTool(id) {
     passagePage();
   } else if (id === 'speed') {
     const keys = speedKeys();
-    if (!keys.length) return add(blank('该包没有可用速度话题'));
+    if (!keys.length && !d.avoidance?.length) return add(blank('该包没有可用速度话题'));
     add(
       note(
         '各曲线保留源坐标系。平移模长可跨旋转坐标系比较；分量未做坐标变换，不直接相减。指令取 ROS 话题，不是串口报文。',
@@ -1743,6 +1786,9 @@ function renderTool(id) {
     );
     add('<div id="current"></div>');
     for (const spec of speedWaves()) plotWave($tools, spec);
+    if (d.avoidance?.length) {
+      for (const spec of avoidanceWaves()) if (hasWaveData(spec)) plotWave($tools, spec);
+    }
     download($tools, '导出速度 CSV', () =>
       csv(
         'velocity',

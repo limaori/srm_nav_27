@@ -756,6 +756,9 @@ def validate(c):
     if disturb and not supports_disturbance(c):
         raise ValueError("随机定位扰动仅支持仿真导航和 ZLIO + Z-Localization 持续先验定位")
     dynamic_obstacles = c.get("dynamic_obstacles", False)
+    if "avoidance_mode" in c and (not dynamic_obstacles or
+            c["avoidance_mode"] not in ("legacy", "shadow", "predictive")):
+        raise ValueError("避障策略需要开启随机障碍车，可选 legacy / shadow / predictive")
     if not isinstance(dynamic_obstacles, bool):
         raise ValueError("随机障碍开关必须是布尔值")
     if dynamic_obstacles and (mode != "sim" or task != "navigation" or
@@ -853,6 +856,8 @@ def build_command(c):
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
     if c.get("dynamic_obstacles", False):
         argv.append("--dynamic-obstacles")
+        if "avoidance_mode" in c:
+            argv += ["--avoidance-mode", c["avoidance_mode"]]
     if sim:
         # 显式选择 Gazebo 世界时透传 -w。调试台选择“无”时不加 -w，交给启动脚本处理。
         # 未带 world 字段的旧 API 调用继续沿用保存地图时记录的配套世界。

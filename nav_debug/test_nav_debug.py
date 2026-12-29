@@ -1,5 +1,6 @@
 """调试台回归：不启动 ROS 节点、不下发任务，文件写入仅使用临时目录。"""
 import base64
+import json
 import math
 import re
 from types import SimpleNamespace
@@ -262,6 +263,12 @@ class LaunchModelTests(unittest.TestCase):
                       robot_model='dongshao', dynamic_obstacles=True,
                       localization_mode='ground_truth', backend_enabled=False)
         self.assertIn('--dynamic-obstacles', server.build_command(config))
+        for strategy in ('legacy', 'shadow', 'predictive'):
+            argv = server.build_command(dict(config, avoidance_mode=strategy))
+            self.assertEqual(argv[argv.index('--avoidance-mode') + 1], strategy)
+        for changes in (dict(avoidance_mode='oops'), dict(avoidance_mode='legacy', dynamic_obstacles=False)):
+            with self.assertRaises(ValueError):
+                server.build_command(dict(config, **changes))
         self.assertNotIn('--dynamic-obstacles', server.build_command(
             dict(config, dynamic_obstacles=False)))
         self.assertIn('--dynamic-obstacles', server.build_command(
@@ -822,6 +829,25 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(rec.paths['prediction'][-1][0] - rec.paths['prediction'][-2][0], 100)
         self.assertEqual(len(rec.paths['plan']), 2)
         self.assertEqual(len(rec.samples['passage']), 2)
+
+    def test_avoidance_live_record_and_expiry(self):
+        node = object.__new__(live.LiveCollector)
+        node.samples, node.events, node.topic_counts = {}, [], {}
+        node.recorder = live.Recording('test', 'test', 0.)
+        node.selected_prefix = '/robot/'
+        node.touch = node.now_ms = node.recorder.now_ms = lambda: 50
+        key, types, category, _ = live.ROUTES['avoidance/status']
+        self.assertEqual(types, {'std_msgs/msg/String'})
+        status = dict(mode='shadow', reason='yield', output=1.8, proposed=.9, ttc=None)
+        for data in (status, [], dict(mode='bad'), dict(reason='clear')):
+            node.on_message(key, category, '/robot/avoidance/status', '/robot/',
+                            SimpleNamespace(data=json.dumps(data)))
+        self.assertEqual(list(node.samples[key]), [[50, status]])
+        self.assertEqual(node.recorder.samples[key], [[50, status]])
+        for age in (600, 601):
+            rec = live.Recording('test', 'test', 0.)
+            rec.seed(node.samples, {}, None, cursor_ms=50+age)
+            self.assertEqual(key in rec.samples, age <= 600)
 
     def test_passage_events_use_executor_frames_and_do_not_reseed_stale_state(self):
         node = object.__new__(live.LiveCollector)

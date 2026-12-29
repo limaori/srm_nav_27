@@ -340,7 +340,7 @@ function setPage(target) {
   }
 }
 const liveDataKeys = [
-  'passage', 'decision', 'decisionTree', 'robotIdentity', 'simIdentity', 'ulCars',
+  'avoidance', 'passage', 'decision', 'decisionTree', 'robotIdentity', 'simIdentity', 'ulCars',
   ...['ref', 'sim'].flatMap(source => ['RobotStatus', 'RfidStatus', 'GameStatus', 'EventData', 'ProjectileAllowance']
     .map(name => source + name)),
   'plan',
@@ -1883,6 +1883,8 @@ function launchConfig() {
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
       disturb_localization_on_start: !form.elements.disturbOnStart.disabled && checked('disturbOnStart'),
       dynamic_obstacles: !form.elements.dynamicObstacles.disabled && checked('dynamicObstacles'),
+      ...(!form.elements.dynamicObstacles.disabled && checked('dynamicObstacles')
+        ? {avoidance_mode: val('avoidanceMode')} : {}),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
     };
@@ -1944,6 +1946,7 @@ function launchConfig() {
     const obstacleSupported = sim && nav && hasObstacleMap && val('world') === val('map');
     $('dynamicObstaclesRow').hidden = !obstacleSupported;
     form.elements.dynamicObstacles.disabled = !obstacleSupported;
+    $('avoidanceModeRow').hidden = !obstacleSupported || !checked('dynamicObstacles');
 
     const frontSelect = form.elements.localizationFrontend;
     const zlioOption = frontSelect.querySelector('option[value="zlio"]');

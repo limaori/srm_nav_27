@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -229,9 +230,53 @@ def passage_timing(rows):
     return events
 
 
+def path_audit(plans, goals, results):
+    """Compare each new two-metre prefix with the preceding path of the same action."""
+    changes = []
+    valid = 0
+    previous = None
+    for stamp, frame, points in plans:
+        goal = next((i for i, (g, r) in enumerate(zip(goals, results))
+                     if g[0] <= stamp <= r[0]), None)
+        path = np.asarray(points, dtype=float)
+        if (goal is None or frame not in ('map', 'odom') or path.ndim != 2
+                or path.shape[1] != 2 or len(path) < 2 or not np.isfinite(path).all()):
+            previous = None
+            continue
+        valid += 1
+        if previous is not None and previous[:2] == (goal, frame) and stamp > previous[2]:
+            # Omitting the old prefix prevents normal progress along a
+            # trimmed path from being counted as a large route change.
+            old = previous[3]
+            lengths = np.r_[0., np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
+            end = min(2., lengths[-1])
+            s = np.linspace(0., end, int(math.ceil(end / .05))+1)
+            samples = np.column_stack([np.interp(s, lengths, a) for a in path.T])
+            segment = np.diff(old, axis=0)
+            offset = samples[:, None, :] - old[:-1]
+            squared = np.einsum('ij,ij->i', segment, segment)
+            u = np.clip(np.einsum('cni,ni->cn', offset, segment) /
+                        np.maximum(squared, 1.e-12), 0., 1.)
+            distance = np.linalg.norm(offset - u[:, :, None]*segment, axis=2)
+            changes.append(float(distance.min(axis=1).max()))
+        previous = (goal, frame, stamp, path)
+    return dict(messages=valid, pairs=len(changes),
+                p95_shift_m=round(float(np.percentile(changes, 95)), 3) if changes else None,
+                shifts_over_40cm=sum(d > .40 for d in changes) if changes else None)
+
+
 def motion_audit(rows, ego, world='rmul_2027', *, lanes=None):
     """Check speed preservation and actual pitch independently of encounter scoring."""
     audit = {'peak_speed_mps': round(float(ego[:, 4].max()), 3)}
+    if rows.get('plan'):
+        audit['plan'] = path_audit(rows['plan'], rows['goal'], rows['result'])
+    if rows.get('avoidance'):
+        frames = [row[1] for row in rows['avoidance']]
+        audit['avoidance'] = dict(
+            frames=len(frames), modes=sorted({frame['mode'] for frame in frames}),
+            reasons={reason: sum(f['reason'] == reason for f in frames)
+                     for reason in sorted({f['reason'] for f in frames})},
+            p95_ms=round(float(np.percentile([f['elapsed_ms'] for f in frames], 95)), 3))
     if rows.get('request'):
         audit['passage_timing'] = passage_timing(rows)
     if ego.shape[1] > 5:
@@ -248,6 +293,11 @@ def motion_audit(rows, ego, world='rmul_2027', *, lanes=None):
         # Include right-angle sidesteps despite floating-point sin/cos noise.
         dot = (raw[:, 1:3] * safe[:, 1:3]).sum(axis=1)
         reverse = moving & (before > 1e-6) & (dot <= 1e-8 * before * after)
+        active = before >= .05
+        if active.any():
+            audit.update(forward_mps=round(float(np.mean(dot[active] / before[active])), 3),
+                         turns_over_45=int(np.sum(active & (after >= .05) &
+                                                  (dot < before * after / math.sqrt(2.) - 1.e-8))))
         audit.update(command_pairs=len(raw),
                      steering_commands=int(np.sum(changed & moving)),
                      moving_commands=int(moving.sum()),
@@ -385,7 +435,7 @@ def evaluate(directory):
         for line in stream:
             key, *values = json.loads(line)
             if key in ('goal', 'result', 'gt', 'tf', 'odom', 'state', 'tracks',
-                       'raw', 'safe', 'pitch', 'passage', 'request', 'feedback'):
+                       'raw', 'safe', 'pitch', 'passage', 'request', 'feedback', 'avoidance', 'plan'):
                 rows[key].append(values)
     goals, results = rows['goal'], rows['result']
     if not goals or len(goals) != len(results):

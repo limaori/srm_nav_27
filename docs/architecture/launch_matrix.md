@@ -19,6 +19,10 @@
 | 3 | 实车建图 | `./scripts/bringup/start_real_slam.sh` | `real_mapping_launch.py` | 不涉及（建图链路） | `zlio`（`--lio-frontend point_lio` 回退） | `config/real/current/mapping_params.yaml` + `zlio_mid360.yaml` | 不涉及导航；底盘串口由 `srm27_nav_protocol` 单独启动 |
 | 4 | 仿真建图 | `./scripts/bringup/start_sim_slam.sh` | `sim_slam_launch.py` | 不涉及（建图链路） | Point-LIO | `config/simulation/current/nav2_params_srm.yaml` + Point-LIO `mid360.yaml` | 不涉及导航；Gazebo 由脚本单独拉起 |
 
+### 导航动态避障
+
+两个导航脚本都可用 `--dynamic-obstacles` 接入 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake`。仿真同时启动场地障碍车，实车使用传感器。可追加 `--avoidance-mode legacy|shadow|predictive`。仿真默认 `shadow`，实车默认 `legacy`。直接使用两个导航 launch 时对应 `cloud_avoidance:=true avoidance_mode:=predictive`。未启用动态避障时保留原速度出口。模式行为、测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
+
 ### 机器人模型和定位
 
 四个入口和调试台共用 `--robot-model legacy|cos`，直接 launch 用 `robot_model:=legacy` 或 `robot_model:=cos`。

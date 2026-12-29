@@ -66,6 +66,22 @@ test('回放事件跳转与毫秒游标的末帧一致，保留原始帧', () =>
   for (const [ms, , label] of events) assert.equal(ctx.row(ms)[1], label);
 });
 
+test('动态避障区分候选与实际输出，过期和无诊断兼容旧包', () => {
+  const ctx = desk();
+  const get = ms => {
+    ctx.t = ms;
+    return ctx.moduleRows().find(r => r[4] === 'avoidance');
+  };
+  assert.equal(get(0), undefined);
+  ctx.d.avoidance = [[20, {mode: 'shadow', reason: 'yield', output: 1.8, proposed: .9}],
+                     [800, {mode: 'predictive', reason: 'passage', output: 1}]];
+  assert.equal(get(0)[1], '等待');
+  assert.equal(get(20)[1], '影子 · 错峰');
+  assert.match(get(20)[3], /输出 1.8 m\/s · 候选 0.9/);
+  assert.equal(get(621)[1], '陈旧');
+  assert.equal(get(800)[1], '过洞接管');
+});
+
 test('ROS 2 SQLite 小端 CDR 读取有符号方向、对齐填充和执行器字段', async () => {
   const ctx = desk();
   vm.runInContext(load('bag'), ctx);
@@ -79,10 +95,18 @@ test('ROS 2 SQLite 小端 CDR 读取有符号方向、对齐填充和执行器�
   const cdr = Buffer.from('000100000e000000530300000300000000000000ff733a3a6d73673a000000000000f83f000000000000c03f0101010007000000', 'hex');
   db.run('INSERT INTO messages VALUES (1, 1, 1000000, ?)', [cdr]);
   db.run('INSERT INTO messages VALUES (2, 1, 2000000, ?)', [cdr.subarray(0, 32)]);
+  db.run("INSERT INTO topics VALUES (2, '/robot/avoidance/status', 'std_msgs/msg/String')");
+  const payload = Buffer.from(JSON.stringify({mode: 'predictive', reason: 'follow', ttc: null, output: .8}) + '\0');
+  const prefix = Buffer.alloc(8);
+  prefix[1] = 1;
+  prefix.writeUInt32LE(payload.length, 4);
+  db.run('INSERT INTO messages VALUES (3, 2, 3000000, ?)', [Buffer.concat([prefix, payload])]);
   const bytes = db.export();
   db.close();
   ctx.d = ctx.prepare(ctx.readBag(SQL, bytes, 'state.db3', 'sim'));
   assert.equal(ctx.d.skipped, 1);
+  assert.equal(ctx.d.avoidance[0][1].output, .8);
+  assert.equal(ctx.d.avoidance[0][1].ttc, null);
   assert.equal(ctx.d.passage.length, 1);
   assert.deepEqual({...ctx.d.passage[0][1]}, {phase: 3, lane_index: 0, direction: -1, target_yaw: 1.5,
     distance_to_entry: .125, committed: true, under_beam: true, lower_gimbal_requested: true,
