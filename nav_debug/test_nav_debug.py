@@ -1163,6 +1163,57 @@ class CollectorTests(unittest.TestCase):
         node.add_sample(key, [2], limit=1)
         self.assertEqual(json.loads(live.encode_live(payload, node.samples))[key], [[900, 2]])
 
+    def test_http_window_matches_full_snapshot_and_cannot_cross_launch(self):
+        import os
+        samples = {'truth': [live.LiveRow([32, 1., 2.])],
+                   'decision': [live.LiveRow([32, {'s': '速度,\n"测试"'}])]}
+        payload = dict(active=True, launch_generation=14, updated=100000, host=[40], **samples)
+        raw = live.encode_live(payload, samples, frame=True)
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, 'ensure_live_collector'), \
+                patch.object(server, 'LIVE_JSON', Path(directory) / 'live.json'), \
+                patch.object(server, '_running_locked', return_value=True), \
+                patch.object(server, 'last_config', dict(mode='sim', task='navigation')), \
+                patch.object(server, 'proc_started', 14), patch.object(server.time, 'time', return_value=101):
+            for content in (raw, json.dumps(payload, indent=2)):
+                server.LIVE_JSON.write_text(content)
+                for modified in (100, 90):
+                    os.utime(server.LIVE_JSON, (modified, modified))
+                    fast = json.loads(server.live_snapshot(encoded=True))
+                    self.assertEqual(fast, server.live_snapshot())
+                    self.assertEqual(fast['decision'], samples['decision'])
+                    self.assertEqual(fast['host'], [40] if modified == 100 else None)
+                    self.assertNotIn('_window_crc32', fast)
+                with patch.object(server, 'proc_started', 15):
+                    self.assertNotIn('truth', json.loads(server.live_snapshot(encoded=True)))
+            server.LIVE_JSON.write_text(raw.replace('速度', '损坏'))
+            bad = json.loads(server.live_snapshot(encoded=True))
+            self.assertFalse(bad['active'])
+            self.assertIn('校验失败', bad['error'])
+            self.assertNotIn('decision', bad)
+
+    def test_serialized_odometry_has_independent_pose_and_velocity_clocks(self):
+        from nav_msgs.msg import Odometry
+        from rclpy.serialization import serialize_message
+        node = object.__new__(live.LiveCollector)
+        node.selected_prefix, node.topic_counts = '', {}
+        node.topic_types = {'/odometry': 'nav_msgs/msg/Odometry'}
+        node.last_emit, node.samples, node.recorder = {}, {}, None
+        node.touch = node.now_ms = lambda: 10
+        msg = Odometry(child_frame_id='base_link')
+        msg.header.stamp.sec = 4
+        msg.pose.pose.position.x = 1.25
+        msg.twist.twist.linear.y = -.25
+        raw = serialize_message(msg)
+        with patch.object(live, 'deserialize_message', wraps=live.deserialize_message) as decode:
+            for t in (1., 1.01, 1.08, 1.11):
+                with patch.object(live.time, 'monotonic', return_value=t):
+                    node.on_message('truth', 'odometry', '/odometry', '', raw)
+            self.assertEqual(decode.call_count, 3)
+        self.assertEqual(node.topic_counts['/odometry'], 4)
+        self.assertEqual([r[1] for r in node.samples['truth']], [1.25, 1.25])
+        self.assertEqual(node.samples['truth'][-1][-1], 4.)
+        self.assertEqual([r[2] for r in node.samples['truthVel']], [-.25, -.25])
+
     def test_inactive_heartbeat_skips_history_and_keeps_host_and_picks(self):
         node = object.__new__(live.LiveCollector)
         node.samples = {'odom': [[1200, 1.5]]}

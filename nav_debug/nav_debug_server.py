@@ -7,6 +7,7 @@ Only a typed, allow-listed configuration is accepted; the browser never sends a 
 """
 from __future__ import annotations
 import atexit, base64, functools, importlib.util, json, math, os, re, select, shlex, signal, subprocess, sys, tempfile, threading, time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -2251,20 +2252,37 @@ def ensure_live_collector():
             live_started_at = now
             return False
 
-def live_snapshot():
+def _read_live_snapshot(raw, encoded):
+    # Only the collector writes this file via atomic replacement. Older
+    # versions and idle heartbeats are plain JSON without a marked window.
+    if encoded and raw.endswith(b'}'):
+        meta, sep, body = raw[:-1].partition(b',\n')
+        if sep and b'"_window_crc32":' in meta:
+            data = json.loads(meta + b'}')
+            if data.pop('_window_crc32') != zlib.crc32(body):
+                raise ValueError('实时样本校验失败')
+            return data, body
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError('实时数据格式错误')
+    data.pop('_window_crc32', None)
+    return data, b''
+
+
+def live_snapshot(*, encoded=False):
     ensure_live_collector()
-    data = None
+    data, window = None, b''
     read_error = None
-    try:
-        if LIVE_JSON.is_file():
-            data = json.loads(LIVE_JSON.read_text(encoding="utf-8"))
-    except Exception as e:
-        read_error = f"实时数据读取失败: {e}"
     fresh = False
     try:
-        fresh = LIVE_JSON.is_file() and time.time() - LIVE_JSON.stat().st_mtime < 3.0
-    except OSError:
+        with LIVE_JSON.open('rb') as stream:
+            modified = os.fstat(stream.fileno()).st_mtime
+            data, window = _read_live_snapshot(stream.read(), encoded)
+            fresh = time.time() - modified < 3.0
+    except FileNotFoundError:
         pass
+    except Exception as e:
+        read_error = f"实时数据读取失败: {e}"
     with live_lock:
         running = live_proc is not None and live_proc.poll() is None
         live_error_snapshot = live_error
@@ -2280,6 +2298,7 @@ def live_snapshot():
             # A persistent collector can still be displaying the previous match
             # while Gazebo boots. Never attach a new damage session to that frame.
             if data.get('launch_generation') != proc_started:
+                window = b''
                 data = {"active": False, "end": 0, "events": [], "topics": [], "map_version": 0,
                         "format": "ROS 实时", "name": "实时栈"}
             data['mode'] = last_config['mode']
@@ -2295,6 +2314,9 @@ def live_snapshot():
                 data['launch']['localization_frontend'] = mapping_frontend
     data["error"] = read_error or live_error_snapshot
     data["collector"] = {"running": running or fresh}
+    if encoded:
+        meta = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
+        return meta[:-1] + b',' + window + b'}' if window else meta
     return data
 
 def _stop_live_collector():
@@ -2618,7 +2640,9 @@ def read_log(file_id, offset=0, tail=False):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def send_json(self, obj, code=200):
-        data = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_json_bytes(json.dumps(obj, ensure_ascii=False).encode(), code)
+
+    def send_json_bytes(self, data, code=200):
         self.send_response(code); self.send_header("Content-Type", "application/json; charset=utf-8"); self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -2655,7 +2679,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if path == "/api/live": return self.send_json(live_snapshot())
+        if path == "/api/live": return self.send_json_bytes(live_snapshot(encoded=True))
         if path == "/api/live/map":
             if not LIVE_MAP.is_file(): return self.send_error(404)
             data = LIVE_MAP.read_bytes()

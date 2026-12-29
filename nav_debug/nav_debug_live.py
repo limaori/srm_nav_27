@@ -10,7 +10,11 @@ from __future__ import annotations
 import array, base64, copy, csv, hashlib, importlib, json, math, os, re, sys, time
 from pathlib import Path
 
+import zlib
+
 import rclpy
+from rclpy.qos_event import SubscriptionEventCallbacks
+from rclpy.serialization import deserialize_message
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy, qos_profile_sensor_data
@@ -217,13 +221,18 @@ class LiveRow(list):
         return self.encoded
 
 
-def encode_live(payload, samples):
-    # Every key and value goes through json.dumps. Only delimiters are assembled here.
-    fields = [json.dumps(k) + ':' + json.dumps(v, ensure_ascii=False, separators=(',', ':'))
-              for k, v in payload.items() if k not in samples]
-    for key, rows in samples.items():
-        fields.append(json.dumps(key) + ':[' + ','.join(r.as_json() for r in rows) + ']')
-    return '{' + ','.join(fields) + '}'
+def encode_live(payload, samples, *, frame=False):
+    """Keep a valid, flat JSON snapshot. A newline separates the rolling arrays."""
+    header = {k: v for k, v in payload.items() if k not in samples}
+    body = ','.join(json.dumps(key) + ':[' + ','.join(r.as_json() for r in rows) + ']'
+                    for key, rows in samples.items())
+    if frame and body:
+        # Detect damage before the HTTP reader forwards this immutable part.
+        header['_window_crc32'] = zlib.crc32(body.encode())
+    meta = json.dumps(header, ensure_ascii=False, separators=(',', ':'))
+    if not body:
+        return meta
+    return meta[:-1] + (',\n' if header else '') + body + '}'
 
 
 def write_json_atomic(path, payload):
@@ -789,6 +798,10 @@ class LiveCollector(Node):
                     cls, name,
                     lambda msg, k=key, c=category, t=name, p=prefix: self.on_message(k, c, t, p, msg),
                     qos_profile,
+                    # Passive telemetry only. Keep the QoS profiles, avoid one
+                    # extra ROS waitable per topic in every executor iteration.
+                    event_callbacks=SubscriptionEventCallbacks(use_default_callbacks=False),
+                    raw=category in ('imu', 'odometry', 'twist'),
                 )
                 self.subs[name] = sub
                 self.topic_types[name] = actual_type
@@ -808,6 +821,21 @@ class LiveCollector(Node):
                 self.handle_costmap(key, msg)
                 return
             ms = self.touch()
+            # Count every receipt, but only materialize nested ROS objects
+            # when the existing display or recording interval is due.
+            if category in ("imu", "odometry", "twist"):
+                if category == "odometry":
+                    pose_due = self.throttle(key, 20)
+                    twist_due = self.throttle(key + "Vel", 10)
+                    if not (pose_due or twist_due):
+                        return
+                elif category == "imu":
+                    if not self.throttle("imu", 5):
+                        return
+                elif not self.throttle("twist:" + key, 15):
+                    return
+                if isinstance(msg, bytes):
+                    msg = deserialize_message(msg, message_class(self.topic_types[topic]))
             if category == "decision":
                 info = json.loads(msg.data)
                 if not isinstance(info, dict):
@@ -840,7 +868,7 @@ class LiveCollector(Node):
             elif category == "twist":
                 self.handle_twist(key, msg)
             elif category == "odometry":
-                self.handle_odometry(key, msg)
+                self.handle_odometry(key, msg, pose_due, twist_due)
             elif category == "diagnostics":
                 self.handle_diagnostics(key, msg)
             elif category == "nav":
@@ -863,8 +891,7 @@ class LiveCollector(Node):
             elif category == "map":
                 self.handle_map(msg, ms)
             elif category == "imu":
-                if self.throttle("imu", 5):
-                    self.add_sample("imu", [float(msg.angular_velocity.z)])
+                self.add_sample("imu", [float(msg.angular_velocity.z)])
             elif category == "float":
                 if self.throttle("float:" + key, 5):
                     self.add_sample(key, [float(msg.data)])
@@ -929,9 +956,8 @@ class LiveCollector(Node):
         twist = msg.twist if hasattr(msg, "twist") else msg
         if not hasattr(twist, "linear"):
             return
-        if self.throttle("twist:" + key, 15):
-            self.add_sample(key, [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
-                                  None, getattr(getattr(msg, 'header', None), 'frame_id', '')])
+        self.add_sample(key, [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
+                              None, getattr(getattr(msg, 'header', None), 'frame_id', '')])
 
     def handle_joint_state(self, msg):
         try:
@@ -945,10 +971,10 @@ class LiveCollector(Node):
         if index < len(msg.velocity) and math.isfinite(msg.velocity[index]):
             self.add_sample("gimbalRate", [float(msg.velocity[index])])
 
-    def handle_odometry(self, key, msg):
-        pose = msg.pose.pose
-        q = pose.orientation
-        if self.throttle(key, 20):
+    def handle_odometry(self, key, msg, pose_due, twist_due):
+        if pose_due:
+            pose = msg.pose.pose
+            q = pose.orientation
             values = [float(pose.position.x), float(pose.position.y), yaw_from_quat(q),
                       (getattr(msg.header, "frame_id", "") or "odom").lstrip('/'),
                       [float(q.x), float(q.y), float(q.z), float(q.w)], float(pose.position.z)]
@@ -956,8 +982,8 @@ class LiveCollector(Node):
                 stamp = msg.header.stamp
                 values.append(stamp.sec + stamp.nanosec * 1.e-9)
             self.add_sample(key, values)
-        twist = msg.twist.twist
-        if self.throttle(key + "Vel", 10):
+        if twist_due:
+            twist = msg.twist.twist
             self.add_sample(key + "Vel", [float(twist.linear.x), float(twist.linear.y), float(twist.angular.z),
                                           None, msg.child_frame_id])
 
@@ -1389,7 +1415,7 @@ class LiveCollector(Node):
                 return
             payload = self.snapshot()
             if payload['active']:
-                write_text_atomic(LIVE_JSON, encode_live(payload, self.samples))
+                write_text_atomic(LIVE_JSON, encode_live(payload, self.samples, frame=True))
             else:
                 for key in self.samples:
                     payload.pop(key, None)
