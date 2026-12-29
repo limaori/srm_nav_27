@@ -115,3 +115,27 @@ def test_semantic_sidecar_symlink_fails_closed(tmp_path):
     (arena / "semantic_map.yaml").symlink_to(target)
     with pytest.raises(ValueError, match="符号链接"):
         apply_semantic_forbidden_zones(map_file)
+
+
+@pytest.mark.parametrize("grid", ["rmul_2027.yaml", "simulation/navigation.yaml"])
+def test_paired_ul_map_protects_opposing_supply_only(grid):
+    arena = SCRIPT_DIR.parents[3] / "maps/rmul_2027"
+    source = arena / grid
+    original = yaml.safe_load(source.read_text(encoding="utf-8"))
+    zones = yaml.safe_load((arena / "semantic_map.yaml").read_text(encoding="utf-8"))["zones"]
+    by_code = {z["code"]: z for z in zones}
+    assert by_code["central_control_zone"]["max_spin"] == 8
+    assert by_code["friendly_supply_zone"]["max_spin"] == 5
+    assert by_code["enemy_supply_zone"]["type"] == "forbidden"
+    output = Path(apply_semantic_forbidden_zones(source))
+    assert output != source
+    meta = yaml.safe_load(output.read_text(encoding="utf-8"))
+    with Image.open(meta["image"]) as mask, Image.open(source.parent / original["image"]) as base:
+        def cell(x, y):
+            ox, oy, _ = meta["origin"]
+            return int((x - ox) / meta["resolution"]), mask.height - 1 - int((y - oy) / meta["resolution"])
+        for x, y in ((1.425, 7.225), (6.30, 4.30)):
+            assert mask.getpixel(cell(x, y)) == base.getpixel(cell(x, y)) > 200
+        assert base.getpixel(cell(11.175, 1.375)) > 200
+        for x, y in ((11.175, 1.375), (9.83, 2.27), (12.27, 0.33)):
+            assert mask.getpixel(cell(x, y)) == 0
