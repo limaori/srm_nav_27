@@ -56,6 +56,7 @@ srm27_behavior_server:
       moving_speed: 2.5       # 前往目标点/巡航移动中的慢速小陀螺 (rad/s)
       arrived_speed: 7.0      # 到达目标点后的快速小陀螺 (rad/s)
       supply_speed: 0.0       # 补给区回血/补弹转速 (rad/s，改为不转)
+      return_home_speed: 5.0  # UL 返家、在己方补给区补血时保持的转速 (rad/s)
       evasion_speed: 8.0      # 掉血反制随机目标上限(rad/s)，支持热调
       evasion_min_speed: 3.0 # 随机目标下限(rad/s)，支持热调，须 <= evasion_speed
       evasion_duration_ms: 5000 # 掉血反制持续时间(ms)，热调后下次掉血生效

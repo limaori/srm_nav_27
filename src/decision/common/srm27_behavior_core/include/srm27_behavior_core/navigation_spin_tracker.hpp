@@ -41,6 +41,7 @@ struct NavigationSpinTracker
   double moving_speed = 2.5;
   double arrived_speed = 7.0;
   double supply_speed = 2.0;
+  double return_home_speed = 5.0;
   double evasion_speed = 8.0;
   double evasion_min_speed = 3.0;
   int evasion_duration_ms = 5000;
@@ -81,6 +82,7 @@ struct NavigationSpinTracker
     target->set("spin_moving_speed", moving_speed);
     target->set("spin_arrived_speed", arrived_speed);
     target->set("spin_supply_speed", supply_speed);
+    target->set("spin_return_home_speed", return_home_speed);
     target->set("spin_evasion_speed", evasion_speed);
     target->set("spin_evasion_duration_ms", evasion_duration_ms);
     if (has_active_goal) {

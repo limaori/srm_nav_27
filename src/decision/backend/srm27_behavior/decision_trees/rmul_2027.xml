@@ -47,7 +47,7 @@
       </Sequence>
       <Sequence name="返家与补给 5 rad/s">
         <ScriptCondition code="@ul_heading_home"/>
-        <PublishRotationCmd _successIf="@dry_run" spin_speed="5.0" spin_mode="RETURN_HOME" topic_name="rotation_cmd"/>
+        <PublishRotationCmd _successIf="@dry_run" spin_speed="{@spin_return_home_speed}" spin_mode="RETURN_HOME" topic_name="rotation_cmd"/>
       </Sequence>
       <Sequence name="中心驻守 8 rad/s">
         <!-- RFID 直接表示底盘已进入中央控制区。导航尚未结束时也立即升到 8 rad/s。 -->

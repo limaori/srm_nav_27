@@ -750,13 +750,15 @@ def test_hp_drop_random_spin_preserves_navigation_semantic_and_stop_gates(arena)
     a.game.game_progress = 4
     a.goal(*((4.5, -3.2) if a.league == 'ul' else (3.5, 0.)))
     time.sleep(.3)  # Establish the real HP-difference condition's baseline.
-    for name in ('spin.moving_speed', 'spin.arrived_speed', 'spin.supply_speed', 'spin.evasion_speed', 'spin.evasion_min_speed'):
+    for name in ('spin.moving_speed', 'spin.arrived_speed', 'spin.supply_speed', 'spin.return_home_speed',
+                 'spin.evasion_speed', 'spin.evasion_min_speed'):
         assert not a.set_parameters({name: -1.})
         assert not a.set_parameters({name: math.nan})
     assert not a.set_parameters({'spin.max_accel': 0.})
     assert not a.set_parameters({'spin.max_jerk': 20.})  # Read-only until restart.
     assert not a.set_parameters({'spin.evasion_min_speed': 9.0})
     assert not a.set_parameters({'spin.evasion_duration_ms': 0})
+    assert not a.set_parameters({'spin.return_home_speed': 0.0})
     assert a.set_parameters({'spin.evasion_min_speed': 3.0, 'spin.evasion_duration_ms': 5000})
     assert a.set_parameters({'spin.evasion_speed': 8.0})
     before = len(a.spin_requests)
@@ -1304,7 +1306,9 @@ def test_ul_auto_thresholds_and_hold(ul_auto, maximum):
     assert a.reports[-1]["spin_mode"] == "RETURN_HOME"
     a.x, a.y = 0., 0.
     a.succeed = True
-    wait_for(lambda: a.reports[-1]["spin_mode"] == "RETURN_HOME", "supply goal did not retain return spin")
+    wait_for(lambda: a.reports[-1]["finished"] and a.outputs and
+             abs(a.outputs[-1].angular.z - 5.0) < .1 and abs(a.outputs[-1].linear.x) < .01,
+             "stationary supply hold did not keep 5 rad/s")
     a.succeed = False
     a.status.current_hp = release - 1
     wait_for(lambda: a.reports[-1]["hp"] == release - 1, "missing heal feedback")
