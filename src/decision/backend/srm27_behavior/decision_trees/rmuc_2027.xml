@@ -141,7 +141,7 @@
               friendly_supply_zone_non_exchange="true"
               key_port="{@referee_rfidStatus}"/>
             <NavigationTransitionGate>
-              <SendNav2Goal waypoint_name="rmuc_supply" action_name="navigate_to_pose"/>
+              <NavigateThroughPoses waypoint_names="rmuc_supply" action_name="navigate_through_poses"/>
             </NavigationTransitionGate>
           </ReactiveFallback>
         </ReactiveSequence>
@@ -151,7 +151,7 @@
         <Script code="@decision_mode := 'shelter'; @decision_reason := 'supply_timeout'"/>
         <SubTree ID="Sub_RmucSupplyAndResupplyShelterSpin" _autoremap="true"/>
         <NavigationTransitionGate>
-          <SendNav2Goal waypoint_name="rmuc_base_defense" action_name="navigate_to_pose"/>
+          <NavigateThroughPoses waypoint_names="rmuc_base_defense" action_name="navigate_through_poses"/>
         </NavigationTransitionGate>
       </ReactiveSequence>
     </ReactiveFallback>
@@ -182,7 +182,7 @@
         topic_name="sentry/desired_posture"/>
       <SubTree ID="Sub_RmucBaseDefenseSpin" _autoremap="true"/>
       <NavigationTransitionGate>
-        <SendNav2Goal waypoint_name="rmuc_base_defense" action_name="navigate_to_pose"/>
+        <NavigateThroughPoses waypoint_names="rmuc_base_defense" action_name="navigate_through_poses"/>
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>
@@ -202,7 +202,7 @@
         topic_name="sentry/desired_posture"/>
       <SubTree ID="Sub_RmucHpDropDefenseSpin" _autoremap="true"/>
       <NavigationTransitionGate>
-        <SendNav2Goal waypoint_name="rmuc_hp_evasion" action_name="navigate_to_pose"/>
+        <NavigateThroughPoses waypoint_names="rmuc_hp_evasion" action_name="navigate_through_poses"/>
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>
@@ -227,7 +227,7 @@
           topic_name="sentry/desired_posture"/>
         <SubTree ID="Sub_RmucRestoreOutpostSpin" _autoremap="true"/>
         <NavigationTransitionGate>
-          <SendNav2Goal waypoint_name="rmuc_own_outpost_control" action_name="navigate_to_pose"/>
+          <NavigateThroughPoses waypoint_names="rmuc_own_outpost_control" action_name="navigate_through_poses"/>
         </NavigationTransitionGate>
       </ReactiveSequence>
     </ReactiveSequence>
@@ -260,7 +260,7 @@
           topic_name="sentry/desired_posture"/>
         <SubTree ID="Sub_RmucEndgameBasePressureSpin" _autoremap="true"/>
         <NavigationTransitionGate>
-          <SendNav2Goal waypoint_name="rmuc_enemy_base_control" action_name="navigate_to_pose"/>
+          <NavigateThroughPoses waypoint_names="rmuc_enemy_base_control" action_name="navigate_through_poses"/>
         </NavigationTransitionGate>
       </ReactiveSequence>
     </ReactiveSequence>
@@ -288,7 +288,7 @@
           topic_name="sentry/desired_posture"/>
         <SubTree ID="Sub_RmucCaptureOutpostSpin" _autoremap="true"/>
         <NavigationTransitionGate>
-          <SendNav2Goal waypoint_name="rmuc_enemy_outpost_control" action_name="navigate_to_pose"/>
+          <NavigateThroughPoses waypoint_names="rmuc_enemy_outpost_control" action_name="navigate_through_poses"/>
         </NavigationTransitionGate>
       </ReactiveSequence>
     </ReactiveSequence>
@@ -309,7 +309,7 @@
           topic_name="sentry/desired_posture"/>
         <SubTree ID="Sub_RmucHoldOutpostsSpin" _autoremap="true"/>
         <NavigationTransitionGate>
-          <SendNav2Goal waypoint_name="rmuc_enemy_outpost_control" action_name="navigate_to_pose"/>
+          <NavigateThroughPoses waypoint_names="rmuc_enemy_outpost_control" action_name="navigate_through_poses"/>
         </NavigationTransitionGate>
       </ReactiveSequence>
     </ReactiveSequence>
@@ -449,7 +449,7 @@
         topic_name="sentry/desired_posture"/>
       <SubTree ID="Sub_RmucDynamicAttackEngagementSpin" _autoremap="true"/>
       <NavigationTransitionGate>
-        <SendNav2Goal goal="{engage_attack_pose}" action_name="navigate_to_pose"/>
+        <NavigateThroughPoses goal="{engage_attack_pose}" action_name="navigate_through_poses"/>
       </NavigationTransitionGate>
     </ReactiveSequence>
   </BehaviorTree>

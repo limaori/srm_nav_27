@@ -35,8 +35,9 @@
                           center_gain_point="false"
                           friendly_fortress_gain_point="false"
                           key_port="{@referee_rfidStatus}"/>
-          <PubNav2Goal goal="0;0;0"
-                       topic_name="goal_pose"/>
+          <NavigationTransitionGate>
+            <NavigateThroughPoses goal="0;0;0" action_name="navigate_through_poses"/>
+          </NavigationTransitionGate>
         </Fallback>
       </ForceFailure>
     </Fallback>
@@ -51,8 +52,9 @@
                             duration="0.0"
                             topic_name="cmd_spin"/>
           <SubTree ID="check_robot_status"/>
-          <PubNav2Goal goal="4.65;-3.5;0"
-                       topic_name="goal_pose"/>
+          <NavigationTransitionGate>
+            <NavigateThroughPoses goal="4.65;-3.5;0" action_name="navigate_through_poses"/>
+          </NavigationTransitionGate>
         </ReactiveSequence>
       </ForceSuccess>
     </KeepRunningUntilFailure>

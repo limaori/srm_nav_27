@@ -147,13 +147,17 @@ class LaunchModelTests(unittest.TestCase):
         self.assertEqual(passage.find('.//PublishRotationCmd').get('spin_speed'), '0.0')
         self.assertEqual(passage.find('.//ControlPassage').get('inhibit_spin'), 'true')
 
-    def test_gimbal_test_durations_are_five_seconds_in_milliseconds(self):
+    def test_all_decisions_use_continuous_routes_and_leave_scanning_to_simulator(self):
         import xml.etree.ElementTree as ET
 
-        root = ET.parse(server.ROOT / 'src/decision/backend/srm27_behavior/decision_trees/dev_rm.xml').getroot()
-        for name in ('test_gimbal_velocity', 'test_gimbal_absolute'):
-            tree = root.find(f"BehaviorTree[@ID='{name}']")
-            self.assertEqual(tree[0].get('duration'), '5000')
+        trees = server.ROOT / 'src/decision/backend/srm27_behavior/decision_trees'
+        for path in trees.glob('*.xml'):
+            root = ET.parse(path).getroot()
+            for node in root.findall('.//BehaviorTree//*'):
+                self.assertNotIn(node.tag, ('NavigateToPose', 'PublishGimbalVelocity', 'PublishGimbalAbsolute'))
+                self.assertNotEqual(node.get('topic_name'), 'cmd_gimbal')
+                if node.tag == 'NavigateThroughPoses':
+                    self.assertEqual(node.get('action_name'), 'navigate_through_poses')
 
     def test_behavior_tree_ids_include_dev_tree_and_are_forwarded(self):
         trees = server.behavior_trees()
@@ -766,6 +770,32 @@ class WaypointTests(unittest.TestCase):
 
 @unittest.skipUnless(live, '先 source ROS 环境以检查采集器')
 class CollectorTests(unittest.TestCase):
+    def test_whole_route_status_tracks_goal_identity_and_ignores_older_actions(self):
+        from unittest.mock import Mock
+        collector = object.__new__(live.LiveCollector)
+        collector.prev_nav = None
+        collector.add_sample = Mock()
+        collector.add_event = Mock()
+
+        def status(t, number, state=2):
+            info = SimpleNamespace(stamp=SimpleNamespace(sec=t, nanosec=0),
+                                   goal_id=SimpleNamespace(uuid=[number] * 16))
+            return SimpleNamespace(goal_info=info, status=state)
+
+        def send(*items, action='navigate_through_poses'):
+            collector.handle_nav('nav', SimpleNamespace(status_list=items), action)
+
+        send()
+        send(status(4, 1))
+        send(status(4, 1))
+        send(status(5, 2), status(4, 1, 5))
+        send(status(3, 3, 4), action='navigate_to_pose')
+        send(status(5, 2, 4))
+        self.assertEqual(collector.add_event.call_count, 3)
+        self.assertEqual([c.args for c in collector.add_sample.call_args_list], [
+            ('nav', [state, 'navigate_through_poses', uid * 16])
+            for state, uid in [(2, '01'), (2, '02'), (4, '02')]])
+
     def test_gimbal_joint_feedback_and_rotation_are_collected(self):
         from unittest.mock import Mock
         collector = object.__new__(live.LiveCollector)

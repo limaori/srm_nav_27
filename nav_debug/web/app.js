@@ -153,6 +153,10 @@ function prepare(data) {
       ]),
     );
     mark('smooth', '收到平滑路径', 'plan_smoothed');
+    data.passage?.forEach(([ms, state], i) => {
+      if (state.phase !== (data.passage[i - 1]?.[1].phase ?? 0))
+        data.events.push([ms, '过洞阶段', passagePhaseName(state.phase), state.phase >= 4 ? 'warn' : 'info']);
+    });
     mark(
       'local',
       '收到 MINCO 轨迹',
@@ -165,7 +169,7 @@ function prepare(data) {
     if (speed?.length)
       data.events.push([speed[0][0], '首次观测到运动', signalName(data.measured, data) + ' > 0.1 m/s', 'ok']);
     data.nav?.forEach(([ms, code], i) => {
-      if (data.nav[i - 1]?.[1] !== code)
+      if (data.nav[i - 1]?.[1] !== code || data.nav[i - 1]?.[3] !== data.nav[i][3])
         data.events.push([ms, '导航动作', actions[code] || code, code > 4 ? 'warn' : 'info']);
     });
     data.loc?.forEach(([ms, state], i) => {
@@ -326,7 +330,7 @@ function setPage(target) {
   }
 }
 const liveDataKeys = [
-  'decision', 'decisionTree', 'robotIdentity', 'simIdentity', 'ulCars',
+  'passage', 'decision', 'decisionTree', 'robotIdentity', 'simIdentity', 'ulCars',
   ...['ref', 'sim'].flatMap(source => ['RobotStatus', 'RfidStatus', 'GameStatus', 'EventData', 'ProjectileAllowance']
     .map(name => source + name)),
   'plan',
@@ -392,6 +396,14 @@ function liveGridFromMap(map) {
 function normalizeDebugRecording(data, mode) {
   if (!data || data.kind !== 'srm27_nav_debug_recording' || data.version !== 1)
     throw Error('不是 SRM27 调试台录制包');
+  // 旧包只有决策黑板的转述。新包缺帧或断流时不能用决策默认值覆盖执行器。
+  if (!data.passage && data.decision?.length) {
+    data.passage = data.decision.filter(([, v]) => Number.isInteger(v?.passage_phase)).map(([ms, v]) =>
+      [ms, {phase: v.passage_phase, lane_index: v.passage_lane, committed: v.passage_committed,
+        under_beam: v.passage_under_beam, lower_gimbal_requested: v.passage_lower_gimbal,
+        chassis_ready: v.passage_chassis_ready}]);
+    data.passageFromDecision = data.passage.length > 0;
+  }
   for (const key of ['grid', 'costmap', 'globalGrid']) {
     if (!Array.isArray(data[key])) continue;
     data[key] = data[key]
@@ -1064,8 +1076,8 @@ function telemetry(text, name, mode) {
         e.pose_revision,
         e.estimator_failure_count,
       );
-    else if (e.event === 'status' && e.action === 'navigate_to_pose' && Number.isInteger(e.state))
-      add('nav', e.state);
+    else if (e.event === 'status' && ['navigate_to_pose', 'navigate_through_poses'].includes(e.action) && Number.isInteger(e.state))
+      add('nav', e.state, e.action, e.goal_id);
     else if (e.event === 'zlio_frame') add('matches', e.matches, +e.lidar_updated, e.epoch);
     else if (e.event === 'cloud' && Number.isFinite(e.points)) {
       const k = new Map([

@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "srm27_behavior_plugins/custom_types.hpp"
 #include "srm27_behavior_core/navigation_spin_tracker.hpp"
 #include "srm27_behavior_core/waypoint_utils.hpp"
 
@@ -50,17 +51,29 @@ bool NavigateThroughPosesAction::setGoal(Goal & goal)
   std::string frame_id = "map";
   std::string waypoint_file;
   std::string waypoint_group;
+  std::string waypoint_names;
   std::string waypoints_config = "params/waypoints.yaml";
   std::string goals_str;
 
   getInput("frame_id", frame_id);
   getInput("waypoint_file", waypoint_file);
   getInput("waypoint_group", waypoint_group);
+  getInput("waypoint_names", waypoint_names);
   getInput("waypoints_config", waypoints_config);
   getInput("goals", goals_str);
 
   std::vector<geometry_msgs::msg::PoseStamped> waypoints;
-  if (!waypoint_group.empty()) {
+  // Resolve a snapshot once per action. Later pose updates only affect a new
+  // mission (preemption or retry), never the route currently being followed.
+  if (!waypoint_names.empty()) {
+    for (const auto & name : BT::splitString(waypoint_names, '|')) {
+      auto & wp = waypoints.emplace_back();
+      if (!loadNamedWaypoint(waypoints_config, std::string(name), wp)) {
+        RCLCPP_ERROR(logger(), "Unknown route waypoint: %s", std::string(name).c_str());
+        return false;
+      }
+    }
+  } else if (!waypoint_group.empty()) {
     if (!loadNamedWaypointGroup(waypoints_config, waypoint_group, waypoints, frame_id)) {
       RCLCPP_ERROR(
         logger(), "NavigateThroughPoses: failed to load waypoint_group '%s' from '%s'",
@@ -74,12 +87,17 @@ bool NavigateThroughPosesAction::setGoal(Goal & goal)
         waypoint_file.c_str());
       return false;
     }
+  } else if (config().input_ports.count("goal")) {
+    auto pose = getInput<geometry_msgs::msg::PoseStamped>("goal");
+    if (!pose) { return false; }
+    waypoints.push_back(*pose);
   } else if (!parseInlineWaypoints(goals_str, waypoints, frame_id)) {
     RCLCPP_ERROR(
-      logger(), "NavigateThroughPoses: neither valid 'waypoint_group', 'waypoint_file' nor 'goals' provided");
+      logger(), "NavigateThroughPoses: no valid route provided");
     return false;
   }
 
+  if (waypoints.empty()) { return false; }
   const auto stamp = now();
   for (auto & wp : waypoints) {
     if (wp.header.frame_id.empty()) {
@@ -114,6 +132,7 @@ bool NavigateThroughPosesAction::setGoal(Goal & goal)
     }
   }
   goal.poses = std::move(waypoints);
+  config().blackboard->rootBlackboard()->set("nav_route", goal.poses);
   if (tracker && !goal.poses.empty()) {
     tracker->setNewGoal(goal.poses.back());
   }
@@ -167,6 +186,9 @@ BT::NodeStatus NavigateThroughPosesAction::onFailure(BT::ActionNodeErrorCode err
 BT::PortsList NavigateThroughPosesAction::providedPorts()
 {
   return providedBasicPorts({
+    BT::InputPort<std::string>(
+      "waypoint_names", "", "Ordered named poses separated by |; overrides goal"),
+    BT::InputPort<geometry_msgs::msg::PoseStamped>("goal", "One dynamic destination"),
     BT::InputPort<std::string>(
       "waypoint_group", "", "Named group in waypoints_config (params/waypoints.yaml)"),
     BT::InputPort<std::string>(

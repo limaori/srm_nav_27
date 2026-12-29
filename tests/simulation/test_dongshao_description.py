@@ -395,10 +395,13 @@ def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
          'gimbal_rate_arg': LaunchConfiguration('rate')})
     context = LaunchContext()
     for mode, rate, expected in [('passage', 'auto', 0), ('passage', '2.0', 0),
-                                 ('normal', 'auto', 2), ('normal', '1.5', 1.5)]:
+                                 ('normal', 'auto', -math.radians(150)), ('normal', '1.5', 1.5), ('normal', '0', 0)]:
         context.launch_configurations.update(robot_model='dongshao', dongshao_mode=mode,
                                              backend='False', yaw='spin', rate=rate)
-        assert float(expression.perform(context)) == expected
+        assert math.isclose(float(expression.perform(context)), expected)
+    for model in ('cos', 'legacy'):
+        context.launch_configurations.update(robot_model=model, dongshao_mode='normal', rate='auto')
+        assert float(expression.perform(context)) == -1.
 
 
 def test_runtime_yaw_feedback_sign_and_lidar_following():

@@ -28,6 +28,7 @@ function readBag(SQL, bytes, name, mode) {
     ...paths,
     ...velocities,
     ...diagnostics,
+    'passage/state': 'passage',
     'planning/minco_trajectory': 'trajectory',
     'backend_node/localization_state': 'loc',
     'backend_node/localization_pose': 'backendPose',
@@ -132,6 +133,13 @@ function readBag(SQL, bytes, name, mode) {
         });
       totalPoints += pts.length;
       add(key, pts, frame);
+    } else if (key === 'passage') {
+      take(8, 4); // builtin_interfaces/Time，没有 frame_id
+      add(key, {
+        phase: b(), lane_index: v.getInt32(take(4, 4), true), direction: v.getInt8(take(1)),
+        target_yaw: num(), distance_to_entry: num(), committed: !!b(), under_beam: !!b(),
+        lower_gimbal_requested: !!b(), chassis_ready: !!b(), blocked_lane: u(),
+      });
     } else if (type === 'tf2_msgs/msg/TFMessage') {
       for (let n = count(); n--; ) {
         const parent = header(),
@@ -273,6 +281,7 @@ function readBag(SQL, bytes, name, mode) {
         Object.keys(diagnostics).map((k) => [k, 'diagnostic_msgs/msg/DiagnosticArray']),
       ),
       'planning/minco_trajectory': 'srm27_minco_interfaces/msg/MincoTrajectory',
+      'passage/state': 'srm27_minco_interfaces/msg/PassageState',
       'backend_node/localization_state': 'std_msgs/msg/String',
       'backend_node/localization_pose': 'geometry_msgs/msg/PoseWithCovarianceStamped',
       'zlio_bridge/matches': 'std_msgs/msg/UInt32',
@@ -313,7 +322,7 @@ function readBag(SQL, bytes, name, mode) {
         n.split('/').filter(Boolean).length > 2
       )
         continue;
-      if (['odometry', 'plan', 'FollowPath/diagnostics'].includes(suffix))
+      if (['odometry', 'plan', 'FollowPath/diagnostics', 'passage/state'].includes(suffix))
         spaces.add(n.slice(0, -suffix.length));
       selected.set(id, [routes[suffix], type]);
     }

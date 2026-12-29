@@ -286,6 +286,46 @@ def crossing_cost(paths, tracks, measured, now):
     return cost
 
 
+def meeting_cost(paths, candidates, previous, tracks, measured, now, field, position):
+    """Clear a fast vehicle's lane early, even while MPC is steering across it."""
+    cost = np.zeros(len(paths))
+    for track, centre in zip(tracks, measured):
+        if track.hits < 3 or track.cruise < 1.5 or track.axis is None:
+            continue
+        # A correction back to the global route can be perpendicular to the
+        # oncoming vehicle. Orient its axis using the observation, not the MPC.
+        axis = track.axis if track.axis @ centre > 0. else -track.axis
+        ahead = centre @ axis
+        closing = -track.velocity @ axis
+        if not .25 < ahead < 4.6 or closing < -.5:
+            continue
+        normal = np.array([-axis[1], axis[0]])
+        lateral = -centre @ normal
+        if abs(lateral) >= 1.25:
+            continue
+        # During braking allow a short acceleration back to cruising speed.
+        # Do not let a distant vehicle at rest prevent normal progress.
+        if ahead > 1.20 * track.cruise + .55 and closing < .7:
+            continue
+        # Prefer the near side and preserve an existing sidestep. On the
+        # axis, discard a pinched side before the chassis gets trapped there.
+        side = lateral
+        if abs(lateral) < .36:
+            side += .28 * (previous @ normal)
+            encounter = position - lateral * normal + axis * min(.80, ahead * .25)
+            room = field.clearance(encounter + np.array([-1., 1.])[:, None] * normal)
+            if room.min() < .53 and room.max() > .70:
+                side = room[1] - room[0]
+        distance = lateral + paths @ normal
+        gap = np.abs(distance) if abs(side) < .06 else np.sign(side) * distance
+        # Leave enough speed in reserve to steer away if the car turns.
+        forward = np.maximum(0., candidates @ axis - 1.65)
+        deficit = np.maximum(0., 1.10 - gap[:, 5:])
+        risk = 13. * deficit.mean(axis=1) + 3. * forward * max(0., 1. - abs(lateral))
+        cost = np.maximum(cost, track.confidence(now) * risk)
+    return cost
+
+
 def protect(command, position, tracks, field, now, velocity, previous, *,
             scan_stamp=None, sources=None, yield_on_turn=False):
     """Steer at MINCO speed. The optional detour guard can also slow or stop."""
@@ -326,7 +366,10 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
                np.maximum(1.28, check_radius)) and
             np.all(np.linalg.norm(nominal[:, None, :] - measured, axis=-1) > check_radius) and
             turn_risk(nominal[None, :], nearby, measured, now)[0] == 0. and
-            (not yield_on_turn or crossing_cost(nominal[None, :], nearby, measured, now)[0] == 0.)):
+            (not yield_on_turn or (
+                crossing_cost(nominal[None, :], nearby, measured, now)[0] == 0. and
+                meeting_cost(nominal[None, :], command[None, :], previous, nearby,
+                             measured, now, field, position)[0] == 0.))):
         return command
 
     # Default candidates preserve arrival ramps and the configured speed cap.
@@ -379,6 +422,7 @@ def protect(command, position, tracks, field, now, velocity, previous, *,
     cost += 1.4 * turn_risk(paths, nearby, measured, now)
     if yield_on_turn:
         cost += crossing_cost(paths, nearby, measured, now)
+        cost += meeting_cost(paths, candidates, previous, nearby, measured, now, field, position)
     if np.any(unseen):
         # A car can reverse while occluded. Bound the soft uncertainty
         # around the stopping and coasting hypotheses, then fade it with

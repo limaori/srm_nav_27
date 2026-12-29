@@ -574,8 +574,10 @@ function deskCharts() {
       const keys = i === 3 && d.rotation ? ['rotation', ...sources] : sources;
       plot(plots, name, keys.map(k => series(k, signalName(k), r => r[i])));
     }
-    plot(plots, '云台相对底盘角速度 · rad/s', [
-      series('gimbalCommand', '云台执行指令'), series('gimbalRate', '关节实测'),
+    plot(plots, '大 yaw 角速度 · °/s', [
+      series('gimbalCommand', '扫头指令', r => deg(r[1])),
+      series('truthVel', '对地实测', r => r[5]?.endsWith('gimbal_yaw') ? deg(r[3]) : NaN),
+      series('gimbalRate', '相对底盘', r => deg(r[1])),
     ]);
     plot(plots, '云台相对底盘角度 · °', [series('joint', '大 yaw', r => deg(r[1]))]);
     for (const spec of resourceWaves()) plotWave(plots, spec);
@@ -596,6 +598,12 @@ function gapClearanceRow() {
       stale ? '等待重新读取运行参数' : gap?.reason || '等待当前栈运行参数',
     'gapClearance', '运行参数 · 只读采集', 'minco'];
 }
+function passageLane(index) {
+  return Number.isInteger(index) && index >= 0 ? '通道 ' + (index + 1) : '';
+}
+function passageDirection(direction) {
+  return direction === 1 ? '正向' : direction === -1 ? '反向' : '';
+}
 function moduleRows() {
   const out = [];
   if (d.live) out.push(gapClearanceRow());
@@ -606,9 +614,9 @@ function moduleRows() {
       late = limit && age > limit;
     out.push([
       title,
-      off ? (d[k] ? '等待' : d.live ? '未接收' : '未录制') : late ? '陈旧' : state,
+      off ? (d[k]?.length ? '等待' : d.live ? '未接收' : '未录制') : late ? '陈旧' : state,
       off ? 'idle' : late ? 'warn' : cl,
-      off ? (d[k] ? '等待首帧' : d.live ? '当前无此话题' : '包中无此话题') : late ? `${age} ms 前` : desc,
+      off ? (d[k]?.length ? '等待首帧' : d.live ? '当前无此话题' : '包中无此话题') : late ? `${age} ms 前` : desc,
       k,
       topic,
       tool,
@@ -630,10 +638,22 @@ function moduleRows() {
       '任务 / Nav2',
       state || '未知',
       `Action · ${state}`,
-      'navigate_to_pose/_action/status',
+      a?.[2] ? a[2] + '/_action/status' : 'navigate_through_poses / navigate_to_pose · _action/status',
       'data',
       a?.[1] > 4 ? 'warn' : 'info',
     );
+  const passage = sample('passage')?.[1];
+  const phase = passage?.phase;
+  const guard = phase === 0 && passage?.under_beam;
+  const summary = [
+    d.passageFromDecision && '决策转述',
+    passageLane(passage?.lane_index), passageDirection(passage?.direction),
+    passage?.under_beam ? '梁下' : passage?.committed ? '已锁定' : '',
+  ].filter(Boolean).join(' · ');
+  row('passage', '过洞行为', guard ? '梁下保护' : passagePhaseName(phase),
+    summary || (phase === 0 ? '未接管' : 'passage/state'),
+    d.passageFromDecision ? 'decision/status · 旧录制转述' : 'passage/state', 'data',
+    guard ? 'warn' : ['idle', 'info', 'info', 'ok', 'warn', 'err'][phase] || 'warn', 600);
   if (d.imu)
     row('imu', 'IMU', '有帧', `ωz ${fmt(sample('imu')?.[1])} rad/s`, 'livox/imu', 'yaw', 'ok', 180);
   if (!d.live && (d.matches || mode === 'real'))
@@ -878,6 +898,21 @@ function openDetail(i) {
           lengthOf(v[1]),
         ),
       ];
+    } else if (key === 'passage') {
+      const s = r[1];
+      const flag = value => value == null ? '—' : value ? '是' : '否';
+      if (t - r[0] > 600) html += note('状态已陈旧，以下为最后收到的过洞数据。');
+      details.push(
+        ['阶段', passagePhaseName(s.phase) + ' (' + s.phase + ')'],
+        ['通道', passageLane(s.lane_index) || '—'],
+        ['通行方向', passageDirection(s.direction) || '—'],
+        ['距入口', s.phase !== 0 && Number.isFinite(s.distance_to_entry) ? fmt(s.distance_to_entry) + ' m' : '—'],
+        ['目标航向', Number.isFinite(s.target_yaw) ? fmt(deg(s.target_yaw), 1) + '°' : '—'],
+        ['过洞锁定', flag(s.committed)], ['梁下保护', flag(s.under_beam)],
+        ['云台压低请求', flag(s.lower_gimbal_requested)], ['底盘就绪', flag(s.chassis_ready)],
+      );
+      if (s.phase === 5) details.push(['受阻通道', passageLane(s.blocked_lane) || '—']);
+      graph = [series(key, '过洞阶段 · 0 空闲 / 1 预瞄 / 2 对齐 / 3 穿越 / 4 退回 / 5 受阻', v => v[1].phase)];
     } else if (key === 'mpc' || key === 'planner') {
       const field = key === 'mpc' ? 'total_control_time_ms' : 'planning_time_ms';
       graph = [series(key, '诊断耗时 · ms', (v) => +v[1][field])];

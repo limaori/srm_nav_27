@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>SRM 27 · 导航调试台 v1.4 正式版</title>
+    <title>SRM 27 · 导航调试台 v2.0 正式版</title>
     <link rel="stylesheet" href="ui.css" />
     <link rel="stylesheet" href="decision.css" />
   </head>
@@ -20,7 +20,7 @@
           >
             <path d="M4 31 17 4 32 31 18 24Z" />
             <circle cx="18" cy="17" r="1.5" /></svg
-          >SRM 27 <span>导航调试台</span><small class="release" title="v1.4 正式版">v1.4</small>
+          >SRM 27 <span>导航调试台</span><small class="release" title="v2.0 正式版">v2.0</small>
         </div>
         <nav>
           <button class="on" id="pageDesk" data-page="desk">回放工作台</button><button data-page="decision">决策测试台</button><button data-page="tools">调试工具</button
@@ -129,13 +129,19 @@
                 </g>
                 <g transform="translate(0 258) scale(30 -30)">
                   <polyline id="dcTrail" fill="none" stroke="#068977" stroke-width=".075"/>
+                  <polyline id="dcGlobal" fill="none" stroke="#d6791e" stroke-width=".12" stroke-linejoin="round"/>
                   <polyline id="dcPlan" fill="none" stroke="#8951cd" stroke-width=".095" stroke-dasharray=".16 .10"/>
+                  <g id="dcVia"></g>
                   <g id="dcCars"></g>
                   <circle id="dcTarget" r=".25" fill="none" stroke="#cf7624" stroke-width=".075"/>
                   <circle id="dcRobot" r=".18" fill="#135fd2" stroke="white" stroke-width=".055"/>
                 </g>
               </svg>
-              <small>蓝点为仿真真值，橙圈为目标。绿线为已走轨迹，紫色虚线为本段规划。</small>
+              <div class="dc-map-key">
+                <span>全局前端</span><span>平滑规划</span><span>已走轨迹</span>
+              </div>
+              <small>蓝点为仿真真值，数字为途经点，橙圈为终点。</small>
+              <div id="dcRoutePoints"></div>
               <div id="dcContacts" hidden></div>
             </section>
           </div>

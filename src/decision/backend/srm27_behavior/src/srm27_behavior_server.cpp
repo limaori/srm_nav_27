@@ -68,8 +68,8 @@ void SentryBehaviorServer::initBlackboardDefaults()
   bb->set("ul_returning", false);
   bb->set("ul_heading_home", false);
   bb->set("ul_home_goal", false);
-  bb->set("ul_intermediate", false);
-  bb->set("ul_cross_needed", false);
+  bb->set("ul_outbound", std::string("rmul_center"));
+  bb->set("ul_inbound", std::string("rmul_supply"));
   bb->set("ul_bypass_sector", 0);
   bb->set("ul_contest_neutral", true);
   bb->set("ul_contest_hp_min", 250);
@@ -320,11 +320,13 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
       throw std::invalid_argument("Calibrate rmul_supply and " + via + " in the map frame");
     }
   }
-  bb->set("ul_via_name", has_ul_via_ ? via : std::string{});
   if (route == "bypass") {
     const bool west = loadNamedWaypoint(file, "rmul_bypass_west", bypass_west_);
     const bool east = loadNamedWaypoint(file, "rmul_bypass_east", bypass_east_);
-    if (west || east) {
+    geometry_msgs::msg::PoseStamped mid;
+    const bool middle = loadNamedWaypoint(file, "rmul_bypass_middle", mid);
+    if (middle) { bypass_middle_ = mid; }
+    if (west || east || middle) {
       if (!west || !east || bypass_west_.header.frame_id != map_frame_ ||
         bypass_east_.header.frame_id != map_frame_ ||
         std::hypot(bypass_west_.pose.position.x - bypass_east_.pose.position.x,
@@ -333,6 +335,18 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
         throw std::invalid_argument("Calibrate both bypass corners at least 1 m apart in the map frame");
       }
       has_bypass_corners_ = true;
+      if (middle) {
+        const auto & w = bypass_west_.pose.position;
+        const auto & e = bypass_east_.pose.position;
+        const auto & m = mid.pose.position;
+        const double dx = e.x - w.x, dy = e.y - w.y;
+        const double length = std::hypot(dx, dy);
+        const double along = ((m.x - w.x) * dx + (m.y - w.y) * dy) / length;
+        if (mid.header.frame_id != map_frame_ || along <= 0.45 || along >= length - 0.45) {
+          throw std::invalid_argument("Calibrate rmul_bypass_middle between both corners");
+        }
+        bypass_mid_along_ = along;
+      }
     }
   }
   declare_scoped_param("ul.contest_neutral", "ul_contest_neutral", true);
@@ -426,7 +440,7 @@ void SentryBehaviorServer::initNavActionStatus()
   bb->set("nav_action_active", false);
   bb->set("nav_action_arrived", false);
 
-  // 外部（RViz / CLI / 其他节点）下发的 Nav2 目标不会经过本树的 SendNav2Goal，
+  // 外部（RViz / CLI / 其他节点）下发的 Nav2 目标不会经过本树的 NavigateThroughPoses，
   // 因此直接跟踪 action 状态，供 test_chassis_spin 这类“只看导航状态”的测试树使用。
   subscriptions_.push_back(node()->create_subscription<action_msgs::msg::GoalStatusArray>(
     action_name + "/_action/status", rclcpp::QoS(1).transient_local(),
@@ -649,7 +663,6 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
        << ",\"route\":" << std::quoted(bb->get<std::string>("ul_route"))
        << ",\"bypass_sector\":" << bb->get<int>("ul_bypass_sector")
        << ",\"returning\":" << bb->get<bool>("ul_returning")
-       << ",\"via_exit\":" << (bb->get<bool>("ul_intermediate") && !bb->get<bool>("ul_heading_home"))
        << ",\"max_hp\":" << bb->get<int>("max_hp")
        << ",\"robot_id\":" << bb->get<int>("robot_id")
        << ",\"chassis_enabled\":" << bb->get<bool>("chassis_enabled")
@@ -671,6 +684,15 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
     json << ",\"spin_mode\":" << std::quoted(gated ? "MATCH_STOP" : spin_tracker_->last_spin_mode)
          << ",\"wz\":" << (gated ? 0.0 : spin_tracker_->last_cmd_wz);
     if (spin_tracker_->has_active_goal) {
+      std::vector<geometry_msgs::msg::PoseStamped> route;
+      if (bb->get("nav_route", route) && !route.empty()) {
+        json << ",\"waypoints\":[";
+        for (size_t i = 0; i < route.size(); ++i) {
+          const auto & pos = route[i].pose.position;
+          json << (i ? ",[" : "[") << pos.x << "," << pos.y << "]";
+        }
+        json << "]";
+      }
       auto & p = spin_tracker_->active_goal.pose.position;
       json << ",\"goal\":[" << p.x << "," << p.y << "]";
     }

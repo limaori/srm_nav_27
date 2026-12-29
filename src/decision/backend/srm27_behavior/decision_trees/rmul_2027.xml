@@ -21,66 +21,16 @@
                 code="@ul_returning &amp;&amp; (@ul_heading_home || (!@passage_committed &amp;&amp; !@passage_under_beam))"/>
               <Script code="@ul_heading_home := true; @decision_mode := 'recover'; @decision_reason := 'low_hp_or_revive'"/>
               <SubTree ID="Sub_UlSpin" _autoremap="true"/>
-              <ReactiveFallback name="补给区驻留">
-                <!-- 绕行从南侧车道入区，读卡后继续靠向区内停车点，避免原地堵在入口。 -->
-                <ScriptCondition name="出洞已激活己方补给卡" code="@ul_route == 'passage' &amp;&amp; @rfid_supply &amp;&amp; !@passage_committed &amp;&amp; !@passage_under_beam"/>
-                <Sequence name="选择返程">
-                  <!-- 只在接到新任务时选择转角。经过转角时不打断正在执行的目标。 -->
-                  <Sequence name="绕行返回家侧" _skipIf="@ul_bypass_sector &lt; 2">
-                    <NavigationTransitionGate name="绕行中央侧转角" hold_success="false"
-                                              _skipIf="@ul_bypass_sector != 3">
-                      <SendNav2Goal waypoint_name="rmul_bypass_east" action_name="navigate_to_pose"/>
-                    </NavigationTransitionGate>
-                    <NavigationTransitionGate name="绕行家侧转角" hold_success="false">
-                      <SendNav2Goal waypoint_name="rmul_bypass_west" action_name="navigate_to_pose"/>
-                    </NavigationTransitionGate>
-                  </Sequence>
-                  <Fallback name="选择补给区入口">
-                    <ScriptCondition name="无需途经点或已在家侧" code="@ul_via_name == '' || @ul_cross_needed"/>
-                    <NavigationTransitionGate name="先到返程途经点" hold_success="false">
-                      <SendNav2Goal waypoint_name="{@ul_via_name}" action_name="navigate_to_pose"/>
-                    </NavigationTransitionGate>
-                  </Fallback>
-                  <NavigationTransitionGate name="返回己方补给区">
-                    <SendNav2Goal waypoint_name="rmul_supply" action_name="navigate_to_pose"/>
-                  </NavigationTransitionGate>
-                </Sequence>
-              </ReactiveFallback>
+              <NavigationTransitionGate name="整程返家，补给驻留">
+                <NavigateThroughPoses waypoint_names="{@ul_inbound}" action_name="navigate_through_poses"/>
+              </NavigationTransitionGate>
             </ReactiveSequence>
             <ReactiveSequence name="前往中央控制区">
               <Script code="@ul_heading_home := false; @decision_mode := 'control'; @decision_reason := 'ul_continuous_control'"/>
               <SubTree ID="Sub_UlSpin" _autoremap="true"/>
-              <Sequence name="选路与驻守">
-                <Fallback name="选择去程">
-                  <ScriptCondition name="绕行或已在中央一侧" code="!@ul_cross_needed"/>
-                  <Sequence name="经己方洞或绕行途经点">
-                    <Script code="@ul_intermediate := true"/>
-                    <Fallback name="先到家侧洞口，避免出生点直接绕行">
-                      <ScriptCondition name="全程绕行或已在补给区" code="@ul_route != 'passage' || @rfid_supply"/>
-                      <NavigationTransitionGate name="接近己方洞口" hold_success="false">
-                        <SendNav2Goal waypoint_name="rmul_supply" action_name="navigate_to_pose"/>
-                      </NavigationTransitionGate>
-                    </Fallback>
-                    <NavigationTransitionGate hold_success="false">
-                      <SendNav2Goal waypoint_name="{@ul_via_name}" action_name="navigate_to_pose"/>
-                    </NavigationTransitionGate>
-                  </Sequence>
-                </Fallback>
-                <Sequence name="绕行前往中央" _skipIf="@ul_bypass_sector == 0 || @ul_bypass_sector == 3">
-                  <Script code="@ul_intermediate := true"/>
-                  <NavigationTransitionGate name="绕行家侧转角" hold_success="false"
-                                            _skipIf="@ul_bypass_sector != 1">
-                    <SendNav2Goal waypoint_name="rmul_bypass_west" action_name="navigate_to_pose"/>
-                  </NavigationTransitionGate>
-                  <NavigationTransitionGate name="绕行中央侧转角" hold_success="false">
-                    <SendNav2Goal waypoint_name="rmul_bypass_east" action_name="navigate_to_pose"/>
-                  </NavigationTransitionGate>
-                </Sequence>
-                <Script code="@ul_intermediate := false"/>
-                <NavigationTransitionGate name="中心驻守，漂离重发" hold_radius="{@ul_hold_radius}">
-                  <SendNav2Goal waypoint_name="rmul_center" action_name="navigate_to_pose"/>
-                </NavigationTransitionGate>
-              </Sequence>
+              <NavigationTransitionGate name="整程出家，中心驻守，漂离重发" hold_radius="{@ul_hold_radius}">
+                <NavigateThroughPoses waypoint_names="{@ul_outbound}" action_name="navigate_through_poses"/>
+              </NavigationTransitionGate>
             </ReactiveSequence>
           </ReactiveFallback>
         </ReactiveSequence>
@@ -96,11 +46,11 @@
         <PublishRotationCmd _successIf="@dry_run" spin_speed="0.0" spin_mode="PASSAGE_ALIGN" topic_name="rotation_cmd"/>
       </Sequence>
       <Sequence name="补给停转">
-        <ScriptCondition code="@ul_heading_home &amp;&amp; ((@ul_route == 'passage' &amp;&amp; @rfid_supply) || (@nav_goal_finished &amp;&amp; @nav_arrived &amp;&amp; @ul_home_goal))"/>
+        <ScriptCondition code="@ul_heading_home &amp;&amp; @nav_goal_finished &amp;&amp; @nav_arrived &amp;&amp; @ul_home_goal"/>
         <PublishRotationCmd _successIf="@dry_run" spin_speed="0.0" spin_mode="SUPPLY_HOLD" topic_name="rotation_cmd"/>
       </Sequence>
       <Sequence name="中心驻守 8 rad/s">
-        <ScriptCondition code="!@ul_heading_home &amp;&amp; !@ul_intermediate &amp;&amp; !@ul_home_goal
+        <ScriptCondition code="!@ul_heading_home &amp;&amp; !@ul_home_goal
                            &amp;&amp; @nav_goal_finished &amp;&amp; @nav_arrived &amp;&amp; @dist_to_goal &lt;= @ul_hold_radius"/>
         <PublishRotationCmd _successIf="@dry_run" spin_speed="8.0" spin_mode="ARRIVED_FAST" topic_name="rotation_cmd"/>
       </Sequence>

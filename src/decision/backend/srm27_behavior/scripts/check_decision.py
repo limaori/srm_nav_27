@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 import rclpy
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import NavigateThroughPoses
 from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -27,7 +27,7 @@ def main():
     received = []
     node.create_subscription(String, 'decision/status', lambda msg: received.append(
         (time.monotonic(), json.loads(msg.data))), 1)
-    nav = ActionClient(node, NavigateToPose, 'navigate_to_pose')
+    nav = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
     client = node.create_client(GetParameters, 'srm_cmd_mux/get_parameters')
     future = None
     deadline = time.monotonic() + args.seconds

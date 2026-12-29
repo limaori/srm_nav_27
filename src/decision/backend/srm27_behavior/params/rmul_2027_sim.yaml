@@ -1,13 +1,12 @@
-# RMUL 2027 红方，官方图 3-5 的内场原点在本地图 (0.30, 0.30)。
-# 西侧补给区与东侧出口构成己方洞的方向轴。实车必须独立标定。
+# RMUL 2027 红方仿真。实车需按己方坐标系独立标定。
 frame_id: map
 named_waypoints:
-  rmul_supply: {x: 1.78, y: 7.74, yaw: 0.0}
-  # 从西侧进出补给区，避免斜穿区外车道。实车未标这个点时直接导航。
-  rmul_bypass_approach: {x: 0.95, y: 4.40, yaw: 0.0}
-  rmul_passage_exit: {x: 5.75, y: 7.49, yaw: 0.0}
-  # 控制区西侧，避开中路巡航线，距离西边界仍有 0.80 m。
-  rmul_center: {x: 5.60, y: 4.30, yaw: 0.0}
-  # 绕行转角沿障碍物南缘布置。先列家侧，再列中央侧，返程按相反顺序走。
-  rmul_bypass_west: {x: 2.26, y: 2.89, yaw: 0.0}
-  rmul_bypass_east: {x: 5.43, y: 2.89, yaw: 0.0}
+  # 同一洞轴 y=7.76。家侧点也用于从出生点接近洞口。
+  rmul_supply: {x: 1.65, y: 7.76, yaw: 0.0}
+  rmul_passage_exit: {x: 6.10, y: 7.76, yaw: 0.0}
+  rmul_center: {x: 6.30, y: 4.30, yaw: 0.0}
+  # 南侧绕行通道途经点沿静态地图自由区中线布置；不改全局规划器。
+  rmul_bypass_approach: {x: 1.50, y: 4.40, yaw: 0.0}
+  rmul_bypass_west: {x: 1.60, y: 1.85, yaw: 0.0}
+  rmul_bypass_middle: {x: 4.40, y: 1.85, yaw: 0.0}
+  rmul_bypass_east: {x: 6.25, y: 1.85, yaw: 0.0}

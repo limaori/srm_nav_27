@@ -59,8 +59,8 @@
 #   ./scripts/bringup/start_sim_nav.sh -m rmuc_2027                     # 使用同目录的 2027 配套场景（rmul_2027 同理）
 #   ./scripts/bringup/start_sim_nav.sh --truth-odom -w srm_empty         # 空场用真值里程计
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin                   # 底盘小陀螺 2.0 rad/s (mux 消费)
-#   ./scripts/bringup/start_sim_nav.sh --gimbal-spin                    # 云台自转 -1.0 rad/s (底盘不转)
-#   ./scripts/bringup/start_sim_nav.sh --chassis-spin --gimbal-spin     # 两个一起: 底盘 2.0 + 云台 -1.0
+#   ./scripts/bringup/start_sim_nav.sh --gimbal-spin                    # 云台匀速扫头（常态洞哨顺时针 150°/s）
+#   ./scripts/bringup/start_sim_nav.sh --chassis-spin --gimbal-spin     # 底盘 2.0 rad/s + 云台默认转速
 #   ./scripts/bringup/start_sim_nav.sh --chassis-spin 3.0 --gimbal-spin 1.5   # 自己给转速
 #   ./scripts/bringup/start_sim_nav.sh --behavior rmul_2027               # 同时起决策行为树
 #   ./scripts/bringup/start_sim_nav.sh --test-behavior                    # 测试树启动后持续请求 -1 rad/s，到点/无目标也保持
@@ -127,12 +127,9 @@
 #                                   脚本在导航栈就绪后自动调 scripts/manual/spin_control.sh on；
 #                                   停转: scripts/manual/spin_control.sh off（停发 0.25 s 即停）。
 #       --no-chassis-spin           等价于 --chassis-spin 0 (显式关掉, 覆盖环境变量)。
-#       --gimbal-spin [rad/s]       云台自转角速度: 给了就让云台连同其上的雷达恒速自转,
-#                                   不给数值时**默认 -1.0 rad/s**(负值=反向)。
-#                                   **不加这个参数 = 云台不转**(旧版"默认 2.0 一直转"已取消)。
-#                                   由仿真器 SrmVelocitySystem 直接施加, 不经 ROS 话题。
-#                                   也可用环境变量 GIMBAL_SPIN_WZ 覆盖。
-#       --no-gimbal-spin            锁定云台，覆盖全链默认的 -1.0 rad/s。
+#       --gimbal-spin [rad/s]       指定大 yaw 匀速扫头，常态洞哨默认对地 -150°/s。
+#                                   LIO 就绪后单向连续转动，过洞时姿态伺服优先。
+#       --no-gimbal-spin            关闭扫头（常态洞哨对地稳向）。
 #       (--wz-source / --fakeyaw / --no-fakeyaw 已删除:
 #        2026-11-12 云台系后 wz 归决策层, 导航只出平移)
 #       --verify-spin       一步验证小陀螺导航: 强制无头 (--no-rviz --no-gui, direct 模式),
@@ -262,12 +259,9 @@ CHASSIS_SPIN_DEFAULT="2.0"                     # --chassis-spin 不带数值时�
 # Nav2 就绪后再下发自转请求，等多久（秒）。等不到也照常启动发布器，只是先告警。
 CHASSIS_SPIN_READY_TIMEOUT="${CHASSIS_SPIN_READY_TIMEOUT:-120}"
 
-# 云台自转角速度 (rad/s)：留空 = 不自转；--gimbal-spin 不带数值时用 -1.0（负值 = 反向）。
-# 由仿真器 SrmVelocitySystem 直接施加，不经 ROS 话题/桥接。
+# 仿真模拟下位机扫头。LIO 模式由独立门控等待初始化完成。
+# 空值在车模解析后取默认值，显式指定的 0 必须保留。
 GIMBAL_SPIN_WZ="${GIMBAL_SPIN_WZ:-}"
-if [ -n "$GIMBAL_SPIN_WZ" ]; then GIMBAL_SPIN_GIVEN=1; fi
-GIMBAL_SPIN_GIVEN="${GIMBAL_SPIN_GIVEN:-0}"    # 1 = 用户显式指定过（含环境变量）
-GIMBAL_SPIN_DEFAULT="-1.0"                     # --gimbal-spin 不带数值时的转速
 
 # 自定义 RViz 配置（留空 = 用包内 rviz/nav2_default_view.rviz；--rviz-config 覆盖）
 RVIZ_CONFIG="${RVIZ_CONFIG:-}"
@@ -343,7 +337,6 @@ while [ $# -gt 0 ]; do
                   MAP_FILE="rmul_2027"
                   ROBOT_MODEL="dongshao"
                   DONGSHAO_MODE="passage"
-                  GIMBAL_SPIN_GIVEN=1
                   GIMBAL_SPIN_WZ="0"
                   echo "[预设] UL 2027 完整形态过洞：dongshao/passage + rmul_2027" >&2
                   shift ;;
@@ -405,13 +398,12 @@ while [ $# -gt 0 ]; do
                   fi ;;
     --no-chassis-spin) CHASSIS_SPIN_WZ="0"; CHASSIS_SPIN_GIVEN=1; shift ;;
     --gimbal-spin)
-                  GIMBAL_SPIN_GIVEN=1
                   if [ $# -ge 2 ] && is_spin_rate "$2"; then
                     GIMBAL_SPIN_WZ="$2"; shift 2
                   else
-                    GIMBAL_SPIN_WZ="$GIMBAL_SPIN_DEFAULT"; shift
+                    GIMBAL_SPIN_WZ=""; shift
                   fi ;;
-    --no-gimbal-spin) GIMBAL_SPIN_WZ="0"; GIMBAL_SPIN_GIVEN=1; shift ;;
+    --no-gimbal-spin) GIMBAL_SPIN_WZ="0"; shift ;;
     --behavior)   BEHAVIOR_TREE="${2:?--behavior 需要行为树名 (如 rmul_2027 / rmuc_2027)}"
                   BEHAVIOR_TEST=0; shift 2 ;;
     --test-behavior)
@@ -487,51 +479,32 @@ case "$YAW_MODE" in
   *) echo "[错误] --yaw-mode 只支持 auto / xy_only / spin / se2" >&2; exit 2 ;;
 esac
 
-# RMUL / RMUC 动态避障测试树单独接管底盘，云台按对地角速度反转。
+# 常态洞哨由仿真插件补偿底盘自转，过洞姿态伺服可临时接管关节。
 GIMBAL_WORLD_RATE=false
-UL_SUPPLY_SCAN=false
-UL_BYPASS_VIEW=false
-# UL 默认云台对地稳向。仿真电机补偿底盘自转与稳态轮摩擦，洞内让姿态伺服接管。
-if [[ "$BEHAVIOR_TREE" = rmul_2027 && "$ROBOT_MODEL" = dongshao ]]; then
+if [[ "$SRM27_ROBOT_MODEL" == dongshao && "$SRM27_DONGSHAO_MODE" == normal ]]; then
   GIMBAL_WORLD_RATE=true
-  if [ "$GIMBAL_SPIN_GIVEN" != 1 ]; then
-    GIMBAL_SPIN_WZ=0.0
-    GIMBAL_SPIN_GIVEN=1
-    if [[ "$UL_SIM_REFEREE" = true && "$UL_ROUTE" = passage ]]; then
-      UL_SUPPLY_SCAN=true
-    elif [[ "$UL_SIM_REFEREE" = true && "$DYNAMIC_OBSTACLES" = true && "$UL_ROUTE" = bypass ]]; then
-      UL_BYPASS_VIEW=true
-    fi
-  fi
+  # 顺时针 150°/s，Gazebo 根据底盘实测角速度补偿大 yaw 关节。
+  GIMBAL_SPIN_WZ="${GIMBAL_SPIN_WZ:--2.6179938779914944}"
+elif [[ "$BEHAVIOR_TREE" == test_rmul_avoidance ]]; then
+  echo "[错误] 动态避障测试树需要常态洞哨" >&2
+  exit 2
 fi
-if [ "$BEHAVIOR_TREE" = "test_rmul_avoidance" ]; then
-  if [ "$ROBOT_MODEL" != "dongshao" ] || [ "$DONGSHAO_MODE" != "normal" ]; then
-    echo "[错误] 动态避障测试树需要常态洞哨" >&2
-    exit 2
-  fi
-  GIMBAL_WORLD_RATE=true
-  GIMBAL_SPIN_WZ="-2.617993878"
-  GIMBAL_SPIN_GIVEN=1
+if [[ "$SRM27_ROBOT_MODEL" == dongshao && "$SRM27_DONGSHAO_MODE" == passage ]]; then
+  GIMBAL_SPIN_WZ="0"
 fi
+GIMBAL_SPIN_WZ="${GIMBAL_SPIN_WZ:--1.0}"
 if [ "$DYNAMIC_OBSTACLES" = true ]; then
   export SRM27_OBSTACLE_LOG_DIR="${SRM27_OBSTACLE_LOG_DIR:-$WS_DIR/.sim_run/obstacles}"
 fi
 
 # ---------- 底盘 / 云台自转 ----------
-# 默认全链的云台转速在定位模式解析后设置。
 # 显式给参数但不带数值时用各自的默认转速：
-#   --chassis-spin -> 2.0 rad/s（负值反向）；--gimbal-spin -> -1.0 rad/s（负值反向）。
+#   --chassis-spin -> 2.0 rad/s（负值反向）；--gimbal-spin 使用当前车模默认值。
 if [ "$CHASSIS_SPIN_GIVEN" = "1" ]; then
   [ -n "$CHASSIS_SPIN_WZ" ] || CHASSIS_SPIN_WZ="$CHASSIS_SPIN_DEFAULT"
 else
   CHASSIS_SPIN_WZ="0"
 fi
-if [ "$GIMBAL_SPIN_GIVEN" = "1" ]; then
-  [ -n "$GIMBAL_SPIN_WZ" ] || GIMBAL_SPIN_WZ="$GIMBAL_SPIN_DEFAULT"
-else
-  GIMBAL_SPIN_WZ="0"
-fi
-
 check_spin_rate() {
   local label="$1" value="$2"
   case "$value" in
@@ -802,10 +775,8 @@ if [ "$USE_GICP" = "true" ] && { [ -n "$USE_LIO_ODOMETRY" ] || [ "$LIO_FRONTEND_
   exit 2
 fi
 # 显式 --lio 保留纯里程计；ZLoc 实验开关保留既有独立组合。
-DEFAULT_FULL_CHAIN=0
 if [ -z "$USE_LIO_ODOMETRY" ] && [ "$USE_GICP" = "false" ] && [ "$USE_ZLOC" = "false" ]; then
   if [ "$LIO_FRONTEND" = "zlio" ]; then
-    DEFAULT_FULL_CHAIN=1
     USE_ZLOC=true
   fi
 fi
@@ -813,9 +784,6 @@ if [ "$USE_GICP" = "true" ]; then
   USE_LIO_ODOMETRY=false
 else
   USE_LIO_ODOMETRY="$(norm_switch "${USE_LIO_ODOMETRY:-1}")"
-fi
-if [ "$DEFAULT_FULL_CHAIN" = "1" ] && [ "$GIMBAL_SPIN_GIVEN" != "1" ]; then
-  GIMBAL_SPIN_WZ="$GIMBAL_SPIN_DEFAULT"
 fi
 if [ "$USE_ZLOC" = "true" ] && [ "$ZLOC_PRIOR" = "1" ] && [ -z "$ZLOC_MAP" ]; then
   ZLOC_MAP="${SCENE_FIELDS[prior_bundle]}"
@@ -917,11 +885,10 @@ GIMBAL_DRIVER="system"
 if [ "$USE_LIO_ODOMETRY" = "true" ]; then
   GIMBAL_DRIVER="external"
   # 提高云台转速会增大扫描间转角。保留用户设置并提示风险。
-  if awk -v v="$GIMBAL_SPIN_WZ" 'BEGIN{ a = (v < 0) ? -v : v; exit !(a > 1.0) }'; then
-    echo "[警告] LIO 模式下云台转速 ${GIMBAL_SPIN_WZ} rad/s 偏快（|wz| > 1.0）：" >&2
-    echo "       扫描间转角增大，里程计容易抖。建议把 |--gimbal-spin| 设在 1.0 以内。" >&2
+  if awk -v v="$GIMBAL_SPIN_WZ" -v world_rate="$GIMBAL_WORLD_RATE"     'BEGIN{ a = (v < 0) ? -v : v; exit !(a > (world_rate == "true" ? 2.618 : 1.0)) }'; then
+    echo "[警告] LIO 模式下云台转速 ${GIMBAL_SPIN_WZ} rad/s 偏快：" >&2
+    echo "       扫描间转角增大，里程计容易抖。请留意定位质量。" >&2
   fi
-  GIMBAL_SPIN_NOTE_LIO=1
 fi
 NAV_EXTRA_ARGS=""
 
@@ -1390,11 +1357,6 @@ if [ "$UL_ROUTE" = bypass ]; then
   if [[ "$UL_SIM_REFEREE" = true && "$DYNAMIC_OBSTACLES" = true ]]; then
     NAV_CMD="$NAV_CMD ul_bypass_yield:=True"
   fi
-  if [ "$UL_BYPASS_VIEW" = true ]; then
-    NAV_CMD="$NAV_CMD ul_bypass_view:=True"
-  fi
-elif [ "$UL_SUPPLY_SCAN" = true ]; then
-  NAV_CMD="$NAV_CMD ul_supply_scan:=True"
 fi
 # 自动决策模式从 mux 启动即要求许可；普通手动导航和 --test-behavior 显式关闭。
 if [ -n "$BEHAVIOR_TREE" ] && [ "$BEHAVIOR_TEST" != "1" ]; then

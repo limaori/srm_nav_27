@@ -26,6 +26,18 @@ def cycle():
         loc=[[0, 'NORMAL']], nav=[[900, 4]], odom=[[0, 5.6, 4.3]], correction=[[0, 0., 0., 0.]])
 
 
+def test_route_identity_and_legacy_status():
+    data = cycle()
+    assert audit.audit(data)['nav']['succeeded'] == 1
+    action = 'navigate_through_poses'
+    data['nav'] = [[0, 2, action, 'a'], [1, 4, action, 'a'], [2, 4, action, 'a'],
+                   [3, 2, action, 'b'], [4, 5, action, 'b'], [5, 2, action, 'c']]
+    assert audit.audit(data)['nav'] == dict(succeeded=1, canceled=1, aborted=0,
+                                             through=3, single=0, pending=1)
+    data['nav'].append([6, 4, 'navigate_to_pose', 'd'])
+    assert 'unexpected single-pose navigation' in audit.audit(data)['issues']
+
+
 def test_exact_thresholds_and_feedback():
     report = audit.audit(cycle())
     assert report['issues'] == []
@@ -158,3 +170,16 @@ def test_localization_interlock_measures_actual_chassis_output():
         dict(start_ms=600, end_ms=1000, n=1, max_abs_cmd=0.)]
     data['sim'][1][-1] = 2.5
     assert 'nonzero chassis command while localization untrusted' in audit.audit(data)['issues']
+
+
+def test_wall_distance_includes_edges_and_ignores_non_map_plans():
+    data = cycle()
+    # Both endpoints clear, but the line cuts through the island west of centre.
+    data['plan'] = [[10, [[1.5, 4.4], [5.75, 4.3]], 'map']]
+    data['smooth'] = [[10, [[1.5, 4.4], [1.5, 6.]], 'map'],
+                      [11, [[1.5, 4.4], [5.75, 4.3]], 'odom']]
+    result = audit.route_clearance(data)
+    assert result['plan']['minimum'] == 0.
+    assert result['smooth']['paths'] == 1
+    assert result['smooth']['minimum'] >= 1.
+    assert result['truth']['paths'] == 1

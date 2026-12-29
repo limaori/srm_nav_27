@@ -8,8 +8,8 @@
                       friendly_fortress_gain_point="false"
                       key_port="{@referee_rfidStatus}"/>
       <NavigationTransitionGate>
-        <SendNav2Goal goal="0;0;0" waypoint_name="{@dev_supply_waypoint}"
-                      action_name="navigate_to_pose"/>
+        <NavigateThroughPoses goal="0;0;0" waypoint_names="{@dev_supply_waypoint}"
+                      action_name="navigate_through_poses"/>
       </NavigationTransitionGate>
     </ReactiveFallback>
   </BehaviorTree>
@@ -21,10 +21,6 @@
                     gimbal_pitch="{gimbal_pitch}"
                     key_port="{@referee_robotStatus}"/>
         <Sequence>
-          <PublishGimbalAbsolute topic_name="cmd_gimbal"
-                                 duration="500"
-                                 gimbal_yaw="{gimbal_yaw}"
-                                 gimbal_pitch="{gimbal_pitch}"/>
           <PublishTwist v_y="0.0"
                         v_yaw="3.14"
                         v_x="0.0"
@@ -46,24 +42,6 @@
     </KeepRunningUntilFailure>
   </BehaviorTree>
 
-  <BehaviorTree ID="test_gimbal_absolute">
-    <PublishGimbalAbsolute topic_name="cmd_gimbal"
-                           duration="5000"
-                           gimbal_yaw="-1.57"
-                           gimbal_pitch="1.0"/>
-  </BehaviorTree>
-
-  <BehaviorTree ID="test_gimbal_velocity">
-    <PublishGimbalVelocity duration="5000"
-                           yaw_min="-1.57"
-                           pitch_min="-0.3"
-                           yaw_max="1.57"
-                           pitch_max="0.3"
-                           gimbal_vel_yaw="1.5"
-                           topic_name="cmd_gimbal"
-                           gimbal_vel_pitch="1.0"/>
-  </BehaviorTree>
-
   <BehaviorTree ID="test_go_to_supply">
     <KeepRunningUntilFailure>
       <ForceSuccess>
@@ -74,8 +52,8 @@
               <IsStatusOK ammo_min="0" heat_max="350" hp_min="350"
                           key_port="{@referee_robotStatus}"/>
               <NavigationTransitionGate>
-                <SendNav2Goal goal="3;0;0" waypoint_name="{@dev_cruise_waypoint}"
-                              action_name="navigate_to_pose"/>
+                <NavigateThroughPoses goal="3;0;0" waypoint_names="{@dev_cruise_waypoint}"
+                              action_name="navigate_through_poses"/>
               </NavigationTransitionGate>
             </ReactiveSequence>
             <SubTree ID="rmul_supply"/>

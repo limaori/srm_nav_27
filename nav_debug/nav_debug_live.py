@@ -37,6 +37,7 @@ ACTIVE_WINDOW_S = 3.0
 
 TWIST_TYPES = {"geometry_msgs/msg/Twist", "geometry_msgs/msg/TwistStamped"}
 ROUTES = {
+    "passage/state": ("passage", {"srm27_minco_interfaces/msg/PassageState"}, "passage", "reliable"),
     "decision/status": ("decision", {"std_msgs/msg/String"}, "decision", "reliable"),
     "decision/tree": ("decisionTree", {"std_msgs/msg/String"}, "decision", "latched"),
     "srm/sefdefined": ("robotIdentity", {"rm_decision_interfaces/msg/Sefdefined"}, "referee", "sensor"),
@@ -67,6 +68,7 @@ ROUTES = {
     "zlio_bridge/sim_disturbance": ("disturbance", {"std_msgs/msg/String"}, "disturbance", "reliable"),
     "zlio_bridge/matches": ("matches", {"std_msgs/msg/UInt32"}, "u32", "sensor"),
     "navigate_to_pose/_action/status": ("nav", {"action_msgs/msg/GoalStatusArray"}, "nav", "reliable"),
+    "navigate_through_poses/_action/status": ("nav", {"action_msgs/msg/GoalStatusArray"}, "nav", "reliable"),
     "map": ("grid", {"nav_msgs/msg/OccupancyGrid"}, "map", "map"),
     "local_costmap/costmap": ("costmap", {"nav_msgs/msg/OccupancyGrid"}, "costmap", "costmap"),
     "global_costmap/costmap": ("globalGrid", {"nav_msgs/msg/OccupancyGrid"}, "costmap", "costmap"),
@@ -93,6 +95,7 @@ LIMITS = {"decisionTree": 1, "decision": 12, **{key: 3 for key, _, kind, _ in RO
           "rotation": 200, "gimbalCommand": 200, "gimbalRate": 200,
           "correction": 100, "disturbance": 2}
 ACTIONS = ["未知", "已接收", "执行中", "取消中", "成功", "已取消", "中止"]
+PASSAGE_PHASES = ("空闲", "预瞄", "对齐", "穿越", "退回", "受阻")
 KV_KEY = re.compile(r"^[A-Za-z][\w.]{0,80}$")
 TYPE_CACHE = {}
 
@@ -245,10 +248,13 @@ class Recording:
         self.end = max(self.end, self.now_ms() if at is None else at)
         return self.now_ms() if at is None else at
 
-    def seed(self, samples, paths, map_payload, costmaps=None):
+    def seed(self, samples, paths, map_payload, costmaps=None, *, cursor_ms=None):
         # 录制开始时先保留当前画面上下文，避免回放开头没有地图/路径/位姿。
         for key, rows in samples.items():
             if not rows:
+                continue
+            # 过洞接管状态只在 600 ms 内有效，不能把上一程的陈旧帧重置成首帧。
+            if key == "passage" and cursor_ms is not None and cursor_ms - rows[-1][0] > 600:
                 continue
             row = copy.deepcopy(rows[-1])
             row[0] = 0
@@ -352,6 +358,7 @@ class Recording:
                 for name, count in sorted(topic_counts.items())
             ],
             "events": sorted(self.events, key=lambda row: row[0]),
+            "passage": [],  # 区分本次未收到状态与不支持独立采集的旧录制。
         }
         for key, rows in self.samples.items():
             data[key] = sorted(rows, key=lambda row: row[0])
@@ -707,8 +714,8 @@ class LiveCollector(Node):
                         self.add_event("决策 · " + str(info.get("mode")), f'{info.get("spin_mode")} · {info.get("hp")} HP')
                     if old.get("hp", 0) > info.get("hp", 0):
                         self.add_event("扣血", f'{old["hp"]} → {info["hp"]} HP', "warn")
-                    if info.get("passage_phase") != old.get("passage_phase", 0):
-                        self.add_event("过洞阶段", str(info.get("passage_phase")))
+            elif category == "passage":
+                self.handle_passage(msg)
             elif category == "referee":
                 if self.throttle(key, 10):
                     fields = {k: getattr(msg, k) for k in msg.get_fields_and_field_types()
@@ -725,7 +732,7 @@ class LiveCollector(Node):
             elif category == "diagnostics":
                 self.handle_diagnostics(key, msg)
             elif category == "nav":
-                self.handle_nav(key, msg)
+                self.handle_nav(key, msg, topic.split("/")[-3])
             elif category == "loc":
                 self.handle_loc(msg)
             elif category == "disturbance":
@@ -753,6 +760,23 @@ class LiveCollector(Node):
                 self.handle_joint_state(msg)
         except Exception as exc:
             print(f"[live] 处理 {topic} 失败: {exc}", file=sys.stderr, flush=True)
+
+    def handle_passage(self, msg):
+        # 直接订阅执行器，即便没有运行决策树也能记录短暂的预瞄、退回和受阻。
+        rows = self.samples.get("passage")
+        previous = rows[-1][1]["phase"] if rows else 0
+        state = {
+            "phase": msg.phase, "lane_index": msg.lane_index, "direction": msg.direction,
+            "target_yaw": msg.target_yaw if math.isfinite(msg.target_yaw) else None,
+            "distance_to_entry": msg.distance_to_entry if math.isfinite(msg.distance_to_entry) else None,
+            "committed": msg.committed, "under_beam": msg.under_beam,
+            "lower_gimbal_requested": msg.lower_gimbal_requested, "chassis_ready": msg.chassis_ready,
+            "blocked_lane": msg.blocked_lane,
+        }
+        self.add_sample("passage", [state])
+        if msg.phase != previous:
+            label = PASSAGE_PHASES[msg.phase] if 0 <= msg.phase < len(PASSAGE_PHASES) else f"未知 ({msg.phase})"
+            self.add_event("过洞阶段", label, "warn" if msg.phase >= 4 else "info")
 
     def handle_path(self, key, msg):
         frame = getattr(msg.header, "frame_id", "") or ""
@@ -847,24 +871,28 @@ class LiveCollector(Node):
             if self.throttle("diag:" + key, 5):
                 self.add_sample(key, [kv])
 
-    def handle_nav(self, key, msg):
-        newest = -1.0
-        state = None
-        for status in msg.status_list:
+    def handle_nav(self, key, msg, action):
+        # Both action servers retain completed goals. Do not let a late
+        # single-pose status overwrite a newer through-poses mission.
+        def stamp_ns(status):
             stamp = status.goal_info.stamp
-            seconds = float(stamp.sec) + float(stamp.nanosec) * 1e-9
-            if seconds >= newest:
-                newest = seconds
-                state = int(status.status)
-        if state is None:
+            return stamp.sec * 1_000_000_000 + stamp.nanosec
+
+        status = max(msg.status_list, key=stamp_ns, default=None)
+        if status is None:
             return
-        if state != self.prev_nav:
+        stamp = stamp_ns(status)
+        if self.prev_nav and stamp < self.prev_nav[0]:
+            return
+        uid = bytes(status.goal_info.goal_id.uuid).hex()
+        state = int(status.status)
+        current = (stamp, action, uid, state)
+        if current != self.prev_nav:
             label = ACTIONS[state] if 0 <= state < len(ACTIONS) else str(state)
-            self.add_event("导航动作", label, "warn" if state > 4 else "info")
-            self.prev_nav = state
-            self.add_sample(key, [state])
-        elif self.throttle("nav:" + key, 2):
-            self.add_sample(key, [state])
+            kind = "整程" if action == "navigate_through_poses" else "单点"
+            self.add_event("导航动作", f"{kind} · {label} · {uid[:8]}", "warn" if state > 4 else "info")
+            self.prev_nav = current
+            self.add_sample(key, [state, action, uid])
 
     def handle_loc(self, msg):
         rec = {}
@@ -1119,7 +1147,7 @@ class LiveCollector(Node):
                 signatures[key] = self.grid_signature(payload)
             recorder = Recording(rid, title, started_at)
             recorder.obstacle_generation = control.get("obstacle_generation")
-            recorder.seed(self.samples, self.paths, self.map_payload, costmaps)
+            recorder.seed(self.samples, self.paths, self.map_payload, costmaps, cursor_ms=self.now_ms())
             if 'costmap' in costmaps:
                 recorder.add_sample('localBounds', [self.grid_geometry(self.costmap_msgs['costmap'])])
             self.last_costmap_sig = signatures

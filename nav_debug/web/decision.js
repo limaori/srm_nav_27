@@ -1,8 +1,10 @@
 'use strict';
+function passagePhaseName(phase) {
+  return ['空闲', '预瞄', '对齐', '穿越', '退回', '受阻'][phase] ?? '未知';
+}
 // One cursor and one data source for both live telemetry and local/server recordings.
 (() => {
   const leagues = { ul: 'UL', uc: 'UC', test: 'test' };
-  const phases = ['空闲', '预瞄', '对齐', '穿越', '退回', '受阻'];
   const states = ['未执行', '运行中', '成功', '失败', '跳过'];
   const spins = { MOVING_SLOW: '导航中', ARRIVED_FAST: '到点驻守', SUPPLY_HOLD: '补给驻留',
     PASSAGE_ALIGN: '过洞接管', MATCH_STOP: '停止', TEST_CONSTANT_SPIN: '恒速自转' };
@@ -83,6 +85,14 @@
         contacts.map(([ms, , note]) => '<button data-ms="' + Number(ms) + '" title="' + esc(note) +
           '">' + fmt(ms / 1000, 2) + ' s · ' + esc(String(note).split(' · ')[0]) + '</button>').join('');
     }
+    const routePoints = Array.isArray(v.waypoints) ? v.waypoints.filter(p =>
+      Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) : [];
+    $('dcVia').innerHTML = routePoints.slice(0, -1).map(([x, y], i) =>
+      '<g transform="translate(' + x + ' ' + y + ') scale(1 -1)">' +
+      '<circle r=".235" fill="#85420f" stroke="white" stroke-width=".035"/>' +
+      '<text text-anchor="middle" y=".107" font-size=".32" fill="white">' + (i + 1) + '</text></g>').join('');
+    $('dcRoutePoints').innerHTML = routePoints.map(([x, y], i) => '<span>' +
+      (i === routePoints.length - 1 ? '终' : i + 1) + ' · ' + fmt(x) + ', ' + fmt(y) + '</span>').join('');
     $('dcTarget').style.display = v.goal ? '' : 'none';
     if (v.goal) circle('dcTarget', ...v.goal);
     $('dcLanes').classList.toggle('closed', v.route === 'bypass');
@@ -94,10 +104,12 @@
     $('dcTrail').setAttribute('points', points.join(' '));
     // A clear or replaced goal can arrive before its first path. Never show
     // the outgoing path as the return route during a low-HP preemption.
-    const plan = v.goal && !v.finished && d.frame === 'map' ? pathAt('smooth') : [];
-    const last = plan.at(-1);
-    const current = last && Math.hypot(last[0] - v.goal[0], last[1] - v.goal[1]) < .4;
-    $('dcPlan').setAttribute('points', current ? plan.map(([x, y]) => fmt(x) + ',' + fmt(y)).join(' ') : '');
+    for (const [id, key] of [['dcGlobal', 'plan'], ['dcPlan', 'smooth']]) {
+      const plan = v.goal && !v.finished && d.frame === 'map' ? pathAt(key) : [];
+      const last = plan.at(-1);
+      const current = last && Math.hypot(last[0] - v.goal[0], last[1] - v.goal[1]) < .4;
+      $(id).setAttribute('points', current ? plan.map(([x, y]) => fmt(x) + ',' + fmt(y)).join(' ') : '');
+    }
   }
 
   function renderTree(tree, status) {
@@ -251,8 +263,7 @@
       auto && v.spin_mode === 'ARRIVED_FAST' ? '中央驻守' :
       league !== 'test' && v.mode === 'wait' ? '等待放行' : spins[v.spin_mode] || v.spin_mode || modes[v.mode] || v.mode;
     const why = auto && v.returning && v.mode === 'control' && (v.passage_committed || v.passage_under_beam) ? '出洞后返家' :
-      v.mode === 'recover' ? '返家补血' :
-      v.via_exit ? (v.route === 'passage' ? '前往己方洞口' : '前往绕行途经点') : route;
+      v.mode === 'recover' ? '返家补血' : route;
     const speed = sample('feedback');
     // In this Gazebo model chassis_odometry_gt tracks gimbal_yaw. Subtract the
     // joint's relative rate. Wheel odometry is unreliable on freely rolling wheels.
@@ -262,7 +273,7 @@
     const measured = observed ? absolute[3] - relative[1] : speed && t - speed[0] < 1000 ? speed[3] : null;
     const stats = [
       ['当前动作', action, why],
-      ['导航目标 · m', goal || '—', '剩余 ' + (goal ? fmt(v.distance) + ' m' : '—')],
+      ['导航终点 · m', goal || '—', '距终点直线 ' + (goal ? fmt(v.distance) + ' m' : '—')],
       ['决策自转请求 · rad/s', fmt(v.wz), v.spin_mode],
       ['底盘反馈 · rad/s', fmt(measured), observed ? '云台对地 − 关节相对转速' : 'chassis_speed'],
       ['比赛剩余', units(v.remain_time, 's'), v.game_progress === 4 ? '比赛中' : '阶段 ' + (v.game_progress ?? '—')],
@@ -296,12 +307,21 @@
       return msg && t - msg[0] < 1000 ? msg[1] : null;
     };
     const plan = diagnostics('planner'), mpc = diagnostics('mpc');
+    const nav = sample('nav'), scan = sample('gimbalCommand');
+    const yawDegrees = rate => fmt(rate * 180 / Math.PI, 1);
+    const scanCommand = scan && t - scan[0] < 500 ? yawDegrees(scan[1]) : '—';
+    const groundRate = absolute?.[5]?.endsWith('gimbal_yaw') && t - absolute[0] < 500 ? yawDegrees(absolute[3]) : '—';
+    const navName = nav?.[2] === 'navigate_through_poses' ? '整程' : nav?.[2] === 'navigate_to_pose' ? '单点' : '导航';
     fields('dcFacts', [
       ['行为模式', action === '中央驻守' ? action : modes[v.mode] || v.mode],
       ['输入就绪 / 决策许可', flag(v.inputs_ready) + ' / ' + flag(v.motion_permit)],
       ['定位状态 / 可信', (location?.[1] || '—') + ' / ' + flag(trusted)],
       ...(v.localization_required ? [['定位放行', flag(v.localization_ready)]] : []),
       ['底盘出口', command],
+      ...(d.mode === 'sim' ? [['大 yaw 指令 / 对地实测', scanCommand + ' / ' + groundRate + ' °/s']] : []),
+      ['Nav2 动作', nav ? navName + ' · ' + (actions[nav[1]] || '未知') +
+        (nav[3] ? ' · ' + String(nav[3]).slice(0, 8) : '') : '—'],
+      ...(v.waypoints?.length ? [['路线', (v.waypoints.length - 1) + ' 个途经点 + 终点']] : []),
       ...(plan ? [['规划耗时 / 动态目标', fmt(Number(plan.planning_time_ms)) + ' ms / ' +
         fmt(Number(plan.velocity_field_targets), 0)]] : []),
       ...(mpc ? [['MPC 指令来源', mpc.command_owner], ['停车原因', mpc.stop_reason === 'none' ? '—' : mpc.stop_reason]] : []),
@@ -311,7 +331,7 @@
       ['中央控制', v.ul_center_valid ? ['中立', '己方', '对方'][v.ul_center_control] : '—'],
       ...(auto && v.route === 'bypass' && v.bypass_sector
         ? [['绕行位置', ['—', '家侧', '两转角之间', '中央侧'][v.bypass_sector]]] : []),
-      ['过洞阶段', phases[v.passage_phase]],
+      ['过洞阶段', v.passage_phase == null ? '—' : passagePhaseName(v.passage_phase)],
       ['已进入通道 / 底盘就绪', flag(v.passage_committed) + ' / ' + flag(v.passage_chassis_ready)],
       ['梁下 / 低头请求', flag(v.passage_under_beam) + ' / ' + flag(v.passage_lower_gimbal)],
       ['导航故障', v.nav_fault || '—'],

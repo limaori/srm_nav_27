@@ -122,6 +122,70 @@ def spin_feedback(data, rows):
     return {mode: dict(n=len(v), median=round(float(np.median(v)), 3)) for mode, v in samples.items()}
 
 
+def nav_results(rows):
+    """Count final status per action goal. Legacy recordings only stored status changes."""
+    goals = {}
+    results = Counter()
+    for row in rows:
+        if len(row) >= 4 and row[3]:
+            goals[(row[2], row[3])] = row[1]
+        else:
+            results[row[1]] += 1
+    results.update(goals.values())
+    by_action = Counter(name for name, uid in goals)
+    return dict(succeeded=results[4], canceled=results[5], aborted=results[6],
+                through=by_action['navigate_through_poses'], single=by_action['navigate_to_pose'],
+                pending=sum(state not in (4, 5, 6) for state in goals.values()))
+
+
+def route_clearance(data):
+    """Sample each polyline by distance, including long simplified YAstar edges.
+
+    Distances are from the centre to occupied cell centres on the *static*
+    RMUL simulation grid. No footprint, overhead beam or moving car is implied.
+    """
+    from PIL import Image
+    from scipy.ndimage import distance_transform_edt
+    import yaml
+
+    folder = Path(__file__).resolve().parents[2] / 'maps/rmul_2027/simulation'
+    info = yaml.safe_load((folder / 'navigation.yaml').read_text())
+    scale = info['resolution']
+    with Image.open(folder / info['image']) as image:
+        free = np.asarray(image)[::-1] >= 250
+    distances = distance_transform_edt(free) * scale
+    origin = np.array(info['origin'][:2])
+    result = {}
+    for name in ('plan', 'smooth', 'truth'):
+        if name == 'truth':
+            lines = [series(data[name], 3)[:, 1:]]
+        else:
+            lines = [row[1] for row in data.get(name, []) if len(row) > 2 and row[2] == 'map']
+        samples = []
+        for line in lines:
+            if len(line) < 2:
+                continue
+            points = np.asarray(line, dtype=float)[:, :2]
+            if not np.isfinite(points).all():
+                raise ValueError('Invalid path coordinates')
+            length = np.cumsum(np.r_[0., np.linalg.norm(np.diff(points, axis=0), axis=1)])
+            if not 0. < length[-1] < 10000.:
+                continue
+            steps = np.linspace(0., length[-1], math.ceil(length[-1] / scale) + 1)
+            xy = np.column_stack([np.interp(steps, length, col) for col in points.T])
+            i, j = np.floor((xy - origin) / scale).astype(int).T
+            valid = (0 <= i) & (i < free.shape[1]) & (0 <= j) & (j < free.shape[0])
+            values = np.zeros(len(i))
+            values[valid] = distances[j[valid], i[valid]]
+            samples.append(values)
+        if samples:
+            values = np.concatenate(samples)
+            result[name] = dict(paths=len(samples), minimum=round(float(values.min()), 3),
+                                p10=round(float(np.percentile(values, 10)), 3),
+                                median=round(float(np.median(values)), 3))
+    return result
+
+
 def audit(data):
     rows = data.get('decision', [])
     if (data.get('mode') != 'sim' or not rows or not data.get('truth')
@@ -193,13 +257,15 @@ def audit(data):
     for mode, goal in (('MOVING_SLOW', 2.5), ('ARRIVED_FAST', 8.)):
         if mode not in speeds or not math.isclose(speeds[mode]['median'], goal, abs_tol=.25):
             issues.append(f'{mode} feedback missing or outside tolerance')
-    results = Counter(r[1] for r in data.get('nav', []))
+    nav = nav_results(data.get('nav', []))
+    if nav['single']:
+        issues.append('unexpected single-pose navigation')
     inhibited = untrusted_output(data)
     if any(s['n'] and s['max_abs_cmd'] > .01 for s in inhibited):
         issues.append('nonzero chassis command while localization untrusted')
     return dict(route=route, cycles=cycles, transitions=changes, crossings=passes, spin_rad_s=speeds,
                 untrusted_output=inhibited,
-                nav=dict(succeeded=results[4], canceled=results[5], aborted=results[6]),
+                nav=nav,
                 localization=Counter(r[1] for r in data.get('loc', [])),
                 approximate_position_error_m=location_errors(data, truth), issues=sorted(set(issues)))
 
@@ -209,12 +275,16 @@ def main():
     parser.add_argument('recording', type=Path)
     parser.add_argument('--obstacles', type=Path, help='matching Gazebo CSV directory, entire run')
     parser.add_argument('--check', action='store_true', help='fail on missing cycle, route, HP or spin issues')
+    parser.add_argument('--clearance', action='store_true',
+                        help='measure centre-to-static-wall clearance in metres on the RMUL sim grid')
     parser.add_argument('--strict', action='store_true',
                         help='also require five obstacle logs, no contact, no lost localization or aborted goals')
     args = parser.parse_args()
     try:
         data = json.loads(args.recording.read_text())
         report = audit(data)
+        if args.clearance:
+            report['static_wall_distance_m'] = route_clearance(data)
         if args.obstacles:
             clocks = [r[7] for r in data['truth'] if len(r) > 7]
             if clocks and (len(clocks) != len(data['truth']) or not all(map(math.isfinite, clocks))

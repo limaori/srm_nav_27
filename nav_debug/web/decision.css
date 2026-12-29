@@ -71,6 +71,13 @@
 #dcPayload { color: var(--text); max-height: 260px; overflow: auto; font: 12px/1.5 var(--mono); }
 #dcField svg { display: block; width: 100%; height: auto; fill: initial; }
 #dcField small { display: block; padding: 0 12px 10px; }
+.dc-map-key, #dcRoutePoints { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 0 12px 9px; font-size: 12px; }
+.dc-map-key span::before { content: ''; display: inline-block; width: 16px; margin: 0 5px 3px 0; border-top: 3px solid #d6791e; }
+.dc-map-key span:nth-child(2)::before { border-top: 2px dashed #8951cd; }
+.dc-map-key span:nth-child(3)::before { border-color: #068977; }
+#dcRoutePoints:empty { display: none; }
+#dcRoutePoints span { border-radius: 4px; padding: 3px 5px; font: 12px var(--mono); background: #eff4fa; }
+#dcRoutePoints span:last-child { color: #8d460e; background: #fff3e7; }
 #dcLanes { fill: #e1f3f3; stroke: #518f94; }
 #dcLanes.closed { fill: #f2e1de; stroke: #b56659; }
 @media(max-width:1100px) {

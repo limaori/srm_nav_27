@@ -33,6 +33,7 @@ from rm_decision_interfaces.msg import (
 )
 from std_msgs.msg import String, UInt8, Bool
 from std_srvs.srv import Trigger
+from srm27_minco_interfaces.msg import PassageState
 
 DOMAINS = itertools.count(int(os.environ.get("ROS_DOMAIN_ID", "170")))
 
@@ -271,6 +272,7 @@ class Arena:
 
     def check(self, name):
         self.alive()
+        assert all(e["kind"] == "route" for e in self.accepted()), "single-pose action in decision tree"
         self.checks.append(name)
 
     def stopped(self, after, stationary_spin=False):
@@ -1334,27 +1336,97 @@ def test_ul_auto_death_revival_and_input_timeout(ul_auto):
     a.check("death_revive_lease_match_end")
 
 
-@pytest.mark.parametrize("ul_auto", [{
-    "waypoints_file": Path(__file__).resolve().parents[1] / "params/rmul_2027_sim.yaml",
-}], indirect=True)
+UL_SIM = Path(__file__).resolve().parents[1] / "params/rmul_2027_sim.yaml"
+HOME, EXIT, CENTER = [1.65, 7.76], [6.10, 7.76], [6.30, 4.30]
+WEST, MID, EAST, APPROACH = [1.60, 1.85], [4.40, 1.85], [6.25, 1.85], [1.50, 4.40]
+
+
+@pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM}], indirect=True)
 @pytest.mark.parametrize("x,y,sector,initial,home", [
-    (1.275, 4.425, 1, (2.26, 2.89), (.95, 4.4)),
-    (3.4, 2.8, 2, (5.43, 2.89), (2.26, 2.89)),
-    (5.6, 4.3, 3, (5.6, 4.3), (5.43, 2.89)),
+    (1.275, 4.425, 1, [WEST, MID, EAST, CENTER], [HOME]),
+    (2.7, 2.15, 2, [MID, EAST, CENTER], [WEST, APPROACH, HOME]),
+    # At the same longitudinal progress, preserve the west turn if the robot
+    # is still outside the bypass lane and has not reached the middle segment.
+    (2.6, 3.0, 2, [WEST, MID, EAST, CENTER], [WEST, APPROACH, HOME]),
+    # A longitudinal projection can be beyond the middle threshold while the
+    # robot is still displaced from the actual waypoint. Keep the lane centre.
+    (4.0, 2.78, 2, [MID, EAST, CENTER], [MID, WEST, APPROACH, HOME]),
+    (4.9, 2.15, 2, [EAST, CENTER], [MID, WEST, APPROACH, HOME]),
+    (3.4, 1.95, 2, [MID, EAST, CENTER], [WEST, APPROACH, HOME]),
+    (*CENTER, 3, [CENTER], [EAST, MID, WEST, APPROACH, HOME]),
 ])
 def test_ul_auto_detour_preemption(ul_auto, x, y, sector, initial, home):
     a = ul_auto
     a.x, a.y = x, y
     wait_for(lambda: a.reports and a.reports[-1]['bypass_sector'] == sector, 'wrong detour sector')
     a.game.game_progress = 4
-    a.goal(*initial)
+    a.goal(*CENTER)
+    assert a.accepted()[0]["xy"] == initial
     a.status.current_hp = 119
-    a.goal(*home, after=1)
-    assert len(a.accepted()) == 2
+    a.goal(*HOME, after=1)
+    assert len(a.accepted()) == 2 and a.accepted()[1]["xy"] == home
     assert [e['event'] for e in a.events[:3]] == ['accepted', 'canceled', 'accepted']
     wait_for(lambda: a.reports[-1]['mode'] == 'recover' and a.reports[-1]['wz'] == 2.5,
              'preempted corner did not resume navigation spin')
     a.check('detour_cancels_old_goal_and_skips_corners_behind_robot')
+
+
+@pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM}], indirect=True)
+def test_ul_auto_crossing_sectors_keeps_one_route(ul_auto):
+    a = ul_auto
+    a.x, a.y = 1.275, 4.425
+    wait_for(lambda: a.reports and a.reports[-1]["bypass_sector"] == 1, "spawn sector")
+    a.game.game_progress = 4
+    a.goal(*CENTER)
+    original = [WEST, MID, EAST, CENTER]
+    for x, y, sector in [(3.4, 1.95, 2), (*EAST, 3), (*CENTER, 3)]:
+        a.x, a.y = x, y
+        wait_for(lambda: a.reports[-1]["bypass_sector"] == sector, "sector did not update")
+        time.sleep(.15)
+        assert len(a.events) == 1 and a.accepted()[0]["xy"] == original
+        assert a.reports[-1]["waypoints"] == original
+    a.status.current_hp = 119
+    a.goal(*HOME, after=1)
+    assert a.accepted()[1]["xy"] == [EAST, MID, WEST, APPROACH, HOME]
+    a.x, a.y = HOME
+    a.rfid.friendly_supply_zone_non_overlap = 1
+    wait_for(lambda: a.reports[-1]["bypass_sector"] == 1, "supply sector")
+    a.status.current_hp = 380
+    a.goal(*CENTER, after=2)
+    assert len(a.accepted()) == 3 and a.accepted()[2]["xy"] == [APPROACH, WEST, MID, EAST, CENTER]
+    a.check("continuous_round_trip")
+
+
+@pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM, "ul.route": "passage"}], indirect=True)
+def test_ul_auto_passage_committed_defers_low_hp(ul_auto):
+    a = ul_auto
+    a.x, a.y = 1.275, 4.425
+    pub = a.node.create_publisher(PassageState, "passage/state", 1)
+    wait_for(lambda: a.reports and pub.get_subscription_count(), "passage listener")
+    a.game.game_progress = 4
+    a.goal(*CENTER)
+    assert a.accepted()[0]["xy"] == [HOME, EXIT, CENTER]
+    a.x, a.y = 3.8, 7.76
+    state = PassageState(phase=PassageState.PHASE_TRAVERSE, committed=True, under_beam=True)
+    timer = a.node.create_timer(.04, lambda: pub.publish(state))
+    wait_for(lambda: a.reports[-1]["passage_under_beam"] and a.reports[-1]["wz"] == 0., "under beam")
+    a.status.current_hp = 119
+    wait_for(lambda: a.reports[-1]["returning"], "missing return latch")
+    time.sleep(.2)
+    assert len(a.events) == 1 and a.reports[-1]["mode"] == "control"
+    a.x, a.y = CENTER
+    time.sleep(.15)
+    state = PassageState()
+    a.goal(*HOME, after=1)
+    assert a.accepted()[1]["xy"] == [EXIT, HOME]
+    a.x, a.y = HOME
+    a.rfid.friendly_supply_zone_non_overlap = 1
+    time.sleep(.15)
+    a.status.current_hp = 380
+    a.goal(*CENTER, after=2)
+    assert len(a.accepted()) == 3 and a.accepted()[2]["xy"] == [EXIT, CENTER]
+    timer.cancel()
+    a.check("committed_passage_protects_route_until_exit")
 
 
 @pytest.mark.parametrize("ul_auto", [{"ul.require_localization": "true"}], indirect=True)

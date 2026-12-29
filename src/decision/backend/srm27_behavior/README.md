@@ -21,10 +21,10 @@
 默认 `rmul_2027` 适用于 RMUL 3V3。开赛后满足裁判、身份、底盘供电、定位、标定和 mux 许可条件时前往 `rmul_center`。HP 严格低于上限的 30% 锁存返家，在己方补给区恢复至至少 95% 后出发。400 HP 时，120 保持原策略、119 返家、379 继续补给、380 放行。战亡立即撤销运动许可，复活后优先解除虚弱。目标偏移超过 0.5 m 重发。导航自转为 +2.5 rad/s，中央驻守 +8 rad/s，补给驻留和过洞接管期间为零。掉血变速和敌控回退只适用于旧战术树。
 
 - 在导航启动脚本里同时选 `--behavior rmul_2027` 和 `--ul-route bypass`（默认，封洞）或 `--ul-route passage`（常态洞哨，经己方洞往返）。只起行为树无法修改 Nav2 地图。过洞需 `rmul_passage_exit`，已进洞的低血请求在出洞后抢占。
-- 绕行可标定补给区入口 `rmul_bypass_approach`，以及成对的家侧、中央侧转角 `rmul_bypass_west`、`rmul_bypass_east`。两转角在同一地图坐标系下相距至少 1 m。按方向轴投影判断当前位于家侧、两转角之间或中央侧。出发和返家沿相反次序取点，中途掉血时只发返程剩余的点。未标定的可选点不参与导航。红方仿真使用南侧两转角，五车模式额外开启基于点云的转向预测、减速和提前脱困。
+- 绕行可标定补给区入口 `rmul_bypass_approach`、走廊中点 `rmul_bypass_middle`，以及成对的家侧、中央侧转角 `rmul_bypass_west`、`rmul_bypass_east`。两转角在同一地图坐标系下相距至少 1 m，中点应落在它们之间。按方向轴投影判断当前位于家侧、两转角之间或中央侧。出发和返家沿相反次序取点，中途掉血时只发返程剩余的点。未标定的可选点不参与导航。红方仿真使用南侧两转角，五车模式额外开启基于点云的转向预测、减速和提前脱困。
 - `--ul-sim-referee` 仅用于红方单机 Gazebo 训练。仿真自动加载 `params/rmul_2027_sim.yaml`。实车须为当前地图和己方颜色独立标定。过洞另需地图旁的通道配置和决策参数文件。调试台启动和回放见[验收记录](../../../../docs/records/2026-12-28_RMUL2027自动决策.md)。
 - 两个启动脚本在启用 Z-Localization 时同时开启 `ul_require_localization:=true`。若分开启动，请按所用后端配置此开关。定位不可信、TF 冻结、投影无效或超过 350 ms 时，撤销 mux 的平移和自转许可，保留导航目标。状态心跳与重复时间戳不能续期。恢复后仍需满足比赛和底盘门控。
-- `decision/tree` 发布可持久订阅的节点拓扑，`decision/status` 每 tick 发布对应的 `states`、模式、锁存、赛况、目标、转速和过洞状态。`bypass_sector` 的 0、1、2、3 分别表示未启用转角、家侧、两转角之间、中央侧。调试台可按时间轴回看行为树、当前规划和 MPC 执行状态，点「本帧链接」保存查看位置。旧 UL 入口为 `rmul_2027_tactical`，UC 入口为 `rmuc_2027`。
+- `decision/tree` 发布可持久订阅的节点拓扑，`decision/status` 每 tick 发布对应的 `states`、模式、锁存、赛况、终点、本程途经点 `waypoints`、转速和过洞状态。`bypass_sector` 的 0、1、2、3 分别表示未启用转角、家侧、两转角之间、中央侧。调试台可按时间轴回看行为树、当前规划和 MPC 执行状态，点「本帧链接」保存查看位置。旧 UL 入口为 `rmul_2027_tactical`，UC 入口为 `rmuc_2027`。
 
 ## 运行与改策略
 
@@ -125,9 +125,9 @@ flowchart TD
 - 自动决策使用 `decision/motion_permit` 独立许可；mux 默认要求许可，0.5 秒未收到即清零导航和驻点自转，即使 Nav2 仍在发速度。关闭门控丢弃缓存，恢复后等待新导航速度。
 - 人工 `stop_all` 独立锁存，只由明确的 `resume_all` 解除。行为树不调用这两个服务。取消树/异常终止只撤销自动许可。
 - `start_sim_nav.sh` / `start_real_nav.sh` 带 `--behavior` 时从 mux 启动即要求许可，不带时显式设置 `decision_required=false` 保留手动导航。直接 launch 导航默认要求许可；纯手动调试显式传 `decision_required:=false`。
-- 单点用 `SendNav2Goal`，巡逻用 `NavigateThroughPoses`；2027 默认树不向 `goal_pose` 盲发。
+- UL、UC、旧战术和开发树的自动导航统一使用 `NavigateThroughPoses`。一个目的地也使用单元素数组。可用 `waypoint_names` 传入以 `|` 分隔的航点名，或通过 `goal` 传入动态位姿。发出时固定整程点列，正常跨段不取消、不逐点停车。人工 RViz 目标仍可由外部单点 Action 发起。
 - 每个导航 Action 外放 `NavigationTransitionGate`：先等待旧目标取消完成再发送新目标；导航拒绝/中止以 1 秒间隔重试。单次目标最多运行 `navigation_timeout=45s`；远离目的地的假成功视为失败。取消失败则终止树并锁住 mux，客户端不自动重启。
-- 单点成功后保持驻留，不重复发相同目标；超过离点滞回距离后重新导航。巡逻组成功后继续下一轮。
+- 整程成功后保持驻留，不重复发相同目标；超过离点滞回距离后重新导航。巡逻组成功后继续下一轮。
 - `navigation_completion_tolerance=0.8m` 独立于自转到点/离点滞回，按 Nav2 XY 容差与栅格端点误差标定，不能大到把远处的假成功接受为到点。
 - MINCO 终点停车使用 Nav2 的实际 TF 位姿，与 GoalChecker 同源，避免里程计外推提前锁住停车。轨迹跟踪仍使用原有外推状态。
 - 云台系入口的 `OmniStoppedGoalChecker` 支持现有 `stateful=true` 配置：同一目标先捕获 XY，再等平动刹停，避免漂出容差几毫米就无法完成；reset/目标改变会清除捕获。
@@ -148,13 +148,7 @@ ros2 service call /srm_cmd_mux/stop_all std_srvs/srv/Trigger
 
 ## 自转转速测试（dev）
 
-云台测试树 `test_gimbal_velocity` 和 `test_gimbal_absolute` 的持续时间均为 5000 毫秒。
-插件在运行期间持续发布 `cmd_gimbal`，结束或取消时发布零速度。
-LIO 仿真由 `gimbal_spin_gate` 接收决策指令，转换为 `cmd_gimbal_vel`，与默认恒速请求统一仲裁。
-定位未就绪、关节反馈过期或决策指令超过 0.3 秒未更新时输出零速。
-当前仿真执行链只支持 yaw，pitch 请求会告警且不执行。
-角度指令按 `gimbal_yaw_joint` 的关节角跟踪，速度指令遵守 yaw 范围限制。
-`test_chassis_spin` 仅控制底盘，不会同时运行云台测试树。
+仿真默认独立扫头，实车由下位机控制。决策树只请求底盘自转，过梁所需的低头与姿态联锁仍由通道控制处理。常态洞哨在 RMUL 先验定位仿真中，`gimbal_spin_gate` 等待 LIO 与 TF 就绪后让大 yaw 对地顺时针连续旋转 150°/s。仿真可用 `--gimbal-spin -1.0` 覆盖默认转速，或用 `--no-gimbal-spin` 关闭扫头。折叠姿态保持锁定。
 
 `decision_trees/dev_rm.xml` 里的 `test_chassis_spin` 只用于空场/仿真标定，不参与比赛策略：
 

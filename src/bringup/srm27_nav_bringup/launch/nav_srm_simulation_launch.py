@@ -841,8 +841,7 @@ def generate_launch_description():
     effective_gimbal_rate = PythonExpression([
         "('0.0' if ('", LaunchConfiguration("robot_model"), "' == 'dongshao' and '",
         LaunchConfiguration("dongshao_mode"), "' == 'passage') else ",
-        "(('-1.0' if ", use_zlocalization_backend,
-        " else ('2.0' if '", effective_yaw_mode, "' == 'spin' else '0.0'))",
+        "(('-2.6179938779914944' if '", LaunchConfiguration("robot_model"), "' == 'dongshao' else '-1.0')",
         " if '", gimbal_rate_arg, "' == 'auto' else '", gimbal_rate_arg, "'))",
     ])
 
@@ -894,6 +893,10 @@ def generate_launch_description():
             "robot_model": LaunchConfiguration("robot_model"),
             "dongshao_mode": LaunchConfiguration("dongshao_mode"),
             "gimbal_spin_rate": effective_gimbal_rate,
+            "gimbal_world_rate": PythonExpression([
+                "'true' if '", LaunchConfiguration("robot_model"), "' == 'dongshao' and '",
+                LaunchConfiguration("dongshao_mode"), "' == 'normal' else 'false'",
+            ]),
             # 建图 chassis 模式：URDF 与 Gazebo odom 都以底盘为根；导航仍可
             # 显式选择 fakeyaw 云台链，但 sim_slam_launch 会关闭该选项。
             "velocity_command_frame": PythonExpression([
@@ -970,8 +973,6 @@ def generate_launch_description():
             },
             {"odometry_topic": "lidar_odometry"},
             {"command_topic": "cmd_gimbal_vel"},
-            {"ul_supply_scan": ParameterValue(LaunchConfiguration("ul_supply_scan"), value_type=bool)},
-            {"ul_bypass_view": ParameterValue(LaunchConfiguration("ul_bypass_view"), value_type=bool)},
             {"require_map_to_odom": ParameterValue(use_zlocalization_backend, value_type=bool)},
         ],
         remappings=[("/tf", "tf"), ("/tf_static", "tf_static")],
@@ -1382,8 +1383,6 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument("block_passages", default_value="False"))
-    ld.add_action(DeclareLaunchArgument("ul_supply_scan", default_value="False"))
-    ld.add_action(DeclareLaunchArgument("ul_bypass_view", default_value="False"))
     ld.add_action(DeclareLaunchArgument("ul_bypass_yield", default_value="False"))
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
     ld.add_action(
@@ -1405,7 +1404,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "gimbal_spin_rate",
             default_value="auto",
-            description="云台自转速度 (rad/s)，auto 在全链初始化后为 -1.0，0 为锁定",
+            description="云台自转速度 (rad/s)，auto 为常态洞哨对地顺时针 150°/s，其余车模 -1.0，0 关闭扫头",
         )
     )
     # 启动时核对并打印最终速度链与 TF owner（方案 §4.4 的启动日志要求）。

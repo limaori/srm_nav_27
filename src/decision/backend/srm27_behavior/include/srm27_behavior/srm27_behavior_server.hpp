@@ -18,6 +18,7 @@
 #include <behaviortree_cpp/loggers/bt_cout_logger.h>
 
 #include <atomic>
+#include <optional>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -97,8 +98,9 @@ private:
   bool require_ul_localization_ = false;
   std::atomic<std::int64_t> ul_projection_ns_{0};
   std::atomic<std::chrono::steady_clock::time_point> ul_projection_until_{};
-  geometry_msgs::msg::PoseStamped home_, exit_, bypass_west_, bypass_east_;
+  geometry_msgs::msg::PoseStamped home_, exit_, bypass_west_, bypass_middle_, bypass_east_;
   bool has_bypass_corners_ = false;
+  std::optional<double> bypass_mid_along_;
   void initNavActionStatus();
   void initPassageInputs();
   void refreshInputState();
