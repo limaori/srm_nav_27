@@ -88,6 +88,8 @@ reset 与 epoch 的所有权
 import math
 import threading
 
+import numpy as np
+
 from geometry_msgs.msg import Transform
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
@@ -131,20 +133,11 @@ def rotation_covariance(covariance, rotation):
     """
     if len(covariance) != 36:
         raise ValueError("pose covariance must have 36 entries")
-    rotated = [0.0] * 36
-    for block_row in range(2):
-        for block_column in range(2):
-            for row in range(3):
-                for column in range(3):
-                    value = 0.0
-                    for left in range(3):
-                        for right in range(3):
-                            value += (rotation[row][left]
-                                      * covariance[(block_row * 3 + left) * 6
-                                                   + (block_column * 3 + right)]
-                                      * rotation[column][right])
-                    rotated[(block_row * 3 + row) * 6 + (block_column * 3 + column)] = value
-    return rotated
+    # Split into four 3x3 blocks (including both cross covariances).
+    # Keep the external row-major list contract for ROS message setters.
+    r = np.asarray(rotation, dtype=np.float64)
+    blocks = np.asarray(covariance, dtype=np.float64).reshape(2, 3, 2, 3).swapaxes(1, 2)
+    return (r @ blocks @ r.T).swapaxes(1, 2).ravel().tolist()
 
 
 def shift_covariance_reference_point(covariance, displacement):
@@ -159,28 +152,10 @@ def shift_covariance_reference_point(covariance, displacement):
     """
     if all(value == 0.0 for value in displacement):
         return list(covariance)
-    skew = _skew(displacement)
-    transform = [[0.0] * 6 for _ in range(6)]
-    for row in range(3):
-        transform[row][row] = 1.0
-        transform[row + 3][row + 3] = 1.0
-        for column in range(3):
-            transform[row][column + 3] = -skew[row][column]
-    shifted = [0.0] * 36
-    for row in range(6):
-        for column in range(6):
-            value = 0.0
-            for left in range(6):
-                left_value = transform[row][left]
-                if left_value == 0.0:
-                    continue
-                for right in range(6):
-                    right_value = transform[column][right]
-                    if right_value == 0.0:
-                        continue
-                    value += left_value * covariance[left * 6 + right] * right_value
-            shifted[row * 6 + column] = value
-    return shifted
+    transform = np.eye(6)
+    transform[:3, 3:] = -np.asarray(_skew(displacement))
+    matrix = np.asarray(covariance, dtype=np.float64).reshape(6, 6)
+    return (transform @ matrix @ transform.T).ravel().tolist()
 
 
 def identity_transform_message():

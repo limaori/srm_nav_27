@@ -700,6 +700,31 @@ def test_registered_scan_transforms_before_clipping_and_keeps_stamp():
     assert point_cloud2.read_points_numpy(transformed).tolist() == [[1., -2., 0., 42.]]
 
 
+def test_registered_scan_preserves_padded_input_and_nonstandard_offsets():
+    import struct
+    from geometry_msgs.msg import TransformStamped
+    from sensor_msgs_py import point_cloud2
+    from sensor_msgs.msg import PointCloud2, PointField
+
+    transform = TransformStamped()
+    transform.header.frame_id = "odom"
+    transform.transform.rotation.w = 1.0
+    transform.transform.translation.z = 0.25
+    for offset in (0, 4):
+        fields = [PointField(name=name, offset=offset+4*i, datatype=PointField.FLOAT32, count=1)
+                  for i, name in enumerate("xyz")]
+        raw = bytearray(60)
+        for i, z in enumerate((-1., 0., 2.)):
+            struct.pack_into("<fff", raw, 20*i+offset, 1., 2., z)
+        cloud = PointCloud2(height=1, width=3, fields=fields, point_step=20, row_step=60,
+                            data=bytes(raw))
+        output, removed, total = _registered_scan(cloud, transform, 0.)
+        assert (removed, total) == (1, 3)
+        assert bytes(cloud.data) == raw
+        assert point_cloud2.read_points_numpy(output).tolist() == [
+            [1., 2., .25, 0.], [1., 2., 2.25, 0.]]
+
+
 def test_clip_below_drops_floor_reflections_and_keeps_fields():
     """2026-11-27：光面地板的墙面镜像点（z<0）要精确丢掉，intensity 跟着自己的点走。
 

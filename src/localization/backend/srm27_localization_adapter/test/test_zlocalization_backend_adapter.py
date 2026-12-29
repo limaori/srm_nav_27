@@ -238,6 +238,28 @@ def test_rotation_covariance_rotates_every_block():
     _assert(_approx(rotated[35], 0.3), "rz 方差不受 yaw 影响")
 
 
+def test_dense_covariance_and_cross_terms_match_reference():
+    import numpy as np
+
+    rng = np.random.default_rng(2700)
+    message = Odometry()
+    for _ in range(48):
+        factors = rng.normal(size=(6, 6))
+        original = factors @ factors.T
+        message.pose.covariance = original.ravel().tolist()
+        rotation = quaternion_to_matrix(rng.normal(size=4))
+        x, y, z = rng.normal(size=3)
+        full = np.kron(np.eye(2), rotation)
+        expected = full @ original @ full.T
+        rotated = rotation_covariance(message.pose.covariance, rotation)
+        np.testing.assert_allclose(rotated, expected.ravel(), atol=1.e-12)
+        shift = np.eye(6)
+        shift[:3, 3:] = [[0, z, -y], [-z, 0, x], [y, -x, 0]]
+        message.pose.covariance = shift_covariance_reference_point(rotated, (x, y, z))
+        np.testing.assert_allclose(message.pose.covariance, (shift @ expected @ shift.T).ravel(),
+                                   atol=1.e-12)
+
+
 def test_rotation_covariance_preserves_trace_and_symmetry():
     """旋转不改变迹（正交变换），且结果仍对称。"""
     covariance = [0.0] * 36

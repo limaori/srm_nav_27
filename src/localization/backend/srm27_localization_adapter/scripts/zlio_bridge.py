@@ -342,7 +342,16 @@ def _registered_scan(cloud, transform, min_z):
         output.header = transform.header
         return _clip_below(output, min_z)
 
-    local = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"))
+    # ZLIO emits contiguous XYZ with optional per-point padding. Avoid
+    # unpacking the structured array into a second XYZ buffer in this case.
+    if (tuple(f.offset for f in cloud.fields) == (0, 4, 8)
+            and cloud.point_step >= 12 and cloud.row_step >= cloud.point_step * cloud.width
+            and len(cloud.data) >= cloud.row_step):
+        local = np.ndarray((cloud.width, 3), dtype='<f4', buffer=cloud.data,
+                           strides=(cloud.point_step, 4))
+        local.flags.writeable = False
+    else:
+        local = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"))
     world = transform_points(local, transform.transform).astype(np.float32)
     removed = total = 0
     if min_z is not None and math.isfinite(min_z):
