@@ -32,6 +32,7 @@
   <depend>pcl_conversions</depend>
   <build_depend>libnanoflann-dev</build_depend>
   <depend>message_filters</depend>
+  <depend>rm_decision_interfaces</depend>
   <depend>localization_interfaces</depend>
   <depend version_gte="4.2.0" version_lt="4.3.0">gtsam</depend>
   <exec_depend>ament_index_python</exec_depend>

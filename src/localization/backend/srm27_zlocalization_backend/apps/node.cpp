@@ -188,6 +188,14 @@ void LocalizationNode::frameCallback(const nav_msgs::msg::Odometry::ConstSharedP
         if (!controller_->ingestFrame(frame, linear, angular)) {
             return;
         }
+        if (game_status_sub_) {
+            const auto elapsed = match_clock_.elapsed(now().nanoseconds());
+            controller_->updateMatchTime(elapsed, parameters_.frontend_map_from_odom);
+            if (hold_first_match_ && elapsed && *elapsed >= 18.0) {
+                hold_first_match_ = false;
+                RCLCPP_INFO(get_logger(), "simulation test: released prior matching at %.3f s", *elapsed);
+            }
+        }
         const LocalizationProjection projection =
             controller_->project(frame, toTimestamp(rclcpp::Time(odom->header.stamp)));
         publisher_.publishFrame(frame, projection, odom->header.stamp, cloud->header.stamp);
@@ -262,7 +270,7 @@ void LocalizationNode::uwbCallback(const geometry_msgs::msg::PoseStamped::ConstS
 void LocalizationNode::maintenanceCallback() {
     invoke("maintenance", [&] {
         frontend_.maintain(parameters_.runtime.reset.response_timeout_sec);
-        if (controller_)
+        if (controller_ && !hold_first_match_)
             controller_->runMaintenanceCycle();
     });
 }

@@ -113,7 +113,9 @@ RecoveryResult RecoveryMatcher::compute(const RecoveryWork& work) {
     if (work.startup_hint_prior) {
         if (match(work, &*work.startup_hint_prior, result)) {
             result.outcome = RecoveryOutcome::Matched;
-            result.source = "startup hint + scan-to-map";
+            result.source = work.identity.status == LocalizationStatus::FrontendFallback
+                                ? "frontend prediction + scan-to-map"
+                                : "startup hint + scan-to-map";
             return result;
         }
         if (work.force_startup_hint) {

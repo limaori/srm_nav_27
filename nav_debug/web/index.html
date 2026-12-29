@@ -81,6 +81,10 @@
           <label id="dcRouteRow">往返路线
             <select id="dcRoute"><option value="bypass">全程绕行</option><option value="passage">回家都绕行，第二次起出家过洞</option></select>
           </label>
+          <label id="dcDelayRow" title="开赛后第 10 秒切前端，第 18 秒恢复先验配准">
+            <input type="checkbox" id="dcDelay"> 测试首次定位回退
+          </label>
+          <span id="dcDelayStatus" role="status" hidden></span>
           <label id="dcTestRow" hidden>测试树 <select id="dcTest"><option>test_chassis_spin</option></select></label>
           <label><input type="checkbox" id="dcObstacles" checked> 启动随机障碍车</label>
           <span class="muted" id="dcAvoidanceRow">预测式动态避障默认启用</span>

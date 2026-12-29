@@ -98,6 +98,7 @@ void Publisher::publishStatusMarker(LocalizationStatus status, const std::string
             marker.color.g = 1.0F;
             marker.color.b = 0.3F;
             break;
+        case LocalizationStatus::FrontendFallback:
         case LocalizationStatus::ObsDegraded:
             marker.color.r = 1.0F;
             marker.color.g = 0.85F;

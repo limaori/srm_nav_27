@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <rm_decision_interfaces/msg/game_status.hpp>
 #include <functional>
 #include <stdexcept>
 #include <utility>
@@ -124,6 +126,20 @@ void LocalizationNode::configureExecution() {
         create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     map_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     configureInputs();
+    if (parameters_.runtime.prior_map_enabled) {
+        using Game = rm_decision_interfaces::msg::GameStatus;
+        const bool sim = get_parameter("use_sim_time").as_bool();
+        const auto* test = std::getenv("SRM27_SIM_DELAY_FIRST_MATCH");
+        hold_first_match_ = sim && test && std::string(test) == "1";
+        if (hold_first_match_)
+            RCLCPP_WARN(get_logger(), "simulation test: delaying prior matching to match time 18 s");
+        game_status_sub_ = create_subscription<Game>(
+            sim ? "decision_sim/game_status" : "referee/game_status", rclcpp::QoS(1).best_effort(),
+            [this](Game::ConstSharedPtr msg) {
+                match_clock_.observe(msg->game_progress == Game::RUNNING, msg->game_type,
+                                     msg->stage_remain_time, now().nanoseconds());
+            });
+    }
     passage_lease_sub_ = create_subscription<std_msgs::msg::Header>(
         "passage/commit", 1, [this](std_msgs::msg::Header::ConstSharedPtr msg) {
             const double age = (now() - rclcpp::Time(msg->stamp, get_clock()->get_clock_type())).seconds();

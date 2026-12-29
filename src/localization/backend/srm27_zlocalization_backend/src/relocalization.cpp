@@ -102,7 +102,8 @@ RelocalizationResult Search::run() {
         return result;
     }
     backend_name_ = descriptor_source ? descriptor_.name() : request_.position_prior->source;
-    initializing_ = request_.status == LocalizationStatus::Initializing;
+    initializing_ = request_.status == LocalizationStatus::Initializing ||
+                    request_.status == LocalizationStatus::FrontendFallback;
 
     if (descriptor_source) {
         if (!queryCandidates()) {

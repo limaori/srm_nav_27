@@ -27,6 +27,7 @@ find_package(tf2_eigen REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(localization_interfaces REQUIRED)
+find_package(rm_decision_interfaces REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common io kdtree filters)
 find_package(Eigen3 REQUIRED)
 find_path(NANOFLANN_INCLUDE_DIR nanoflann.hpp REQUIRED)
@@ -52,6 +53,7 @@ set(BACKEND_ROS_DEPS
     pcl_conversions
     message_filters
     localization_interfaces
+    rm_decision_interfaces
 )
 
 # 定位算法与运行状态共用一个非 ROS 核心目标。

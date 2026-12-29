@@ -550,6 +550,9 @@ def generate_launch_description():
             condition=IfCondition(use_zlocalization_backend),
             launch_arguments={
                 "config_file": effective_backend_config,
+                "frontend_origin_x": map_to_odom_x,
+                "frontend_origin_y": map_to_odom_y,
+                "frontend_origin_yaw": map_to_odom_yaw,
                 "prior_enabled": zlocalization_prior_enabled,
                 "prior_initialization_only": zlocalization_prior_initialization_only,
                 "loop_enabled": zlocalization_loop_enabled,

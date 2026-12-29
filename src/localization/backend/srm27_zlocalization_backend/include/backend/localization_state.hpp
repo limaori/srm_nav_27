@@ -12,6 +12,7 @@ namespace backend {
 /// 定位状态机。
 enum class LocalizationStatus {
     Initializing,  // 等待首次成功定位
+    FrontendFallback,  // 开赛十秒仍未首次匹配，允许前端递推并继续搜索先验
     Normal,        // 正常几何跟踪
     ObsDegraded,   // 位姿仍可信；系统外部观测连续冲突但尚未达到 SUSPECT 阈值
     Suspect,       // 位姿可疑，重定位恢复中；不重置前端
@@ -63,6 +64,8 @@ public:
     /// 返回当前状态工作代次。
     std::uint64_t generation() const { return generation_; }
 
+    /// 切换至可导航的前端输出，仍保留首次配准的恢复流程。
+    void useFrontendFallback();
     /// 进入初始化状态并清空连续观测证据，保留累计故障诊断。
     void initialize(const std::string& reason);
     /// 清空连续观测证据并推进工作代次，保留累计故障诊断。

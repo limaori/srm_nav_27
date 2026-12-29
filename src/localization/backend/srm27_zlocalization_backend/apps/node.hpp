@@ -35,6 +35,7 @@
 #include "apps/publisher.hpp"
 #include "backend/descriptor.hpp"
 #include "backend/keyframe_map.hpp"
+#include "backend/match_clock.hpp"
 #include "backend/localization.hpp"
 
 namespace backend::ros {
@@ -178,6 +179,9 @@ private:
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_service_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr relocalize_service_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
+    MatchClock match_clock_;
+    rclcpp::SubscriptionBase::SharedPtr game_status_sub_;
+    std::atomic<bool> hold_first_match_{false};
     bool logged_first_frame_ = false;
 };
 

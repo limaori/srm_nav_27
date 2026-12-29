@@ -17,6 +17,8 @@ const char* LocalizationStateMachine::statusName(const LocalizationStatus status
     switch (status) {
         case LocalizationStatus::Initializing:
             return "INITIALIZING";
+        case LocalizationStatus::FrontendFallback:
+            return "FRONTEND_FALLBACK";
         case LocalizationStatus::Normal:
             return "NORMAL";
         case LocalizationStatus::ObsDegraded:
@@ -31,7 +33,8 @@ const char* LocalizationStateMachine::statusName(const LocalizationStatus status
 
 /// 判断当前状态是否允许使用可信全局位姿。
 bool LocalizationStateMachine::poseTrusted(const LocalizationStatus status) {
-    return status == LocalizationStatus::Normal || status == LocalizationStatus::ObsDegraded;
+    return status == LocalizationStatus::Normal || status == LocalizationStatus::ObsDegraded ||
+           status == LocalizationStatus::FrontendFallback;
 }
 
 /// 判断当前状态是否应冻结最后可信的全局位姿。
@@ -41,7 +44,8 @@ bool LocalizationStateMachine::tfFrozen(const LocalizationStatus status) {
 
 /// 判断当前状态是否应执行全局恢复流程。
 bool LocalizationStateMachine::recoveryPath(const LocalizationStatus status) {
-    return status == LocalizationStatus::Initializing || status == LocalizationStatus::Suspect ||
+    return status == LocalizationStatus::Initializing || status == LocalizationStatus::FrontendFallback ||
+           status == LocalizationStatus::Suspect ||
            status == LocalizationStatus::Lost;
 }
 
@@ -56,6 +60,14 @@ void LocalizationStateMachine::advanceGeneration() {
     if (generation_ == 0) {
         ++generation_;
     }
+}
+
+void LocalizationStateMachine::useFrontendFallback() {
+    if (status_ != LocalizationStatus::Initializing) return;
+    status_ = LocalizationStatus::FrontendFallback;
+    reason_ = "10 s after match start, using frontend odometry until first prior match";
+    clearEvidence();
+    advanceGeneration();
 }
 
 /// 进入初始化状态并清空连续观测证据，保留累计故障诊断。

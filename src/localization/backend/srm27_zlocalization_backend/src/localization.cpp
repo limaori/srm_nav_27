@@ -197,6 +197,8 @@ void Localization::initialize() {
         stationary_reset_ = false;
         odometry_connected_ = !config_.prior_map_enabled && !config_.uwb.enabled;
         active_epoch_ = 0;
+        first_prior_matched_ = false;
+        limit_first_correction_ = false;
         poses_.initialize();
         recovery_consensus_.clear();
         // initialize() 会清掉锚点；阈值必须重新注入，否则累计预算会退化成默认值。
@@ -270,6 +272,38 @@ void Localization::beginSuspectRecoveryLocked() {
     if (!config_.prior_map_enabled && config_.uwb.enabled) {
         // 纯 UWB 系统冻结后必须用状态边界后的运动重新建立位置和 yaw 对齐。
         uwb_.restartBootstrap(poses_.transform());
+    }
+}
+
+void Localization::updateMatchTime(std::optional<double> elapsed,
+                                   const Eigen::Matrix4d& map_from_odom) {
+    if (!config_.prior_map_enabled) return;
+    const bool due = elapsed && std::isfinite(*elapsed) && *elapsed >= 10.0;
+    const auto current = status();
+    if ((due && current != LocalizationStatus::Initializing) ||
+        (!due && current != LocalizationStatus::FrontendFallback)) return;
+    const bool changed = withOutputCommit([&] {
+        if (first_prior_matched_ || frontend_status_ != FrontendStatus::Active ||
+            reset_coordinator_.pending() || estimator_failed_ || !frames_.hasLatest())
+            return false;
+        if (!due && state_.status() == LocalizationStatus::FrontendFallback) {
+            state_.initialize("match ended, waiting for first prior match");
+            return true;
+        }
+        if (!due || state_.status() != LocalizationStatus::Initializing ||
+            !map_from_odom.allFinite()) return false;
+        if (!config_.startup_hint.T_map_sensor && active_epoch_ == 0) {
+            poses_.setTransform(map_from_odom);
+            poses_.advanceRevision();
+        }
+        limit_first_correction_ = true;
+        state_.useFrontendFallback();
+        return true;
+    });
+    if (changed) {
+        BACKEND_INFO_STREAM("match clock: " << elapsed.value_or(-1.0) << " s, localization state -> "
+                            << LocalizationStateMachine::statusName(status()));
+        publishState();
     }
 }
 
@@ -347,7 +381,8 @@ bool Localization::ingestFrame(const FrontendFrame& frame,
             }
 
             const LocalizationStatus current = state_.status();
-            const bool can_record = LocalizationStateMachine::poseTrusted(current);
+            const bool can_record = current != LocalizationStatus::FrontendFallback &&
+                                    LocalizationStateMachine::poseTrusted(current);
             if (can_record && trajectory_.shouldCreateKeyframe(frame, config_.keyframes)) {
                 const std::uint64_t generation_before = state_.generation();
                 addTrajectoryKeyframeLocked(frame);

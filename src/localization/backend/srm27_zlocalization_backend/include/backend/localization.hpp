@@ -58,6 +58,9 @@ public:
     /// 可观运动，二者都没有时直接选择里程计 gauge。
     void initialize();
 
+    /// 在已验收的前端帧上检查赛时。无启动提示时采用导航入口提供的 map→odom。
+    void updateMatchTime(std::optional<double> elapsed, const Eigen::Matrix4d& map_from_odom);
+
     /// 接入同步前端帧；旧 epoch、无效数据或当前 epoch 内时间回退时返回 false，
     /// 调用方不得发布或投影被拒绝的帧。
     bool ingestFrame(const FrontendFrame& frame, const Eigen::Vector3d& linear_velocity_sensor,
@@ -358,6 +361,8 @@ private:
     int last_tracking_reference_index_ = -1;
     /// prior_map.initialization_only：首次先验匹配已验收，此后不再产生先验观测。
     bool prior_initialization_only_done_ = false;
+    bool first_prior_matched_ = false;
+    bool limit_first_correction_ = false;
     /// 一次性先验锁存后进入恢复状态只告警一次，避免 5 Hz 刷屏。
     bool prior_initialization_only_recovery_warned_ = false;
 

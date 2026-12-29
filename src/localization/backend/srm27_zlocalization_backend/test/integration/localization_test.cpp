@@ -1,9 +1,127 @@
 // 验证先验恢复、常规跟踪、回环及 UWB 融合的完整提交。
+#include "backend/match_clock.hpp"
+#include "backend/recovery_budget.hpp"
 #include "localization_fixture.hpp"
 
 namespace backend {
 namespace {
 using testing::LocalizationFlow;
+
+TEST(MatchClockTest, RefereeEdgePauseRestartAndLateJoin) {
+    MatchClock clock;
+    constexpr std::int64_t second = 1000000000;
+    EXPECT_FALSE(clock.elapsed(100 * second));
+    clock.observe(false, 4, 300, 120 * second);
+    EXPECT_FALSE(clock.elapsed(150 * second));
+    clock.observe(true, 4, 300, 200 * second);
+    clock.observe(true, 4, 291, 209 * second);
+    EXPECT_LT(*clock.elapsed(210 * second - 1), 10.);
+    EXPECT_DOUBLE_EQ(*clock.elapsed(210 * second), 10.);
+    EXPECT_DOUBLE_EQ(*clock.elapsed(210 * second), 10.);
+    clock.observe(true, 4, 300, 211 * second);
+    EXPECT_DOUBLE_EQ(*clock.elapsed(211 * second), 0.);
+    clock.observe(false, 4, 0, 212 * second);
+    EXPECT_FALSE(clock.elapsed(225 * second));
+    MatchClock late;
+    late.observe(true, 4, 283, 2 * second);
+    EXPECT_DOUBLE_EQ(*late.elapsed(2 * second), 17.);
+    EXPECT_FALSE(late.elapsed(second));
+    MatchClock uc;
+    uc.observe(true, 1, 409, 500 * second);
+    EXPECT_DOUBLE_EQ(*uc.elapsed(500 * second), 11.);
+}
+
+TEST(MatchClockTest, FirstCorrectionChecksCurrentPoseIncludingRotation) {
+    const Eigen::Matrix4d origin = Eigen::Matrix4d::Identity();
+    EXPECT_TRUE(firstCorrectionWithinLimit(origin, testing::scenePose(3, 0, 0, 0), origin, origin));
+    EXPECT_FALSE(firstCorrectionWithinLimit(origin, testing::scenePose(3.001, 0, 0, 0), origin, origin));
+    EXPECT_FALSE(firstCorrectionWithinLimit(origin, testing::scenePose(0, 0, 0, 3.14),
+                                            testing::scenePose(2, 0, 0, 0), origin));
+    EXPECT_FALSE(firstCorrectionWithinLimit(origin, testing::scenePose(0, 0, 0, 3.14),
+                                            origin, testing::scenePose(2, 0, 0, 0)));
+}
+
+TEST_F(LocalizationFlow, MatchTimeFallbackPublishesWithoutAnchoringThenAcceptsFirstPrior) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    const auto anchor = testing::scenePose(.2, -.1, .05, .05);
+    config.startup_hint.T_map_sensor = anchor;
+    config.startup_hint.yaw_rad = .05;
+    config.prior_map_initialization_only = true;
+    start(true);
+    controller->updateMatchTime(20., identity);
+    EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+    const auto first = frame(101, anchor, identity);
+    ASSERT_TRUE(ingest(first));
+    controller->updateMatchTime(std::nullopt, identity);
+    controller->updateMatchTime(9.999, identity);
+    EXPECT_FALSE(controller->project(first, Timestamp::fromSeconds(101)).should_publish_tf);
+    controller->updateMatchTime(10., identity);
+    ASSERT_EQ(controller->status(), LocalizationStatus::FrontendFallback);
+    const auto odom = testing::scenePose(.25, 0, 0, 0);
+    const auto next = frame(102, anchor * odom, odom);
+    ASSERT_TRUE(ingest(next));
+    const auto projected = controller->project(next, Timestamp::fromSeconds(102));
+    EXPECT_TRUE(projected.pose_trusted);
+    EXPECT_TRUE(projected.should_publish_tf);
+    EXPECT_LT((projected.T_map_sensor - anchor * odom).norm(), 1e-8);
+    EXPECT_TRUE(trajectory.empty());
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_FALSE(controller->projectionIsCurrent(projected));
+    controller->updateMatchTime(20., identity);
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(next).T_map_sensor - anchor * odom).norm(), .01);
+}
+
+TEST_F(LocalizationFlow, FallbackRejectsDistantDescriptorThenAcceptsNearbyMatch) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    start(true);
+    const auto first = frame(10, identity, identity);
+    ASSERT_TRUE(ingest(first));
+    const auto origin = testing::scenePose(4., 0., 0., 0.);
+    controller->updateMatchTime(10., origin);
+    // 真值和先验完全吻合，但回退原点偏离 4 m。描述子会召回房间原点。
+    maintain();
+    EXPECT_NE(controller->snapshot().localization.reason.find("exceeds 3 m"),
+              std::string::npos) << controller->snapshot().localization.reason;
+    ASSERT_EQ(controller->status(), LocalizationStatus::FrontendFallback);
+    EXPECT_LT((output(first).T_map_odom - origin).norm(), 1e-8);
+    EXPECT_TRUE(trajectory.empty());
+    EXPECT_TRUE(reset.requests.empty());
+    // 下一帧的里程计误差已减小，允许后端一次接管。
+    const auto next = frame(12, identity, testing::scenePose(-3.9, 0., 0., 0.));
+    ASSERT_TRUE(ingest(next));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(next).T_map_sensor - identity).norm(), .01);
+}
+
+TEST_F(LocalizationFlow, MatchResetWithdrawsFallbackAndUsesConfiguredOrigin) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    start(true);
+    const auto first = frame(1, identity, identity);
+    ASSERT_TRUE(ingest(first));
+    const auto origin = testing::scenePose(1.4, 7.2, 0, .3);
+    controller->updateMatchTime(11., origin);
+    EXPECT_LT((output(first).T_map_odom - origin).norm(), 1e-8);
+    controller->updateMatchTime(std::nullopt, origin);
+    EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+    EXPECT_FALSE(output(first).global_pose_available);
+    controller->updateMatchTime(2., origin);
+    EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+}
+
+TEST_F(LocalizationFlow, FirstPriorBeforeTenSecondsDisablesFallback) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    config.startup_hint.T_map_sensor = identity;
+    start(true);
+    ASSERT_TRUE(ingest(frame(10, identity, identity)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    controller->updateMatchTime(18., testing::scenePose(4., 0, 0, 0));
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(frame(10, identity, identity)).T_map_odom - identity).norm(), .01);
+}
 
 class PriorLoopFlow : public LocalizationFlow, public ::testing::WithParamInterface<bool> {};
 

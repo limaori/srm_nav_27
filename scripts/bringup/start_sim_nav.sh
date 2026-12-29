@@ -1369,14 +1369,32 @@ else
 fi
 start_once "SRM27 导航 + 速度出口 + RViz" "$NAV_PATTERN" "$NAV_CMD"
 
+# 裁判独立于运动许可，必须在等待首次 map→odom 之前就能开赛。
+if [ "$UL_SIM_REFEREE" = true ]; then
+  start_once "SRM27 UL referee" '[u]l_referee_sim[.]py' \
+    "ros2 run srm27_behavior ul_referee_sim.py --ros-args -r __ns:=/${ROBOT_NS} -p use_sim_time:=true"
+fi
+
 # 决策树和手动恒速都可能在没有目标时转动底盘，先留出 LIO 的静止初始化窗口。
 MOTION_READY=1
 if [ "$DRY_RUN" != "1" ] && [ "$USE_LIO_ODOMETRY" = "true" ] && {
      [ -n "$BEHAVIOR_TREE" ] || awk -v v="$CHASSIS_SPIN_WZ" 'BEGIN{ exit (v == 0) }'; }; then
-  echo "[启动] 等导航激活后再启动自转/决策（最长 ${CHASSIS_SPIN_READY_TIMEOUT}s）。"
+  echo "[启动] 等导航激活后再启动自转/决策（最长 ${CHASSIS_SPIN_READY_TIMEOUT}s，调试台手动开赛前的等待不计入）。"
   _motion_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
   MOTION_READY=0
-  while [ "$(date +%s)" -lt "$_motion_deadline" ]; do
+  while true; do
+    # 未配准时 Nav2 可能还在等 map→odom。调试台的赛前等待不要耗尽激活超时。
+    if [[ "$UL_SIM_REFEREE" = true && -n "${SRM27_UL_CONTROL_DIR:-}" &&
+          -d "${SRM27_UL_CONTROL_DIR:-}" && ! -f "${SRM27_UL_CONTROL_DIR:-}/started" ]]; then
+      _motion_deadline=$(( $(date +%s) + CHASSIS_SPIN_READY_TIMEOUT ))
+      if [ "$OPEN_MODE" = direct ]; then
+        for _core in "${direct_core_pids[@]}"; do
+          kill -0 "$_core" 2>/dev/null || break 2
+        done
+      fi
+    elif [ "$(date +%s)" -ge "$_motion_deadline" ]; then
+      break
+    fi
     _motion_state="$(bash -c "source '$WS_DIR/install/local_setup.bash' >/dev/null 2>&1; timeout 6 ros2 lifecycle get '/$ROBOT_NS/bt_navigator'" 2>/dev/null)" || true
     if [[ "$_motion_state" == active* ]]; then
       MOTION_READY=1
@@ -1392,7 +1410,7 @@ fi
 if [ -n "$BEHAVIOR_TREE" ] && [ "$MOTION_READY" = "1" ]; then
   BEHAVIOR_CMD="ros2 launch srm27_behavior srm27_behavior_launch.py namespace:=${ROBOT_NS} use_sim_time:=True target_tree:=${BEHAVIOR_TREE}"
   if [ "$BEHAVIOR_TREE" = rmul_2027 ]; then
-    BEHAVIOR_CMD="$BEHAVIOR_CMD ul_route:=$UL_ROUTE ul_sim_referee:=$UL_SIM_REFEREE"
+    BEHAVIOR_CMD="$BEHAVIOR_CMD ul_route:=$UL_ROUTE ul_sim_referee:=$UL_SIM_REFEREE ul_external_referee:=$UL_SIM_REFEREE"
     BEHAVIOR_CMD="$BEHAVIOR_CMD ul_require_localization:=$USE_ZLOC"
   fi
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。

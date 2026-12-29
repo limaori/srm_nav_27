@@ -102,6 +102,7 @@ struct WorldCloudOutputParameters {
 /// 汇集后端核心参数与 ROS 接口配置。
 struct NodeConfig {
     Config runtime;
+    Eigen::Matrix4d frontend_map_from_odom = Eigen::Matrix4d::Identity();
     RosInputParameters input;
     DescriptorParameters descriptor;
     MapStorageParameters maps;

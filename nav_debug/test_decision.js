@@ -152,3 +152,36 @@ test('补血记录分轮跳转，梁下锁存独立于换目标，缺失阶段�
   render();
   assert.equal($('dcTrips').hidden, true);
 });
+
+test('定位未就绪时允许本局赛前手动开赛，回放、断流、旧会话均禁止', () => {
+  const {ctx, $, data, render} = desk();
+  ctx.launchApi.status.config = {mode: 'sim', behavior_tree: 'rmul_2027', ul_sim_referee: true,
+    delay_first_match: true};
+  data.live = true;
+  data.decision = [];
+  data.simGameStatus = [[1000, {game_progress: 1, stage_remain_time: 300}]];
+  render();
+  assert.equal($('dcMatchStart').disabled, true);
+  ctx.view = 'live';
+  render();
+  assert.equal($('dcMatchStart').disabled, false);
+  assert.match($('dcDelayStatus').textContent, /请手动开赛/);
+  ctx.t = 2600;
+  render();
+  assert.equal($('dcMatchStart').disabled, true);
+  ctx.t = 1000;
+  data.ulSession = 'old';
+  render();
+  assert.equal($('dcMatchStart').disabled, true);
+  data.ulSession = 'match1';
+  data.simGameStatus.push([12000, {game_progress: 4, stage_remain_time: 289}]);
+  data.loc = [[12000, 'FRONTEND_FALLBACK']];
+  ctx.t = 12000;
+  render();
+  assert.equal($('dcMatchStart').disabled, true);
+  assert.match($('dcDelayStatus').textContent, /11 s.*前端里程计接管/);
+  ctx.launchApi.status.config.mode = 'real';
+  render();
+  assert.equal($('dcMatchStart').hidden, true);
+  assert.equal($('dcDelayStatus').hidden, true);
+});

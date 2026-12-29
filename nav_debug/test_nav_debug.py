@@ -449,6 +449,20 @@ class DecisionBenchTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 server.build_command(dict(self.config, **change))
 
+    def test_delay_first_match_requires_dongshao_ul_fixture_and_continuous_prior(self):
+        config = dict(self.config, localization_mode="lio", backend_enabled=True,
+                      backend_optimization="prior", delay_first_match=True)
+        with patch.object(server, "resolve_zloc_map", return_value=Path("fixture")), \
+                patch.object(server, "validate_model_prior"), patch.object(server, "_validate_zloc_map_pair"):
+            for opt in ("prior", "prior_loop"):
+                server.validate(dict(config, backend_optimization=opt))
+            for changes in (dict(ul_sim_referee=False), dict(backend_optimization="none"),
+                            dict(zloc_prior_initialization_only=True), dict(delay_first_match="false"),
+                            dict(robot_model="legacy", ul_route="bypass"), dict(mode="real"),
+                            dict(localization_frontend="point_lio"), dict(backend_enabled=False)):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    server.validate(dict(config, **changes))
+
     def test_damage_is_session_local_and_requires_live_referee(self):
         current = {"config": self.config, "ul_session": "current"}
         request = {"session": "current", "amount": 1}

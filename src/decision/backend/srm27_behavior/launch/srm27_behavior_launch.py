@@ -113,8 +113,9 @@ def generate_launch_description():
         elif fixture:
             raise ValueError("UL fixture requires rmul_2027")
         if fixture:
-            actions.append(Node(package="srm27_behavior", executable="ul_referee_sim.py",
-                                output="screen", parameters=[{"use_sim_time": True}]))
+            if LaunchConfiguration("ul_external_referee").perform(context).lower() != "true":
+                actions.append(Node(package="srm27_behavior", executable="ul_referee_sim.py",
+                                    output="screen", parameters=[{"use_sim_time": True}]))
             actions.append(SetRemap("/srm/sefdefined", "decision_sim/identity"))
             for name in ("game_status", "rfid_status", "event_data", "projectile_allowance",
                          "robot_status", "ally_robot_hp", "switch_position", "buff", "ground_robot_position"):
@@ -159,6 +160,7 @@ def generate_launch_description():
     ld.add_action(declare_params_file_cmd)
     ld.add_action(DeclareLaunchArgument("ul_route", default_value="bypass"))
     ld.add_action(DeclareLaunchArgument("ul_sim_referee", default_value="false"))
+    ld.add_action(DeclareLaunchArgument("ul_external_referee", default_value="false"))
     ld.add_action(DeclareLaunchArgument("ul_require_localization", default_value="false"))
     ld.add_action(declare_target_tree_cmd)
     ld.add_action(declare_enforce_mux_guard_cmd)

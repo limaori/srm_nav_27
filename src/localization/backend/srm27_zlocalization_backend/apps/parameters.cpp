@@ -36,6 +36,12 @@ NodeConfig ParameterReader::load() {
 /// 读取坐标系、话题、同步器和 body 外参。
 void ParameterReader::loadCommonInput() {
     getParam("common/frontend", parameters_.input.frontend);
+    std::vector<double> origin{0.0, 0.0, 0.0};
+    getParam("match/frontend_xyyaw", origin);
+    if (origin.size() != 3 ||
+        !std::all_of(origin.begin(), origin.end(), [](double v) { return std::isfinite(v); }))
+        throw std::invalid_argument("match.frontend_xyyaw requires finite x, y, yaw");
+    parameters_.frontend_map_from_odom = yawGuess(origin[2], Eigen::Vector3d(origin[0], origin[1], 0.0));
     getParam("common/frame_topic", parameters_.input.frame_topic);
     getParam("common/prediction_topic", parameters_.input.prediction_topic);
     getParam("common/session_topic", parameters_.input.session_topic);

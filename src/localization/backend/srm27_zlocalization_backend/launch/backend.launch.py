@@ -102,6 +102,7 @@ def generate_launch_description():
         # （front_mid360）与实车（livox_imu），且轨迹/日志不允许落到进程 CWD 下。
         'sensor_frame': '',
         'odom_frame': '',
+        'frontend_origin_x': '0.0', 'frontend_origin_y': '0.0', 'frontend_origin_yaw': '0.0',
         'trajectory_directory': ''
     }
 
@@ -109,6 +110,8 @@ def generate_launch_description():
     def setup(context):
         args = {key: LaunchConfiguration(key).perform(context) for key in defaults}
         params = load_params(args['config_file'])
+        params.setdefault('match', {})['frontend_xyyaw'] = [
+            float(args['frontend_origin_' + key]) for key in ('x', 'y', 'yaw')]
         if args['mode'] not in ('config', 'mapping', 'localization'):
             raise ValueError('mode must be config, mapping or localization')
         if args['mode'] != 'config':

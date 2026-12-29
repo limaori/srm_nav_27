@@ -750,6 +750,10 @@ def validate(c):
             raise ValueError("UL 决策需要 RMUL 2027 配套的仿真世界和地图")
         if route == "passage" and (c.get("robot_model") != "dongshao" or c.get("dongshao_mode", "normal") != "normal"):
             raise ValueError("UL 过洞需要常态洞哨")
+    delay = c.get("delay_first_match", False)
+    if not isinstance(delay, bool) or (delay and not (
+            ul and fixture and supports_disturbance(c) and c.get("robot_model") == "dongshao")):
+        raise ValueError("延迟首次匹配测试仅支持带模拟裁判的 UL 洞哨仿真和 ZLIO 持续先验")
     disturb = c.get("disturb_localization_on_start", False)
     if not isinstance(disturb, bool):
         raise ValueError("启动随机定位扰动必须是布尔值")
@@ -1796,6 +1800,9 @@ def start(c, dry_run=False):
         disturbance_session = None
         _clear_ul_control()
         env.pop("SRM27_UL_CONTROL_DIR", None)
+        env.pop("SRM27_SIM_DELAY_FIRST_MATCH", None)
+        if c.get("delay_first_match"):
+            env["SRM27_SIM_DELAY_FIRST_MATCH"] = "1"
         if c.get("ul_sim_referee"):
             ul_control = Path(tempfile.mkdtemp(prefix="ul-", dir=live_dir))
             env["SRM27_UL_CONTROL_DIR"] = str(ul_control)

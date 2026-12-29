@@ -89,6 +89,8 @@ ZLIO 桥接节点检查仿真时钟和后端可信度。扰动绕当前传感器
 
 从 [本机决策页](http://127.0.0.1:8765/?decision) 启动 UL 时，导航配置使用 `behavior_tree=rmul_2027`、`ul_route=bypass|passage`、`ul_sim_referee=true`。`bypass` 全程绕行。`passage` 首次出家绕行，第二次起出家走己方洞，所有回程均绕行。模拟裁判只支持配套 RMUL 仿真，过洞须使用常态洞哨。UC 和 test 沿用各自的行为树。详见[操作和回放](README.md#决策测试台)。
 
+- `POST /api/decision/start-match` 仅接收同源本机请求 `{"session":"本次 ul_session"}`。限当前托管的 UL 仿真裁判处于准备阶段且状态新鲜时使用，重复提交会被拒绝。模拟裁判独立于 Nav2 激活启动。收到 `queued=true` 后以 `simGameStatus` 回传的比赛阶段为准。
+- `POST /api/launch/start` 的 `delay_first_match` 默认为 `false`。仅带 UL 仿真裁判的洞哨 ZLIO 持续先验导航可设为 `true`。测试会暂停首次先验匹配，开赛满 10 秒允许前端接管，第 18 秒起恢复配准。可通过 `loc` 序列检查 `INITIALIZING → FRONTEND_FALLBACK → NORMAL`。回退状态沿用后端唯一的 map→odom 发布链。首次修正须在 3 m 内，包含机体和二维导航投影。仿真订阅 `decision_sim/game_status`，实车订阅 `referee/game_status`，均按机器人命名空间解析。
 - `POST /api/decision/damage` 只接受同源本机页面。请求体包含本次会话的 `session` 和整数 `amount`（1 至 400）。服务端比对当前托管的仿真会话和实时采集代次，检查比赛阶段、身份和决策时效。成功时的 `queued` 表示已交给模拟裁判，实际血量以回传为准。该操作不写下位机或真实裁判话题。
 - 新录制包含 `decision/status`、`decision/tree`、身份与裁判字段。v2.0 在决策状态内记录整程 `waypoints`，在 `nav` 序列中按状态或目标变化记录时间、状态码、动作名和 UUID。v2.1 的 UL 决策增加本程次数 `sortie` 和当前路线 `active_route`，`route` 仍表示启动策略。旧录制仍可读，缺失的字段留空。带五车的 UL 仿真会在停止录制时附加对应的动态车轨迹和接触事件，请先停止录制再结束仿真。回放页的补血记录和本帧链接均为只读操作。
 - `?decision=<录制 ID>&ms=<毫秒>` 可直接打开保存在该服务器上的录制。仅本地导入的文件没有服务器链接。

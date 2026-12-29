@@ -6,7 +6,7 @@ function passagePhaseName(phase) {
 (() => {
   const leagues = { ul: 'UL', uc: 'UC', test: 'test' };
   const states = ['未执行', '运行中', '成功', '失败', '跳过'];
-  const spins = { MOVING_SLOW: '导航中', ARRIVED_FAST: '到点驻守', SUPPLY_HOLD: '补给驻留',
+  const spins = { MOVING_SLOW: '导航中', ARRIVED_FAST: '到点驻守', SUPPLY_HOLD: '补给驻留', RETURN_HOME: '返家补血',
     PASSAGE_ALIGN: '过洞接管', MATCH_STOP: '停止', TEST_CONSTANT_SPIN: '恒速自转' };
   const modes = { wait: '等待放行', recover: '返家补血', control: '前往中央' };
   const post = (path, body) => apiJson('/api/' + path, {
@@ -197,6 +197,7 @@ function passagePhaseName(phase) {
     league = next;
     for (const el of all('[data-league]')) el.setAttribute('aria-pressed', el.dataset.league === league);
     $('dcRouteRow').hidden = league !== 'ul';
+    $('dcDelayRow').hidden = league !== 'ul';
     $('dcTestRow').hidden = league !== 'test';
     $('dcHealth').hidden = league !== 'ul';
     $('dcStart').textContent = '启动 ' + leagues[league] + ' 仿真';
@@ -243,11 +244,23 @@ function passagePhaseName(phase) {
       v.game_progress === 4 && v.status_valid && hp > 0;
     $('dcStart').disabled = busy || running;
     $('dcStop').disabled = busy || !running || launchApi.status?.config?.mode !== 'sim';
+    // 裁判独立于导航启动。无 map→odom 时决策节点可能还没启动。
+    const game = sample('simGameStatus');
+    const gameFresh = game?.[1] && t - game[0] <= 1500;
     $('dcMatchStart').hidden = !ulSim;
-    $('dcMatchStart').disabled = busy || !ulSim || !d.live || !liveState.active ||
-      !d.ulSession || d.ulSession !== launchApi.status?.ul_session || !fresh ||
-      v.tree !== 'rmul_2027' || !v.status_valid || v.game_progress !== 1 ||
-      matchStartQueued === d.ulSession;
+    $('dcMatchStart').disabled = busy || !ulSim || !d.live || view !== 'live' || !liveState.active ||
+      !d.ulSession || d.ulSession !== launchApi.status?.ul_session || !gameFresh ||
+      game[1].game_progress !== 1 || matchStartQueued === d.ulSession;
+    const test = $('dcDelayStatus');
+    test.hidden = !(ulSim && launchConfig.delay_first_match && d.live);
+    if (!test.hidden) {
+      const loc = sample('loc');
+      const state = loc && t - loc[0] <= 1500 ? loc[1] : '等待定位';
+      const phase = !gameFresh ? '等待模拟裁判' : game[1].game_progress === 1 ? '请手动开赛' :
+        game[1].game_progress === 4 ? '已赛 ' + (300 - game[1].stage_remain_time) + ' s' : '比赛结束';
+      test.textContent = phase + ' · 10 s 前端回退 / 18 s 恢复匹配 · ' +
+        (state === 'FRONTEND_FALLBACK' ? '前端里程计接管' : state === 'NORMAL' ? '后端已匹配' : state);
+    }
     for (const el of all('.dc-bar select, .dc-bar input, [data-league]')) el.disabled = busy || running;
     for (const el of $('dcDamage').elements) el.disabled = !canDamage;
     $('dcDamageNote').textContent = !d.live ? '回放只读，拖动下方时间轴查看每帧状态。' :
@@ -272,7 +285,7 @@ function passagePhaseName(phase) {
     const action = !fresh ? (status ? '数据陈旧' : '等待数据') :
       auto && v.hp === 0 && v.status_valid ? '等待复活' :
       trusted === false || v.localization_ready === false ? '定位不可信' :
-      auto && v.spin_mode === 'ARRIVED_FAST' ? '中央驻守' :
+      auto && v.spin_mode === 'ARRIVED_FAST' ? (v.arrived === false ? '中央区内行进' : '中央驻守') :
       league !== 'test' && v.mode === 'wait' ? '等待放行' : spins[v.spin_mode] || v.spin_mode || modes[v.mode] || v.mode;
     const why = auto && v.returning && v.mode === 'control' && (v.passage_committed || v.passage_under_beam) ? '出洞后返家' :
       leg || (v.mode === 'recover' ? '返家补血' : route);
@@ -379,7 +392,7 @@ function passagePhaseName(phase) {
       planner_frontend: 'yastar', planner_backend: 'minimum_snap', controller: 'minco_mpc',
       rviz: true, gazebo_gui: false, dynamic_obstacles: $('dcObstacles').checked,
       behavior: true, behavior_tree: league === 'test' ? $('dcTest').value : map,
-      ...(ul ? { ul_route: $('dcRoute').value, ul_sim_referee: true } : {}),
+      ...(ul ? { ul_route: $('dcRoute').value, ul_sim_referee: true, delay_first_match: $('dcDelay').checked } : {}),
     };
     renderLaunchStatus(await post('launch/start', config), true);
     switchView('live');

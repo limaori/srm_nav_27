@@ -20,9 +20,23 @@
 #pragma once
 
 #include "backend/config.hpp"
+#include "backend/pose_output.hpp"
 #include "backend/work.hpp"
 
 namespace backend {
+
+/// 限制雷达、机体和二维导航 TF 的实际跳变，旋转可能放大远离原点处的偏差。
+inline bool firstCorrectionWithinLimit(const Eigen::Matrix4d& before, const Eigen::Matrix4d& after,
+                                       const Eigen::Matrix4d& odom_sensor,
+                                       const Eigen::Matrix4d& sensor_body) {
+    if (!before.allFinite() || !after.allFinite()) return false;
+    const Eigen::Matrix4d odom_body = odom_sensor * sensor_body;
+    auto allowed = [](const Eigen::Matrix4d& delta, const Eigen::Matrix4d& pose) {
+        return (delta * pose.col(3)).head<3>().squaredNorm() <= 9.0;
+    };
+    return allowed(after - before, odom_sensor) && allowed(after - before, odom_body) &&
+           allowed(planarMapFromOdom(after) - planarMapFromOdom(before), odom_body);
+}
 
 /// 恢复提交幅度是否落在预算内。
 ///

@@ -94,6 +94,20 @@ std::optional<RelocalizationPositionPrior> Localization::makeUwbRecoveryPriorLoc
 /// 在第零代初始化期间构造待几何验证的启动提示。
 std::optional<RelocalizationPositionPrior> Localization::makeStartupHintPriorLocked(
     const FrontendFrame& frame) const {
+    if (state_.status() == LocalizationStatus::FrontendFallback) {
+        // 已允许移动。搜索中心必须跟随前端，不能一直在出生点尝试。
+        const Eigen::Matrix4d predicted = poses_.transform() * frame.odom_pose;
+        RelocalizationPositionPrior prior;
+        prior.source = "frontend";
+        prior.map_point = predicted.block<3, 1>(0, 3);
+        prior.runtime_sensor_point = Eigen::Vector3d::Zero();
+        prior.R_yawless_sensor = predicted.block<3, 3>(0, 0);
+        prior.yaw_seed_rad = 0.0;
+        prior.allow_yaw_sweep_fallback = false;
+        prior.search_radius = 3.0;
+        prior.max_candidates = config_.relocalization.relocalization_max_candidates;
+        return prior;
+    }
     if (!config_.prior_map_enabled || state_.status() != LocalizationStatus::Initializing ||
         frame.epoch != 0 || !config_.startup_hint.T_map_sensor.has_value()) {
         return std::nullopt;
@@ -205,7 +219,8 @@ std::optional<RecoveryWork> Localization::captureRecovery() {
     }
     work.startup_hint_prior = makeStartupHintPriorLocked(frames_.latest());
     work.force_startup_hint =
-        work.startup_hint_prior.has_value() && config_.startup_hint.force_until_matched;
+        current == LocalizationStatus::Initializing && work.startup_hint_prior.has_value() &&
+        config_.startup_hint.force_until_matched;
     work.uwb_prior = makeUwbRecoveryPriorLocked(frames_.latest());
     work.source_history.assign(frames_.history().begin(), frames_.history().end());
     return work;
@@ -274,7 +289,7 @@ PoseCorrectionDelta Localization::applyRecoveryLocked(const RecoveryWork& work,
     transition = state_.onTrustedCorrection("recovered via " + result.source,
                                             TrustedCorrectionSource::Relocalization);
     if (config_.prior_map_enabled && config_.prior_map_initialization_only &&
-        transition.previous == LocalizationStatus::Initializing) {
+        !first_prior_matched_) {
         // 一次性先验：初始匹配已建立 map->odom，此后不再产生先验观测，
         // 全局位姿完全由前端里程计传播（等价于静态 map->odom + LIO）。
         prior_initialization_only_done_ = true;
@@ -361,6 +376,19 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                 // （2026-11-27 19:39 包：7 次一致 1.2 m 的恢复全被拒，70 s 没能提交一次）。
                 const Eigen::Matrix4d candidate_T_map_odom =
                     result.pose * work.frame.odom_pose.inverse();
+                // 对同一最新时刻比较，包含配准计算期间的运动与旋转引起的位移。
+                // 首次超过上限时保留前端输出并重试，人工请求与一致证据均不可越过。
+                if (limit_first_correction_ &&
+                    !firstCorrectionWithinLimit(poses_.transform(), candidate_T_map_odom,
+                                                frames_.latest().odom_pose,
+                                                config_.uwb.T_sensor_body)) {
+                    if (manual) clearManualRelocalizationRequestLocked();
+                    allow_reset = false;
+                    transition = state_.onRecoveryRelocalizationFailure(
+                        config_.recovery.suspect_failures_before_lost,
+                        "first prior match exceeds 3 m from frontend");
+                    return true;
+                }
                 const AnchorDecision anchor_decision = poses_.judgeCorrection(candidate_T_map_odom);
                 const bool within_anchor_budget =
                     anchor_decision.verdict != AnchorVerdict::Reject;
@@ -427,6 +455,8 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                     budget_overridden = true;
                 }
                 applied_correction = applyRecoveryLocked(work, result, transition, released);
+                first_prior_matched_ = true;
+                limit_first_correction_ = false;
                 anchor_released = released;
                 estimator_failed_ = false;
                 accepted = true;

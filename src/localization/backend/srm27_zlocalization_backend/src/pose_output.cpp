@@ -130,7 +130,9 @@ LocalizationProjection PoseOutput::project(const FrontendFrame& frame, const Tim
     if (out.pose_trusted) {
         populateCovariance(frame.odom_pose, frame.pose_covariance, frame.pose_covariance_valid,
                            frame.epoch, frame.timestamp, out);
-        if (active_frame && trusted_pose_.updateIfNewer(out.T_map_sensor, stamp, frame.epoch)) {
+        // 回退允许输出 TF，但不把里程计作为已验收的几何锚。
+        if (active_frame && out.status != LocalizationStatus::FrontendFallback &&
+            trusted_pose_.updateIfNewer(out.T_map_sensor, stamp, frame.epoch)) {
             trusted_covariance_ = out.pose_covariance_valid
                                       ? std::optional<PoseCovariance6d>(out.pose_covariance)
                                       : std::nullopt;
