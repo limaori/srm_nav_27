@@ -1281,8 +1281,11 @@ def test_ul_auto_thresholds_and_hold(ul_auto, maximum):
     wait_for(lambda: a.spin_requests and a.spin_requests[-1] == 2.5, "travel spin")
     a.x, a.y = 4.5, -3.2
     a.rfid.center_gain_point_rmul = 1
+    wait_for(lambda: a.reports[-1]["spin_mode"] == "ARRIVED_FAST", "center entry did not switch spin")
+    assert not a.reports[-1]["finished"], "center spin waited for navigation completion"
+    assert len(a.accepted()) == 1, "center entry unexpectedly changed the navigation goal"
     a.succeed = True
-    wait_for(lambda: a.reports[-1]["spin_mode"] == "ARRIVED_FAST", "missing hold")
+    wait_for(lambda: a.reports[-1]["finished"], "navigation completion was not observed")
     a.succeed = False
     trigger = maximum * 30 // 100
     release = maximum * 95 // 100
