@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[4]
 def run_cli(platform, *args, frontend_args=('--lio', '--lio-frontend', 'zlio'), **environment):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('ZLOC_', 'START_', 'USE_', 'MAP_', 'LIO_'))}
+    # Entrypoints source env_srm27.sh, whose example MAP is site-local.
+    # Keep this switch test independent of local maps and automatic prior bundles.
+    if not {'-m', '--map'}.intersection(args):
+        args = ('-m', 'rmul_slalom_tunnel', *args)
     env.update(DRY_RUN='1', PREKILL='0', **environment)
     return subprocess.run(
         ['bash', str(ROOT / f'scripts/bringup/start_{platform}_nav.sh'),

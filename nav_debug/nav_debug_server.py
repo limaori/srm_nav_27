@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from nav_debug_resources import launch_identity
+from nav_debug_resources import launch_identity, read_stat
 
 try:
     import yaml
@@ -945,7 +945,29 @@ def _group_alive(pgid):
         return False
     except PermissionError:
         return True
-    return True
+    # killpg(0) includes zombies. If the host exited, look for a live member
+    # before reporting a failed stop or blocking the next launch.
+    try:
+        if os.getpgid(pgid) == pgid:
+            read_stat(pgid)
+            return True
+    except (ProcessLookupError, FileNotFoundError):
+        pass
+    except (OSError, IndexError, ValueError):
+        return True
+    with os.scandir('/proc') as entries:
+        for entry in entries:
+            if not entry.name.isdecimal():
+                continue
+            try:
+                if os.getpgid(int(entry.name)) == pgid:
+                    read_stat(int(entry.name))
+                    return True
+            except (ProcessLookupError, FileNotFoundError):
+                continue
+            except (OSError, IndexError, ValueError):
+                return True
+    return False
 
 def _running_locked():
     return proc is not None and _group_alive(proc.pid)
@@ -1902,8 +1924,8 @@ def _terminate_group(pgid):
             os.killpg(pgid, sig)
         except ProcessLookupError:
             return
-        deadline = time.time() + wait_s
-        while time.time() < deadline:
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
             with lock:
                 _refresh_locked()
                 alive = _running_locked()

@@ -274,7 +274,6 @@ SIM_CONFIG_OVERRIDE="${SIM_CONFIG_FILE:-}"
 # 1 = --test-behavior：起测试行为树，并让 mux 不要求决策许可（无裁判输入也能动）。
 BEHAVIOR_TEST="${BEHAVIOR_TEST:-0}"
 TEST_BEHAVIOR_TREE="${TEST_BEHAVIOR_TREE:-test_chassis_spin}"
-BEHAVIOR_PATTERN='[s]rm27_behavior_launch\.py|[s]rm27_behavior_server'
 MAP_NAME="${MAP_NAME:-}"
 MAP_FILE="${MAP:-}"
 PARAMS_FILE="${PARAMS_FILE:-}"
@@ -1069,15 +1068,18 @@ USE_FAKEYAW_ARG="True"
 COMMAND_FRAME_ARG="gimbal_yaw_fake"
 
 # ---------- 进程检测 / 清理 ----------
-# 方括号包住首字符, 避免 pgrep 匹配到自身命令行。
-GAZEBO_PATTERN='(^|/)(gzserver|gzclient|gazebo)([[:space:]]|$)|[i]gn[[:space:]]+gazebo|[g]z[[:space:]]+sim|[r]os2[[:space:]]+launch[[:space:]]+srm27_gazebo_simulator'
-GAZEBO_RESIDUAL_PATTERN='[/]ros_gz_bridge/parameter_bridge[[:space:]]+/clock@rosgraph_msgs/msg/Clock\[gz.msgs.Clock|[s]rm_velocity_adapter|[r]obot_state_publisher.*__ns:=/red_standard_robot1'
-NAV_PATTERN='[r]os2[[:space:]]+launch[[:space:]]+srm27_nav_bringup[[:space:]]+(nav_srm_simulation_launch|nav_simulation_launch)\.py'
-
+# 和清理共用一份匹配逻辑。仿真宿主的 shell 命令行也可能包含启动指令。
+export ROBOT_NS
 GAZEBO_LOCK_FILE="${SRM27_GAZEBO_LOCK_FILE:-${XDG_RUNTIME_DIR:-/tmp}/srm27_sentry_gazebo.lock}"
 
 process_running() {
-  pgrep -u "$(id -u)" -f "$1" >/dev/null 2>&1
+  local rc=0
+  python3 "$SCRIPT_DIR/stack_processes.py" "$1" --running || rc=$?
+  if ((rc > 1)); then
+    echo "[错误] 无法检查 $1 进程，取消启动。" >&2
+    exit "$rc"
+  fi
+  return "$rc"
 }
 
 gazebo_lock_held() {
@@ -1095,8 +1097,8 @@ gazebo_lock_held() {
 # 上次 launch 异常退出时, /clock bridge 与机器人节点可能留在后台;
 # 没有 Gazebo 本体却有这些残留时先清掉, 避免新旧时钟并存。
 cleanup_orphaned_gazebo() {
-  process_running "$GAZEBO_PATTERN" && return 0
-  process_running "$GAZEBO_RESIDUAL_PATTERN" || return 0
+  process_running gazebo && return 0
+  process_running bridge || return 0
 
   echo "[提示] 检测到上次仿真的残留进程, 正在清理..."
   WAIT_SECONDS="${GAZEBO_CLEANUP_WAIT_SECONDS:-5}" "$SCRIPT_DIR/kill_gzb.sh"
@@ -1119,18 +1121,17 @@ prekill_leftovers() {
   fi
 
   echo "[清理] 启动前先结束残留的 Nav2 导航栈 / Gazebo / RViz 进程..."
-  local name
+  local name failed=0
   for name in kill_nav.sh kill_gzb.sh kill_rviz.sh; do
-    if [ ! -x "$SCRIPT_DIR/$name" ]; then
-      echo "[警告] 未找到可执行脚本: $SCRIPT_DIR/$name (跳过)" >&2
-      continue
-    fi
-    if ! "$SCRIPT_DIR/$name"; then
-      # 退出码非 0 只代表"还有进程没死透", 两个 kill 脚本该 SIGINT/SIGKILL 的都发过了;
-      # 这里只告警不阻断, 免得清理失败反而连启动都做不了。
-      echo "[警告] $SCRIPT_DIR/$name 退出码非 0: 可能有进程未能结束, 继续启动。" >&2
+    if ! ROBOT_NS="$ROBOT_NS" "$SCRIPT_DIR/$name"; then
+      echo "[错误] $name 清理失败。" >&2
+      failed=1
     fi
   done
+  if [ "$failed" != 0 ]; then
+    echo "[错误] 清理未完成，取消启动以免重复起栈。" >&2
+    return 1
+  fi
 }
 
 # ---------- 终端 ----------
@@ -1178,10 +1179,10 @@ open_term() {
 
 start_once() {
   local title="$1"
-  local process_pattern="$2"
+  local role="$2"
   local cmd="$3"
 
-  if [ "$DRY_RUN" != "1" ] && process_running "$process_pattern"; then
+  if [ "$DRY_RUN" != "1" ] && process_running "$role"; then
     echo "[跳过] 已检测到正在运行的进程: $title"
     return 0
   fi
@@ -1270,7 +1271,7 @@ fi
 printf '\n终端模式  : %s (%s)\n' "$OPEN_MODE" "$TERMINAL"
 echo
 
-prekill_leftovers
+prekill_leftovers || exit 1
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
@@ -1285,7 +1286,11 @@ if [ "$DRY_RUN" != "1" ]; then
   echo "[1/3] 启动 SRM Gazebo 仿真..."
   cleanup_orphaned_gazebo
 
-  if process_running "$GAZEBO_PATTERN" || gazebo_lock_held; then
+  if process_running gazebo || gazebo_lock_held; then
+    if [ "${PREKILL:-1}" != 0 ]; then
+      echo "[错误] Gazebo 仍在运行或锁未释放，取消启动。" >&2
+      exit 1
+    fi
     echo "[跳过] 已检测到正在运行或正在启动的 Gazebo 仿真。"
   else
     GAZEBO_LOCK_FILE_Q="$(printf '%q' "$GAZEBO_LOCK_FILE")"
@@ -1367,11 +1372,11 @@ if [ -n "$BEHAVIOR_TREE" ] && [ "$BEHAVIOR_TEST" != "1" ]; then
 else
   NAV_CMD="$NAV_CMD decision_required:=false"
 fi
-start_once "SRM27 导航 + 速度出口 + RViz" "$NAV_PATTERN" "$NAV_CMD"
+start_once "SRM27 导航 + 速度出口 + RViz" nav-launch "$NAV_CMD"
 
 # 裁判独立于运动许可，必须在等待首次 map→odom 之前就能开赛。
 if [ "$UL_SIM_REFEREE" = true ]; then
-  start_once "SRM27 UL referee" '[u]l_referee_sim[.]py' \
+  start_once "SRM27 UL referee" referee \
     "ros2 run srm27_behavior ul_referee_sim.py --ros-args -r __ns:=/${ROBOT_NS} -p use_sim_time:=true"
 fi
 
@@ -1415,7 +1420,7 @@ if [ -n "$BEHAVIOR_TREE" ] && [ "$MOTION_READY" = "1" ]; then
   fi
   # 测试模式：服务端不要再把 mux 的 decision_required 改回 true。
   [ "$BEHAVIOR_TEST" = "1" ] && BEHAVIOR_CMD="$BEHAVIOR_CMD enforce_mux_guard:=false"
-  start_once "SRM27 决策行为树 (${BEHAVIOR_TREE})" "$BEHAVIOR_PATTERN" "$BEHAVIOR_CMD"
+  start_once "SRM27 决策行为树 (${BEHAVIOR_TREE})" behavior "$BEHAVIOR_CMD"
 fi
 
 if [ "$VERIFY_SPIN" = "1" ]; then

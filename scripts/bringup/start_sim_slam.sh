@@ -292,14 +292,20 @@ prekill_leftovers() {
     log "[提示] 跳过启动前清理。"; return 0
   fi
   log "[清理] 结束残留的 Gazebo / 导航栈 / RViz..."
-  local name
+  local name failed=0
   for name in kill_nav.sh kill_gzb.sh kill_rviz.sh; do
-    [ -x "$SCRIPT_DIR/$name" ] || { log "[警告] 缺少 $name，跳过" >&2; continue; }
-    "$SCRIPT_DIR/$name" || log "[警告] $name 退出码非 0，继续启动。" >&2
+    if ! ROBOT_NS="$ROBOT_NS" "$SCRIPT_DIR/$name"; then
+      echo "[错误] $name 清理失败。" >&2
+      failed=1
+    fi
   done
+  if [ "$failed" != 0 ]; then
+    echo "[错误] 清理未完成，取消启动以免重复起栈。" >&2
+    return 1
+  fi
 }
 
-prekill_leftovers
+prekill_leftovers || exit 1
 
 # ---------- 内存预检 ----------
 # 这台机器实测被 OOM killer 杀过 nav2 容器(3.3 GB) 和 slam_toolbox(3.8 GB)：
@@ -349,7 +355,7 @@ fi
 log ""
 
 # 云台转速必须传给这里：Gazebo 是单独一条命令拉起的，漏了就一直用 launch 默认值。
-GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ} velocity_command_frame:=chassis odom_link:=base_link gimbal_driver:=system"
+GAZEBO_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_name:=${ROBOT_NS} robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:='${WORLD}' gui:=${USE_GUI} run_immediately:=true gimbal_spin_rate:=${GIMBAL_SPIN_WZ} velocity_command_frame:=chassis odom_link:=base_link gimbal_driver:=system"
 RVIZ_ARG=""
 [ "$USE_RVIZ" = "False" ] && RVIZ_ARG=" rviz:=false"
 SLAM_CMD="ros2 launch srm27_nav_bringup sim_slam_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:='${WORLD}' params_file:=\"${PARAMS_FILE}\" mapping_frontend:=${LIO_FRONTEND}${RVIZ_ARG}"

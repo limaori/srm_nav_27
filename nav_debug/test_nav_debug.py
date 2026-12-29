@@ -1310,6 +1310,24 @@ class ObstacleReplayTests(unittest.TestCase):
 
 
 class CleanupTests(unittest.TestCase):
+    def test_zombie_group_does_not_block_restart_but_live_descendant_does(self):
+        import os
+        import subprocess
+        import sys
+        child = subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True)
+        try:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            self.assertFalse(server._group_alive(child.pid))
+        finally:
+            child.wait()
+        with patch.object(server.os, 'killpg'), patch.object(server.os, 'getpgid',
+                side_effect=lambda pid: 200 if pid in (200, 201) else 0), patch.object(
+                server, 'read_stat', side_effect=lambda pid: None if pid == 201 else (_ for _ in ()).throw(ProcessLookupError())), \
+                patch.object(server.os, 'scandir') as scan:
+            scan.return_value.__enter__.return_value = [SimpleNamespace(name='201')]
+            self.assertTrue(server._group_alive(200))
+
+
     def test_cleanup_reports_errors_after_all_scripts(self):
         with tempfile.TemporaryDirectory() as tmp, patch.multiple(
                 server, proc=None, basic_proc=None, mapping_dir=None, last_config=None,
