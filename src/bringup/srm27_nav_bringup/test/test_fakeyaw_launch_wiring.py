@@ -167,7 +167,8 @@ def test_fakeyaw_config_turns_the_whole_chain_on():
 
     nav2 = _nav2_include_arguments(includes, context)
     _assert(nav2["use_fake_vel_transform"] == "True", f"Nav2 入口必须打开 fake 转换器: {nav2}")
-    _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_nav_fake", f"Nav2 输出话题不对: {nav2}")
+    _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance",
+            f"启用预测避障时 Nav2 应先输出到避障节点: {nav2}")
 
     chassis = _chassis_include_arguments(includes, context)
     _assert(chassis["nav_topic"] == "cmd_vel_nav_body",
@@ -184,6 +185,26 @@ def test_fakeyaw_config_turns_the_whole_chain_on():
             f"启动日志必须写明 wz 来自决策层 rotation_cmd: {messages}")
 
 
+def test_prediction_avoidance_is_default_and_random_cars_remain_opt_in():
+    """预测避障和 Gazebo 随机障碍车分别控制。"""
+    import importlib.util
+
+    module = _load_launch_module()
+    _, context, _, _ = _make_context(module, {"params_file": str(FAKEYAW_PARAMS)})
+    assert context.launch_configurations["cloud_avoidance"].lower() == "true"
+
+    sim_path = PACKAGE_ROOT.parents[2] / "src/simulation/srm27_gazebo_simulator/launch/srm_sim.launch.py"
+    spec = importlib.util.spec_from_file_location("srm_sim_launch_for_test", sim_path)
+    sim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sim)
+    from launch.actions import DeclareLaunchArgument
+    arguments = [action for action in sim.generate_launch_description().entities
+                 if isinstance(action, DeclareLaunchArgument)]
+    dynamic_obstacles = next(action for action in arguments
+                             if _sub(context, action.name) == "dynamic_obstacles")
+    assert _sub(context, dynamic_obstacles.default_value).lower() == "false"
+
+
 def test_params_file_topics_match_the_launch_wiring():
     """参数文件里 fake 节点的话题必须与 launch 的接线逐一对应（否则链路断开）。"""
     import yaml
@@ -196,8 +217,13 @@ def test_params_file_topics_match_the_launch_wiring():
     chassis = _chassis_include_arguments(includes, context)
     _assert(chassis["decision_required"] == "false", "直接启动仿真应允许手动 Nav2 目标")
 
-    _assert(fake["input_cmd_vel_topic"] == nav2["cmd_vel_nav_topic"],
-            f"fake 输入 {fake['input_cmd_vel_topic']} != Nav2 输出 {nav2['cmd_vel_nav_topic']}")
+    module = _load_launch_module()
+    cloud = next(node for node in module.generate_launch_description().entities
+                 if getattr(node, "node_executable", None) == "cloud_avoidance.py")
+    remaps = [(_sub(context, source), _sub(context, target))
+              for source, target in cloud._Node__remappings]
+    _assert(("output", fake["input_cmd_vel_topic"]) in remaps,
+            f"避障输出必须接到 fake 输入 {fake['input_cmd_vel_topic']}: {remaps}")
     _assert(fake["output_cmd_vel_topic"] == chassis["nav_topic"],
             f"fake 输出 {fake['output_cmd_vel_topic']} != mux 输入 {chassis['nav_topic']}")
     _assert(fake["transform_mode"] == "nav_se2", "fakeyaw 配置的 transform_mode 必须是 nav_se2")
@@ -298,7 +324,7 @@ def test_scene_uses_active_geometry_unless_passed_an_explicit_override():
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
             "robot_model": robot_model, "dongshao_mode": dongshao_mode,
-            "rviz_config_file": "",
+            "rviz_config_file": "", "cloud_avoidance": "false",
         })
         path = _nav2_include_arguments(includes, context)["params_file"]
         generated = yaml.safe_load(Path(path).read_text())
@@ -552,7 +578,7 @@ def test_slalom_scene_parameters_preserve_geometry_and_planner_ownership():
         "use_zlocalization_backend": "False", "truth_odom": "True",
         "use_lio_odometry": "False", "odometry_frontend": "point_lio",
         "use_yastar_planner": "True", "use_minisnap_smoother": "True",
-        "rviz_config_file": "",
+        "rviz_config_file": "", "cloud_avoidance": "false",
     })
     path = _nav2_include_arguments(includes, context)["params_file"]
     stack = _load_launch_module(PACKAGE_ROOT / "launch" / "nav2_stack_launch.py")
@@ -870,10 +896,10 @@ def test_ul_detour_recovery_only_with_dynamic_yield():
 
     module = _load_launch_module()
     scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
-    for cars, yielding in (("true", "false"), ("false", "true"), ("true", "true")):
+    for avoidance_enabled, yielding in (("true", "false"), ("false", "true"), ("true", "true")):
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
-            "world": "rmul_2027", "cloud_avoidance": cars, "robot_model": "dongshao",
+            "world": "rmul_2027", "cloud_avoidance": avoidance_enabled, "robot_model": "dongshao",
             "block_passages": "true", "ul_bypass_yield": yielding,
             "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
         })
@@ -882,7 +908,7 @@ def test_ul_detour_recovery_only_with_dynamic_yield():
         follow = config["controller_server"]["ros__parameters"]["FollowPath"]
         assert not follow.get("passage", {}).get("enabled", False)
         recovery = follow["recovery"]
-        if cars == yielding == "true":
+        if avoidance_enabled == yielding == "true":
             assert recovery["fail_threshold"] == 2
             assert recovery["cooldown_sec"] == .20 and recovery["window_sec"] == 1.20
             assert recovery["stuck_clearance"] >= .66
@@ -916,7 +942,7 @@ def _check_rmul_recovery(module, scene, bundle):
     for cars, initial_only in (("true", "false"), ("false", "false"), ("true", "true")):
         _, context, includes, _ = _make_context(module, {
             "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
-            "world": scene.parents[1].name, "cloud_avoidance": cars, "robot_model": "dongshao",
+            "world": scene.parents[1].name, "cloud_avoidance": "true", "robot_model": "dongshao",
             "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
             "use_lio_odometry": "True", "odometry_frontend": "zlio",
             "use_zlocalization_backend": "True", "zlocalization_prior_enabled": "True",

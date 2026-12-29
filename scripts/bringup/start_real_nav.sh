@@ -180,7 +180,7 @@
 #       --gimbal-joint-topic <话题>   云台关节角回传话题（中继成 /joint_states）
 #       --mux / --no-mux        是否串 srm_cmd_mux（默认串）
 #       --speed-limits <路径>   速度限幅覆盖层（默认 config/real/speed_limits.yaml）
-#       --dynamic-obstacles     启用预测式动态避障，默认关闭
+#       --dynamic-obstacles     兼容旧调用；MINCO 迁移链默认启用预测式动态避障
 #       --dynamic-obstacles     启用实车点云动态速度场避障；保持规划速度档位，默认关闭
 #       --lidar-xyz / --lidar-rpy / --lidar-config / --namespace
 #       --robot-state-pub / --no-robot-state-pub, --chassis / --no-chassis, --joy / --no-joy
@@ -2150,7 +2150,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD prior_pcd_file:=$(q "$PRIOR_PCD")"
   NAV_CMD="$NAV_CMD params_file:=$(q "$PARAMS_FILE")"
   NAV_CMD="$NAV_CMD speed_limits_file:=$(q "$SPEED_LIMITS_FILE")"
-  NAV_CMD="$NAV_CMD cloud_avoidance:=$(bool_arg "$DYNAMIC_OBSTACLES")"
+  NAV_CMD="$NAV_CMD cloud_avoidance:=True"
   NAV_CMD="$NAV_CMD use_sim_time:=False"
   NAV_CMD="$NAV_CMD autostart:=true"
   NAV_CMD="$NAV_CMD use_composition:=$COMPOSITION_ARG"
@@ -2399,11 +2399,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
   fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
-  if is_true "$DYNAMIC_OBSTACLES"; then
-    echo "  动态避障    : 开 (terrain_map 单帧检测 + 动态速度场，保持速度档位)"
-  else
-    echo "  动态避障    : 关 (启用请加 --dynamic-obstacles)"
-  fi
+  echo "  动态避障    : 开 (预测式 terrain_map 动态避障，MINCO 迁移链默认启用)"
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"
     echo "                停转: ./scripts/manual/spin_control.sh off   (mux wz_max 仍会钳住峰值)"

@@ -648,8 +648,8 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("lidar_rpy", default_value=""))
     ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
     ld.add_action(DeclareLaunchArgument(
-        "cloud_avoidance", default_value="false",
-        description="启用单帧 terrain_map 动态速度场避障，保持当前速度档位",
+        "cloud_avoidance", default_value="true",
+        description="启用预测式 terrain_map 动态避障",
     ))
 
     ld.add_action(

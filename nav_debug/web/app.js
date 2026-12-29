@@ -2001,7 +2001,7 @@ function launchConfig() {
     const obstacleSupported = sim && nav && hasObstacleMap && val('world') === val('map');
     $('dynamicObstaclesRow').hidden = !obstacleSupported;
     form.elements.dynamicObstacles.disabled = !obstacleSupported;
-    $('avoidanceModeRow').hidden = !obstacleSupported || !checked('dynamicObstacles');
+    $('avoidanceModeRow').hidden = !obstacleSupported;
 
     const frontSelect = form.elements.localizationFrontend;
     const zlioOption = frontSelect.querySelector('option[value="zlio"]');

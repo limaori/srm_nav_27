@@ -174,7 +174,7 @@ def test_defaults_select_the_migration_chain():
 
     nav2 = _include_arguments(includes, context, "nav2_stack_launch.py")
     _assert(nav2["use_fake_vel_transform"] == "True", f"Nav2 必须打开 fake 转换器: {nav2}")
-    _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_nav_fake", nav2)
+    _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance", nav2)
     _assert(nav2["use_sim_time"] == "False", nav2)
     _assert(nav2["use_lio_odometry"] == "True", f"实车必须有里程计来源: {nav2}")
 
@@ -189,15 +189,15 @@ def test_defaults_select_the_migration_chain():
 
 
 def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
-    """实车复用单帧点云速度场，且只在显式选择时改写命令链。"""
+    """实车 MINCO 迁移链默认启用预测点云避障。"""
     import yaml
 
     module = _load_launch_module()
     _, defaults, _, default_nodes, _ = _make_context(
         module, {"params_file": str(FAKEYAW_PARAMS)})
     assert "avoidance_mode" not in defaults.launch_configurations
-    _assert(defaults.launch_configurations["cloud_avoidance"] == "false",
-            "动态避障应显式开启，避免未经实车测试时改变默认运动行为")
+    _assert(defaults.launch_configurations["cloud_avoidance"] == "true",
+            "预测点云避障应默认启用")
     _assert(any(node.node_executable == "cloud_avoidance.py" for node in default_nodes),
             "实车 launch 应具备与仿真相同的云点避障节点入口")
 
@@ -253,8 +253,12 @@ def test_params_file_matches_the_launch_wiring():
     nav2 = _include_arguments(includes, context, "nav2_stack_launch.py")
     mux = _include_arguments(includes, context, "srm_chassis_control.launch.py")
 
-    _assert(fake["input_cmd_vel_topic"] == nav2["cmd_vel_nav_topic"],
-            f"fake 输入 {fake['input_cmd_vel_topic']} != Nav2 出口 {nav2['cmd_vel_nav_topic']}")
+    cloud = next(node for node in module.generate_launch_description().entities
+                 if getattr(node, "node_executable", None) == "cloud_avoidance.py")
+    remaps = [(_sub(context, source), _sub(context, target))
+              for source, target in cloud._Node__remappings]
+    _assert(("output", fake["input_cmd_vel_topic"]) in remaps,
+            f"避障输出必须接到 fake 输入 {fake['input_cmd_vel_topic']}: {remaps}")
     _assert(fake["output_cmd_vel_topic"] == mux["nav_topic"],
             f"fake 输出 {fake['output_cmd_vel_topic']} != mux 输入 {mux['nav_topic']}")
     _assert(fake["transform_mode"] == "nav_se2", "实车参数必须是 nav_se2（legacy 会叠加自转）")
@@ -475,7 +479,8 @@ def test_yastar_planner_opt_in_preserves_the_real_navigation_chain():
         theta_path.write_text(yaml.safe_dump(theta), encoding="utf-8")
         for enabled in ("False", "True"):
             _, context, includes, _, _ = _make_context(
-                module, {"params_file": str(theta_path), "use_yastar_planner": enabled}
+                    module, {"params_file": str(theta_path), "use_yastar_planner": enabled,
+                            "cloud_avoidance": "false"}
             )
             args = _include_arguments(includes, context, "nav2_stack_launch.py")
             with open(args["params_file"]) as stream:

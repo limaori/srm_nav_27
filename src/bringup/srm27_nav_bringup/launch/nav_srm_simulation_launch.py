@@ -1439,8 +1439,8 @@ def generate_launch_description():
         )
     )
 
-    ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="false",
-                                        description="RMUL 平地动态障碍点云避障"))
+    ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="true",
+                                        description="默认启用预测式点云动态避障"))
     ld.add_action(OpaqueFunction(function=_resolve_simulation_scene))
     ld.add_action(simulation_cmd)
     ld.add_action(start_velodyne_convert_tool)
