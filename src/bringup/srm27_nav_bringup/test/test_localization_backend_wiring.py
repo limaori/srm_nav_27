@@ -479,6 +479,34 @@ def test_all_eight_feature_combinations_survive_each_launch_layer():
                 _assert(arguments[target] == value, f"{filename} mask={mask} 丢失 {target}")
 
 
+def test_rmul_dongshao_spawn_geometry_keeps_zlio_acceptance_limits():
+    import yaml
+
+    launch = _load_launch_module("rmul_spawn_geometry", "nav_srm_simulation_launch.py")
+    default = PACKAGE_ROOT / "config/simulation/zlio_mid360.yaml"
+    original = yaml.safe_load(default.read_text())
+    with tempfile.TemporaryDirectory() as root:
+        custom = Path(root) / "custom.yaml"
+        custom.write_text(default.read_text())
+        for world, model, override, size in (
+            ("rmul_2027", "dongshao", None, 0.3),
+            ("rmuc_2027", "dongshao", None, 0.5),
+            ("rmul_2027", "cos", None, 0.5),
+            ("rmul_2027", "dongshao", custom, 0.5),
+        ):
+            args = dict(world=world, map=world, robot_model=model, dongshao_mode="normal",
+                        slam="False", use_lio_odometry="True", odometry_frontend="zlio",
+                        use_zlocalization_backend="False", zlocalization_prior_enabled="False")
+            if override:
+                args["zlio_config"] = str(override)
+            _, ctx = _prepare(launch, args)
+            config = yaml.safe_load(Path(ctx.launch_configurations["zlio_config"]).read_text())
+            assert config["initialization"]["optimization"]["voxel_size"] == size
+            config["initialization"]["optimization"]["voxel_size"] = 0.5
+            assert config["initialization"] == original["initialization"]
+            assert config["map"] == original["map"]
+
+
 def test_model_localization_and_passage_profiles():
     """只展开实际 launch 的参数，验证选车会贯穿 TF、前后端、出生点和净空。"""
     import os
@@ -524,7 +552,7 @@ def test_model_localization_and_passage_profiles():
                     assert any(bridge["pose_body_offset_xyz"]) == legacy
                     assert abs(body["offset"]["z"] + (0.028484 if legacy else 0.091298)) < 1e-6
                 else:
-                    assert bridge["initial_xyyaw"] == [1.275, 4.425, 0.0]
+                    assert bridge["initial_xyyaw"] == [1.425, 7.225, 0.0]
                     assert bridge["lidar_frame"] == "front_mid360"
                     assert config["ign_sim_pointcloud_tool"]["ros__parameters"]["n_scan"] == (32 if legacy else 48)
                     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
@@ -539,6 +567,7 @@ def test_model_localization_and_passage_profiles():
 
 def main():
     tests = [
+        test_rmul_dongshao_spawn_geometry_keeps_zlio_acceptance_limits,
         test_model_localization_and_passage_profiles,
         test_default_mode_keeps_static_tf_and_never_starts_backend,
         test_backend_mode_owns_map_to_odom_and_disables_static_tf,

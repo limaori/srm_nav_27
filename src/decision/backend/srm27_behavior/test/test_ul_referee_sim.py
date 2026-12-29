@@ -7,8 +7,9 @@ fixture = module_from_spec(spec)
 spec.loader.exec_module(fixture)
 
 
-def test_red_supply_is_separate_from_spawn_and_only_heals_here():
+def test_red_spawn_starts_on_supply_and_only_heals_here():
     match = fixture.Match()
+    assert match.step(0., 1.425, 7.225) == (True, False, False)
     assert match.step(0, 1.275, 4.425, 281) == (False, False, False)
     assert match.hp == 119
     assert not match.step(1., 3.8, 7.76)[0] and match.hp == 119

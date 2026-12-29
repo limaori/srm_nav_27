@@ -127,7 +127,7 @@
 #       --prior-pcd-manifest <路径>   仿真专用, 实车只提示忽略
 #       --yaw-mode <auto|xy_only>    MINCO 航向策略（实车默认 xy_only；se2/spin 会被告警/拒绝）
 #       --behavior <树名>        同时起决策行为树（如 rmul_2027）；mux 要求决策许可
-#       --ul-route bypass|passage   UL 全程绕行（默认）或经己方洞往返，须标定当前地图
+#       --ul-route bypass|passage   UL 全程绕行（默认）或首次出家绕行，之后出家经己方洞，回家均绕行，须标定当前地图
 #       --test-behavior [树名]   测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                决策许可，无裁判输入也能动（空场/架起车辆使用）
 #       --behavior-params <绝对路径>   决策参数文件，含当前地图对应的航点与语义区配置
@@ -1975,20 +1975,21 @@ try:
     required = ["rmul_supply", "rmul_center"]
     if sys.argv[2] == "passage":
         required.append("rmul_passage_exit")
-    else:
-        if "rmul_bypass_approach" in points:
-            required.append("rmul_bypass_approach")
-        corners = ("rmul_bypass_west", "rmul_bypass_east")
-        if any(name in points for name in corners):
-            required.extend(corners)
-            a, b = (points[name] for name in corners)
-            if math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < 1.0:
-                raise ValueError("两个绕行转角需要相距至少 1 m")
+    for name in ("rmul_bypass_approach", "rmul_bypass_middle"):
+        if name in points:
+            required.append(name)
+    corners = ("rmul_bypass_west", "rmul_bypass_east")
+    if sys.argv[2] == "passage" or any(name in points for name in (*corners, "rmul_bypass_middle")):
+        required.extend(corners)
+        a, b = (points[name] for name in corners)
+        if math.hypot(a["x"] - b["x"], a["y"] - b["y"]) < 1.0:
+            raise ValueError("两个绕行转角需要相距至少 1 m")
     for name in required:
         if not all(math.isfinite(points[name][key]) for key in ("x", "y", "yaw")):
             raise ValueError(f"{name} 航点无效")
-    via = "rmul_passage_exit" if sys.argv[2] == "passage" else "rmul_bypass_approach"
-    if via in required:
+    for via in ("rmul_passage_exit", "rmul_bypass_approach"):
+        if via not in required:
+            continue
         home, target = points["rmul_supply"], points[via]
         if math.hypot(home["x"] - target["x"], home["y"] - target["y"]) < .5:
             raise ValueError(f"rmul_supply 与 {via} 需要相距至少 0.5 m")

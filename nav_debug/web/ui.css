@@ -228,6 +228,30 @@ select,
   width: 238px;
   height: 39px;
 }
+/* 长录制名只占工具栏左侧的剩余宽度，避免把整组操作挤到下一行。 */
+@media (min-width: 1081px) {
+  #session > :first-child {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+  #title,
+  #context {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+@media (min-width: 1081px) and (max-width: 1250px) {
+  #session .controls {
+    gap: 6px;
+  }
+  #session .controls select {
+    width: 150px;
+  }
+  #session .controls .outline {
+    padding-inline: 8px;
+  }
+}
 .panel,
 dialog {
   background: white;

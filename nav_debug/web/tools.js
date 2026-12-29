@@ -642,18 +642,27 @@ function moduleRows() {
       'data',
       a?.[1] > 4 ? 'warn' : 'info',
     );
-  const passage = sample('passage')?.[1];
+  const passageSample = sample('passage'), passage = passageSample?.[1];
   const phase = passage?.phase;
   const guard = phase === 0 && passage?.under_beam;
+  // FollowPath 结束后执行器不再定期发布。仅最后一帧明确释放且任务已结束时保留空闲。
+  const lastIdle = phase === 0 && !guard && !passage.committed && !passage.lower_gimbal_requested &&
+    [4, 5, 6].includes(a?.[1]) && t - passageSample[0] > 600;
   const summary = [
+    lastIdle && '任务结束 · 末帧',
     d.passageFromDecision && '决策转述',
     passageLane(passage?.lane_index), passageDirection(passage?.direction),
     passage?.under_beam ? '梁下' : passage?.committed ? '已锁定' : '',
   ].filter(Boolean).join(' · ');
-  row('passage', '过洞行为', guard ? '梁下保护' : passagePhaseName(phase),
-    summary || (phase === 0 ? '未接管' : 'passage/state'),
-    d.passageFromDecision ? 'decision/status · 旧录制转述' : 'passage/state', 'data',
-    guard ? 'warn' : ['idle', 'info', 'info', 'ok', 'warn', 'err'][phase] || 'warn', 600);
+  const decision = sample('decision'), strategy = decision?.[1];
+  if (!passage && strategy?.tree === 'rmul_2027' && strategy.route === 'bypass' && t - decision[0] <= 1500) {
+    out.push(['过洞行为', '全程绕行', 'idle', '当前路线封洞', 'passage', 'decision/status · 路线配置', 'data']);
+  } else {
+    row('passage', '过洞行为', guard ? '梁下保护' : passagePhaseName(phase),
+      summary || (phase === 0 ? '未接管' : 'passage/state'),
+      d.passageFromDecision ? 'decision/status · 旧录制转述' : 'passage/state', 'data',
+      guard ? 'warn' : ['idle', 'info', 'info', 'ok', 'warn', 'err'][phase] || 'warn', lastIdle ? 0 : 600);
+  }
   if (d.imu)
     row('imu', 'IMU', '有帧', `ωz ${fmt(sample('imu')?.[1])} rad/s`, 'livox/imu', 'yaw', 'ok', 180);
   if (!d.live && (d.matches || mode === 'real'))
@@ -901,7 +910,7 @@ function openDetail(i) {
     } else if (key === 'passage') {
       const s = r[1];
       const flag = value => value == null ? '—' : value ? '是' : '否';
-      if (t - r[0] > 600) html += note('状态已陈旧，以下为最后收到的过洞数据。');
+      if (t - r[0] > 600) html += note('以下为最后收到的过洞数据，当前没有新帧。');
       details.push(
         ['阶段', passagePhaseName(s.phase) + ' (' + s.phase + ')'],
         ['通道', passageLane(s.lane_index) || '—'],
@@ -1044,7 +1053,8 @@ function openDetail(i) {
     }
   } else
     html += note(
-      arr.length ? '当前时刻还没有首条消息，可跳到首帧查看。' : '这份记录没有该话题，不代表模块故障。',
+      key === 'passage' && state === '全程绕行' ? '本局选择全程绕行，未收到过洞执行器状态。' :
+        arr.length ? '当前时刻还没有首条消息，可跳到首帧查看。' : '这份记录没有该话题，不代表模块故障。',
     );
   body.innerHTML =
     html +

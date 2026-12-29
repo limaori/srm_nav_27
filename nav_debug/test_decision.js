@@ -58,6 +58,38 @@ test('决策回放只读，游标使用当时的车位、反馈和行为树', ()
   assert.doesNotMatch($('dcNodes').innerHTML, /转速|返家/);
 });
 
+test('混合路线按游标显示本程方向和实际选路，兼容旧录制', () => {
+  const {ctx, $, data, state, render} = desk();
+  Object.assign(state, {route: 'passage', sortie: 1, active_route: 'bypass', bypass_sector: 1});
+  data.decision.push(
+    [1200, {...state, mode: 'recover', spin_mode: 'MOVING_SLOW', returning: true}],
+    [1500, {...state, sortie: 2, active_route: 'passage'}],
+    [1800, {...state, sortie: 2, mode: 'recover', returning: true, spin_mode: 'MOVING_SLOW',
+      active_route: 'bypass', bypass_sector: 3}],
+  );
+  render();
+  assert.match($('dcFacts').innerHTML, /第 1 次出家 · 绕行/);
+  assert.match($('dcFacts').innerHTML, /绕行位置/);
+  ctx.t = 1200;
+  render();
+  assert.match($('dcFacts').innerHTML, /第 1 次回家 · 绕行/);
+  ctx.t = 1500;
+  render();
+  assert.match($('dcFacts').innerHTML, /第 2 次出家 · 己方洞/);
+  assert.doesNotMatch($('dcFacts').innerHTML, /绕行位置/);
+  ctx.t = 1800;
+  render();
+  assert.match($('dcFacts').innerHTML, /第 2 次回家 · 绕行/);
+  assert.match($('dcFacts').innerHTML, /中央侧/);
+  assert.equal($('dcRoute').value, 'passage');
+  ctx.t = 1000;
+  delete state.active_route;
+  delete state.sortie;
+  render();
+  assert.match($('dcStats').innerHTML, /己方洞往返/);
+  assert.doesNotMatch($('dcFacts').innerHTML, /本程路线/);
+});
+
 test('只有新鲜、匹配且存活的仿真裁判会话才可扣血', () => {
   const {ctx, $, data, state, render} = desk();
   data.live = true;

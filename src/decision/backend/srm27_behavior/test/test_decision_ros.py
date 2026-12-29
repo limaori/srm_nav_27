@@ -1338,11 +1338,13 @@ def test_ul_auto_death_revival_and_input_timeout(ul_auto):
 
 UL_SIM = Path(__file__).resolve().parents[1] / "params/rmul_2027_sim.yaml"
 HOME, EXIT, CENTER = [1.65, 7.76], [6.10, 7.76], [6.30, 4.30]
+SPAWN = [1.425, 7.225]
 WEST, MID, EAST, APPROACH = [1.60, 1.85], [4.40, 1.85], [6.25, 1.85], [1.50, 4.40]
 
 
 @pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM}], indirect=True)
 @pytest.mark.parametrize("x,y,sector,initial,home", [
+    (*SPAWN, 1, [APPROACH, WEST, MID, EAST, CENTER], [HOME]),
     (1.275, 4.425, 1, [WEST, MID, EAST, CENTER], [HOME]),
     (2.7, 2.15, 2, [MID, EAST, CENTER], [WEST, APPROACH, HOME]),
     # At the same longitudinal progress, preserve the west turn if the robot
@@ -1374,11 +1376,11 @@ def test_ul_auto_detour_preemption(ul_auto, x, y, sector, initial, home):
 @pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM}], indirect=True)
 def test_ul_auto_crossing_sectors_keeps_one_route(ul_auto):
     a = ul_auto
-    a.x, a.y = 1.275, 4.425
+    a.x, a.y = SPAWN
     wait_for(lambda: a.reports and a.reports[-1]["bypass_sector"] == 1, "spawn sector")
     a.game.game_progress = 4
     a.goal(*CENTER)
-    original = [WEST, MID, EAST, CENTER]
+    original = [APPROACH, WEST, MID, EAST, CENTER]
     for x, y, sector in [(3.4, 1.95, 2), (*EAST, 3), (*CENTER, 3)]:
         a.x, a.y = x, y
         wait_for(lambda: a.reports[-1]["bypass_sector"] == sector, "sector did not update")
@@ -1400,12 +1402,32 @@ def test_ul_auto_crossing_sectors_keeps_one_route(ul_auto):
 @pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM, "ul.route": "passage"}], indirect=True)
 def test_ul_auto_passage_committed_defers_low_hp(ul_auto):
     a = ul_auto
-    a.x, a.y = 1.275, 4.425
+    a.x, a.y = SPAWN
     pub = a.node.create_publisher(PassageState, "passage/state", 1)
-    wait_for(lambda: a.reports and pub.get_subscription_count(), "passage listener")
+    a.rfid.friendly_supply_zone_non_overlap = 1
+    wait_for(lambda: a.reports and pub.get_subscription_count() and a.reports[-1]["rfid_supply"]
+             and a.reports[-1]["bypass_sector"] == 1, "passage listener")
     a.game.game_progress = 4
     a.goal(*CENTER)
-    assert a.accepted()[0]["xy"] == [HOME, EXIT, CENTER]
+    assert a.accepted()[0]["xy"] == [APPROACH, WEST, MID, EAST, CENTER]
+    assert a.reports[-1]["sortie"] == 1 and a.reports[-1]["active_route"] == "bypass"
+    a.x, a.y = CENTER
+    a.rfid.friendly_supply_zone_non_overlap = 0
+    wait_for(lambda: a.reports[-1]["bypass_sector"] == 3, "center sector")
+    a.status.current_hp = 119
+    a.goal(*HOME, after=1)
+    assert a.accepted()[1]["xy"] == [EAST, MID, WEST, APPROACH, HOME]
+    a.x, a.y = HOME
+    a.rfid.friendly_supply_zone_non_overlap = 1
+    a.status.current_hp = 379
+    wait_for(lambda: a.reports[-1]["hp"] == 379 and a.reports[-1]["rfid_supply"]
+             and a.reports[-1]["bypass_sector"] == 1, "supply not reached")
+    assert a.reports[-1]["sortie"] == 1 and a.reports[-1]["active_route"] == "bypass"
+    a.status.current_hp = 380
+    a.goal(*CENTER, after=2)
+    assert a.accepted()[2]["xy"] == [EXIT, CENTER]
+    assert a.reports[-1]["sortie"] == 2 and a.reports[-1]["active_route"] == "passage"
+    a.rfid.friendly_supply_zone_non_overlap = 0
     a.x, a.y = 3.8, 7.76
     state = PassageState(phase=PassageState.PHASE_TRAVERSE, committed=True, under_beam=True)
     timer = a.node.create_timer(.04, lambda: pub.publish(state))
@@ -1413,19 +1435,41 @@ def test_ul_auto_passage_committed_defers_low_hp(ul_auto):
     a.status.current_hp = 119
     wait_for(lambda: a.reports[-1]["returning"], "missing return latch")
     time.sleep(.2)
-    assert len(a.events) == 1 and a.reports[-1]["mode"] == "control"
+    assert len(a.accepted()) == 3 and a.reports[-1]["mode"] == "control"
+    assert a.reports[-1]["active_route"] == "passage" and not a.reports[-1]["bypass_sector"]
     a.x, a.y = CENTER
     time.sleep(.15)
     state = PassageState()
-    a.goal(*HOME, after=1)
-    assert a.accepted()[1]["xy"] == [EXIT, HOME]
+    a.goal(*HOME, after=3)
+    assert a.accepted()[3]["xy"] == [EAST, MID, WEST, APPROACH, HOME]
+    wait_for(lambda: a.reports[-1]["mode"] == "recover" and
+             a.reports[-1]["active_route"] == "bypass", "second return must take detour")
+    assert a.reports[-1]["sortie"] == 2 and a.reports[-1]["bypass_sector"] == 3
     a.x, a.y = HOME
     a.rfid.friendly_supply_zone_non_overlap = 1
     time.sleep(.15)
     a.status.current_hp = 380
-    a.goal(*CENTER, after=2)
-    assert len(a.accepted()) == 3 and a.accepted()[2]["xy"] == [EXIT, CENTER]
+    a.goal(*CENTER, after=4)
+    assert len(a.accepted()) == 5 and a.accepted()[4]["xy"] == [EXIT, CENTER]
     timer.cancel()
+    wait_for(lambda: a.reports[-1]["sortie"] == 3, "third departure")
+    assert a.reports[-1]["active_route"] == "passage"
+    a.x, a.y = CENTER
+    a.rfid.friendly_supply_zone_non_overlap = 0
+    wait_for(lambda: not a.reports[-1]["rfid_supply"] and a.reports[-1]["distance"] < .1,
+             "third arrival at center")
+    a.status.current_hp = 119
+    a.goal(*HOME, after=5)
+    assert a.accepted()[5]["xy"] == [EAST, MID, WEST, APPROACH, HOME]
+    assert a.reports[-1]["sortie"] == 3 and a.reports[-1]["active_route"] == "bypass"
+    a.game.game_progress = 5
+    wait_for(lambda: a.reports[-1]["game_progress"] == 5, "match did not end")
+    a.x, a.y = SPAWN
+    a.status.current_hp = 400
+    a.game.game_progress = 4
+    a.goal(*CENTER, after=6)
+    assert a.accepted()[6]["xy"] == [APPROACH, WEST, MID, EAST, CENTER]
+    assert a.reports[-1]["sortie"] == 1 and a.reports[-1]["active_route"] == "bypass"
     a.check("committed_passage_protects_route_until_exit")
 
 

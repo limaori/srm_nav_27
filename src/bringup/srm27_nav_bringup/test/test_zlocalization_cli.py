@@ -51,7 +51,8 @@ def check_map_path_and_dependencies(platform, tmp_path):
         result = run_cli(platform, flag)
         assert result.returncode != 0
         assert '需要 --zloc-backend' in result.stderr
-    extra = ('-m', '227to219_1125') if platform == 'sim' else ()
+    # This tracked scene has no automatic prior bundle.
+    extra = ('-m', 'rmul_slalom_tunnel') if platform == 'sim' else ()
     result = run_cli(platform, '--zloc-backend', '--zloc-prior', *extra)
     assert result.returncode != 0
     assert '--zloc-map' in result.stderr
@@ -84,11 +85,37 @@ class BackendCliTest(unittest.TestCase):
             result = run_cli('sim', '--ground-truth', conflict, frontend_args=())
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_ul_mixed_route_keeps_passage_available_and_world_yaw_rate(self):
+        for route in ('bypass', 'passage'):
+            with self.subTest(route=route):
+                result = run_cli('sim', '-m', 'rmul_2027', '-w', 'rmul_2027', '--no-gui',
+                                 '--robot-model', 'dongshao', '--dongshao-mode', 'normal',
+                                 '--behavior', 'rmul_2027', '--ul-route', route, '--ul-sim-referee',
+                                 OPEN_MODE='direct', GIMBAL_SPIN_WZ='')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual('block_passages:=True' in result.stdout, route == 'bypass')
+                self.assertIn('ul_route:=' + route, result.stdout)
+                self.assertIn('gimbal_world_rate:=true', result.stdout)
+                self.assertIn('gimbal_spin_rate:=-2.6179938779914944', result.stdout)
+
     def test_simulation_pairs_world_map_and_odometry_origin(self):
+        # Lab maps are local user data. Exercise the paired srm_empty case
+        # with a temporary map and a world file, without installing a map.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        lab = Path(directory.name) / 'lab'
+        (lab / 'simulation').mkdir(parents=True)
+        (lab / 'lab.yaml').write_text('image: lab.pgm\nresolution: 0.05\norigin: [0, 0, 0]\n')
+        (lab / 'lab.pgm').write_bytes(b'P5\n1 1\n255\n\xfe')
+        (lab / 'simulation/world.sdf').write_text('<sdf version="1.8"><world name="srm_empty"/></sdf>')
+        (lab / 'simulation/sim.yaml').write_text(
+            'world: srm_empty\nworld_sdf: world.sdf\nnavigation_map: ../lab.yaml\n'
+            'robot: {x: 0.175, y: 1.035, yaw: 0.0}\n'
+            'map_to_odom: {x: 0.175, y: 1.035, yaw: 0.0}\n')
         for map_name, world, map_path, origin in (
             ('rmuc_2027', 'rmuc_2027', 'simulation/navigation.yaml', (3.825, 8.025)),
-            ('rmul_2027', 'rmul_2027', 'simulation/navigation.yaml', (1.275, 4.425)),
-            ('227to219_1125', 'srm_empty', '227to219_1125.yaml', (0.175, 1.035)),
+            ('rmul_2027', 'rmul_2027', 'simulation/navigation.yaml', (1.425, 7.225)),
+            (str(lab), 'srm_empty', 'lab.yaml', (0.175, 1.035)),
         ):
             with self.subTest(map_name=map_name):
                 result = run_cli('sim', '-m', map_name, '--no-gui', '--no-behavior',

@@ -10,7 +10,7 @@ grid:
   negate: 0
   occupied_thresh: 0.65
   free_thresh: 0.196
-spawn: [1.275, 4.425]
+spawn: [1.425, 7.225]
 goal: [6.825, 2.825]
 zloc_bundle: rmul_2027
 # 每行依次为地图系起点 x/y、终点 x/y、处理半宽及侧壁和梁下截面的轴向区间。

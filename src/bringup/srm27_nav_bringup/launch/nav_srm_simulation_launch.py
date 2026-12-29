@@ -200,6 +200,10 @@ def _resolve_simulation_scene(context):
         lidar = geometry["lidar"]
         zlio = load_yaml(settings["zlio_config"])
         default_zlio = Path(bringup) / "config/simulation/zlio_mid360.yaml"
+        if (selected.world == "rmul_2027" and settings.get("robot_model") == "dongshao"
+                and Path(settings["zlio_config"]).resolve() == default_zlio.resolve()):
+            # 红方出生点靠近短墙，细分启动窗口的拟合体素，保留各方向的独立平面。
+            zlio["initialization"]["optimization"]["voxel_size"] = 0.3
         if (settings.get("robot_model") == "legacy"
                 and Path(settings["zlio_config"]).resolve() == default_zlio.resolve()):
             # 老哨兵倾装雷达的远处端墙回波稀疏，建图和导航都用 0.5 m 根体素，

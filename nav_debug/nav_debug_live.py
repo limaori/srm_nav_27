@@ -32,6 +32,9 @@ MAX_RECORD_ROWS = 350000
 MAX_RECORD_PATH_POINTS = 600000
 MAX_RECORD_GRID_BYTES = 12000000
 COSTMAP_RECORD_INTERVAL = 1.0
+# 长程 UL 往返时给后半程留出空间，保持原有内存上限和实时显示频率。
+LONG_RECORD_COSTMAP_INTERVAL = 6.0
+LONG_RECORD_LOCAL_PATH_MS = 100
 IDLE_RESET_S = 5.0
 ACTIVE_WINDOW_S = 3.0
 
@@ -300,6 +303,11 @@ class Recording:
         self.events.append([at, str(title), str(note), cl])
 
     def add_path(self, key, points, frame):
+        # 局部轨迹和预测通常为 50 Hz，达到预算的 1/3 后按话题各保留 10 Hz。
+        # 整程路径、平滑路径以及状态和事件仍逐帧记录。
+        if (self.path_points >= MAX_RECORD_PATH_POINTS // 3 and key in ("local", "prediction")
+                and self.paths.get(key) and self.now_ms() - self.paths[key][-1][0] < LONG_RECORD_LOCAL_PATH_MS):
+            return
         if self.path_points + len(points) > MAX_RECORD_PATH_POINTS:
             self.truncated = True
             return
@@ -979,7 +987,10 @@ class LiveCollector(Node):
         if key == 'costmap' and self.throttle('localBounds', 5):
             self.record_hook('add_sample', 'localBounds', [self.grid_geometry(msg)])
         now = time.monotonic()
-        if now - self.last_costmap_record.get(key, -COSTMAP_RECORD_INTERVAL) < COSTMAP_RECORD_INTERVAL:
+        interval = COSTMAP_RECORD_INTERVAL
+        if key == "costmap" and self.recorder.grid_bytes >= MAX_RECORD_GRID_BYTES // 3:
+            interval = LONG_RECORD_COSTMAP_INTERVAL
+        if now - self.last_costmap_record.get(key, -interval) < interval:
             return
         payload = self.grid_payload(msg)
         if payload is None:

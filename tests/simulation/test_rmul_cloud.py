@@ -21,7 +21,7 @@ def field(world='rmul_2027'):
 
 
 def test_ground_only():
-    _check_drive_regions('rmul_2027', 6.3, [1.275, 4.425])
+    _check_drive_regions('rmul_2027', 6.3, [1.425, 7.225])
     _check_drive_regions('rmuc_2027', 14., [3.825, 8.025])
 
 
@@ -429,14 +429,15 @@ def test_mobility_counts_dwell_failures_and_overlapping_encounters_once():
     ego = np.column_stack((t, x, np.full_like(t, 4.425), t*0., [3., 3., 3., 3., 0., 0., 0.]))
     car = ego[:, :3] + [0., 0., 1.]
     goals = [[0., 4.275, 4.425], [2., 1.275, 4.425]]
-    m = mobility_audit(ego, [car, car], goals, [[1., 4], [3., 0]])
+    spawn = ego[0, 1:3]
+    m = mobility_audit(ego, [car, car], goals, [[1., 4], [3., 0]], spawn)
     assert m['planned_m'] == 6. and m['completed_m'] == 3. and m['progress_mps'] == 1.
     assert m['active']['seconds'] == 2. and m['circuit']['seconds'] == 3.
     assert m['active']['fast_s'] == m['active']['sprint_s'] == 1.
     assert m['nearby'] == m['enroute']
     assert m['nearby']['longest_slow_s'] == 1.
     assert m['legs'][1]['travel_m'] == 0. and not m['legs'][1]['arrived']
-    empty = mobility_audit(ego, [], goals, [[1., 0], [3., 0]])
+    empty = mobility_audit(ego, [], goals, [[1., 0], [3., 0]], spawn)
     assert mobility_summary([dict(mobility=empty)])['detour_ratio'] is None
     pooled = mobility_summary([dict(mobility=m), dict(mobility=empty)])
     assert pooled['progress_mps'] == .5 and pooled['active']['sprint_pct'] == 50.

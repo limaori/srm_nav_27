@@ -327,7 +327,6 @@ def test_real_dongshao_description_keeps_sensor_tree_connected():
 
 def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
     """All launch paths use the same preset and LiDAR-to-gimbal transform."""
-    import importlib.util
     import math
     import sys
     import xml.etree.ElementTree as ET
@@ -375,11 +374,12 @@ def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
             assert plugin.find('gimbal_fixed_yaw') is None
             assert plugin.find('gimbal_joint') is not None
 
+
+def test_simulation_gimbal_rate_defaults_and_posture_lock():
+    import math
+    workspace = ROOT
     # Direct ROS launches must clamp the external gate as well as the SDF driver.
     path = workspace / 'src/bringup/srm27_nav_bringup/launch/nav_srm_simulation_launch.py'
-    spec = importlib.util.spec_from_file_location('dongshao_sim_launch_test', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     from launch import LaunchContext
     from launch.substitutions import PythonExpression, LaunchConfiguration
     # Use the launch's own expression, parsed from its source, without launching nodes.

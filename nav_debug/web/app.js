@@ -153,10 +153,6 @@ function prepare(data) {
       ]),
     );
     mark('smooth', '收到平滑路径', 'plan_smoothed');
-    data.passage?.forEach(([ms, state], i) => {
-      if (state.phase !== (data.passage[i - 1]?.[1].phase ?? 0))
-        data.events.push([ms, '过洞阶段', passagePhaseName(state.phase), state.phase >= 4 ? 'warn' : 'info']);
-    });
     mark(
       'local',
       '收到 MINCO 轨迹',
@@ -175,6 +171,17 @@ function prepare(data) {
     data.loc?.forEach(([ms, state], i) => {
       if (i && data.loc[i - 1][1] !== state)
         data.events.push([ms, '定位状态变化', state, state === 'NORMAL' ? 'ok' : 'warn']);
+    });
+  }
+  if (!data.live && data.passage?.length) {
+    // 录制与 SQLite 回放的游标都取同一毫秒的末帧。按可跳转的执行器帧
+    // 重建阶段事件，避免收到两帧时点“空闲”却跳到“受阻”。原始采样仍保留。
+    data.events = data.events.filter(e => e[1] !== '过洞阶段');
+    let previous = 0;
+    data.passage.forEach(([ms, state], i) => {
+      if (data.passage[i + 1]?.[0] === ms || state.phase === previous) return;
+      previous = state.phase;
+      data.events.push([ms, '过洞阶段', passagePhaseName(state.phase), state.phase >= 4 ? 'warn' : 'info']);
     });
   }
   data.events.sort((a, b) => a[0] - b[0]);
@@ -246,6 +253,7 @@ function updateViewChrome() {
   if (tab) tab.textContent = view === 'live' ? '实时工作台' : '回放工作台';
   const live = view === 'live';
   if ($('scene')) $('scene').hidden = live;
+  if (live) $('title').removeAttribute('title');
   if ($('openBag')) $('openBag').hidden = live;
   if ($('geoPanel')) $('geoPanel').hidden = live;
   $('liveMetrics').hidden = $('livePlots').hidden = !live;
@@ -289,6 +297,7 @@ async function load(entry) {
   $('detail').close();
   rebuildSceneOptions(entry);
   $('title').textContent = entry.title;
+  $('title').title = entry.title;
   $('context').textContent = `${mode === 'sim' ? '仿真' : '实车'}　/　${d.site || d.name}　/　${d.format}`;
   $('origin').textContent =
     `${d.name} · ${sec(d.end)} s${d.decimated ? ' · 内置局部路径按 1/3 抽样' : ''}${d.skipped ? ' · 跳过 ' + d.skipped + ' 条不兼容消息' : ''}${d.gridLimit ? ' · 栅格仅保留前 12 MB' : ''}`;

@@ -248,7 +248,29 @@ def audit(data):
         previous = v
     if data.get('truncated') or not cycles or any(c['hold_s'] is None for c in cycles):
         issues.append('incomplete supply and return to center')
-    if route == 'passage':
+    if route == 'passage' and any('active_route' in v for _, v in rows):
+        # v2.1 keeps the configured strategy stable. Verify the physical lane
+        # against each completed supply release, not the declared route alone.
+        releases = [c['release_s'] for c in cycles if c['release_s'] is not None]
+        if not releases or [(c['lane'], c['direction']) for c in passes
+                            if c['s'] < releases[0]] != [('bypass', 'east'), ('bypass', 'west')]:
+            issues.append('expected first detour out and back')
+        for i, start in enumerate(releases):
+            end = releases[i+1] if i+1 < len(releases) else math.inf
+            expected = [('home', 'east')]
+            if i+1 < len(releases):
+                expected.append(('bypass', 'west'))
+            if [(c['lane'], c['direction']) for c in passes if start <= c['s'] < end] != expected:
+                issues.append('expected outbound home passage and return detour after first supply')
+        for t, v in rows:
+            if v['game_progress'] == 4 and v['motion_permit']:
+                sortie = 1 + sum(t / 1000 >= release for release in releases)
+                # A latched request under the beam is still on the outbound action.
+                active = 'bypass' if sortie == 1 or v['mode'] == 'recover' else 'passage'
+                if v.get('sortie') != sortie or v.get('active_route') != active:
+                    issues.append('inconsistent sortie or active route')
+                    break
+    elif route == 'passage':
         if {c['direction'] for c in passes if c['lane'] == 'home'} != {'east', 'west'} or any(
                 c['lane'] != 'home' for c in passes):
             issues.append('expected both directions through home passage')

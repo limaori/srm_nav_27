@@ -120,6 +120,10 @@ void SentryBehaviorServer::initRefereeInputs()
         bb->set("ul_returning", bb->get<bool>("status_valid") && hp * 100 < bb->get<int>("max_hp") * 30);
         bb->set("ul_heading_home", false);
         previous_hp_ = -1;
+        ul_departed_ = false;
+        bb->set("ul_sortie", 1);
+        geometry_msgs::msg::PoseStamped pose;
+        if (bb->get("nav_mapPose", pose)) { updateCrossing(pose); }
         spin_tracker_->clearGoal();
       }
       previous_progress_ = m.game_progress;
@@ -164,6 +168,25 @@ void SentryBehaviorServer::initRefereeInputs()
         if (m.current_hp * 100 < m.maximum_hp * 30 || bb->get<bool>("needs_supply")) {
           bb->set("ul_returning", true);
         } else if (m.current_hp * 100 >= m.maximum_hp * 95) {
+          // Count a completed return once, before releasing the latch. Rebuild
+          // both routes now so the next tick need not wait for another pose.
+          geometry_msgs::msg::PoseStamped pose;
+          if (ul_departed_ && previous_progress_ == 4 && bb->get<bool>("ul_returning") &&
+            bb->get<bool>("ul_heading_home") && bb->get("nav_mapPose", pose))
+          {
+            std::chrono::steady_clock::time_point received;
+            const bool at_card = bb->get<bool>("rfid_supply") &&
+              bb->get("referee_rfidStatus_received", received) &&
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - received).count() <
+              input_timeout_sec_;
+            const auto & p = pose.pose.position;
+            const auto & home = home_.pose.position;
+            if (at_card || std::hypot(p.x - home.x, p.y - home.y) <= bb->get<double>("ul_hold_radius")) {
+              ul_departed_ = false;
+              bb->set("ul_sortie", bb->get<int>("ul_sortie") + 1);
+              updateCrossing(pose);
+            }
+          }
           bb->set("ul_returning", false);
         }
         previous_hp_ = m.current_hp;
@@ -286,10 +309,21 @@ void SentryBehaviorServer::initRefereeInputs()
 
 void SentryBehaviorServer::updateCrossing(const geometry_msgs::msg::PoseStamped & pose)
 {
-  if (!has_ul_via_ && !has_bypass_corners_) { return; }
+  if (!has_bypass_approach_ && !has_bypass_corners_) { return; }
   auto bb = globalBlackboard();
   const auto & p = pose.pose.position;
+  const bool mixed = bb->get<std::string>("ul_route") == "passage";
+  const bool passage_outbound = mixed && bb->get<int>("ul_sortie") > 1;
+  const auto & home = home_.pose.position;
+  if ((has_bypass_approach_ || mixed) && previous_progress_ == 4 &&
+    !bb->get<bool>("ul_returning") && std::hypot(p.x - home.x, p.y - home.y) > 1.5)
+  {
+    ul_departed_ = true;
+  }
+  bb->set("ul_outbound_passage", passage_outbound);
   std::string outbound, inbound;
+  // Build the detour home on every pose, even during an outbound crossing.
+  // A low-HP preemption can switch branches before another pose arrives.
   if (has_bypass_corners_) {
     // Project onto the calibrated bend-to-bend axis (also works on rotated maps).
     const auto & w = bypass_west_.pose.position;
@@ -300,23 +334,25 @@ void SentryBehaviorServer::updateCrossing(const geometry_msgs::msg::PoseStamped 
     const double lateral = std::abs((p.x - w.x) * dy - (p.y - w.y) * dx) / length;
     const int sector = along < 0.4 ? 1 : (along > length - 0.4 ? 3 : 2);
     bb->set("ul_bypass_sector", sector);
-    // Longitudinal progress alone can skip the home-side turn while the robot
-    // is still well north/south of the bypass lane. Keep that turn in the
-    // committed route until the robot is aligned with the bend-to-bend lane.
-    const bool on_bypass_lane = lateral <= 0.45;
-    const bool west_turn_still_needed = sector == 1 ||
-      (!on_bypass_lane && (!bypass_mid_along_ || along < *bypass_mid_along_ - 0.45));
-    if (west_turn_still_needed && std::hypot(p.x - w.x, p.y - w.y) > 0.45) {
-      outbound += "rmul_bypass_west|";
+    if (!passage_outbound) {
+      // Longitudinal progress alone can skip the home-side turn while the robot
+      // is still well north/south of the bypass lane. Keep that turn in the
+      // committed route until the robot is aligned with the bend-to-bend lane.
+      const bool on_bypass_lane = lateral <= 0.45;
+      const bool west_turn_still_needed = sector == 1 ||
+        (!on_bypass_lane && (!bypass_mid_along_ || along < *bypass_mid_along_ - 0.45));
+      if (west_turn_still_needed && std::hypot(p.x - w.x, p.y - w.y) > 0.45) {
+        outbound += "rmul_bypass_west|";
+      }
+      if (bypass_mid_along_) {
+        const auto & m = bypass_middle_.pose.position;
+        const bool at_middle = std::hypot(p.x - m.x, p.y - m.y) <= 0.45;
+        const bool passed_middle = sector == 3 ||
+          (on_bypass_lane && along > *bypass_mid_along_ + 0.45);
+        if (!at_middle && !passed_middle) { outbound += "rmul_bypass_middle|"; }
+      }
+      if (sector != 3) { outbound += "rmul_bypass_east|"; }
     }
-    if (bypass_mid_along_) {
-      const auto & m = bypass_middle_.pose.position;
-      const bool at_middle = std::hypot(p.x - m.x, p.y - m.y) <= 0.45;
-      const bool passed_middle = sector == 3 ||
-        (on_bypass_lane && along > *bypass_mid_along_ + 0.45);
-      if (!at_middle && !passed_middle) { outbound += "rmul_bypass_middle|"; }
-    }
-    if (sector != 3) { outbound += "rmul_bypass_east|"; }
     if (sector == 3 && std::hypot(p.x - e.x, p.y - e.y) > 0.45) {
       inbound += "rmul_bypass_east|";
     }
@@ -328,28 +364,27 @@ void SentryBehaviorServer::updateCrossing(const geometry_msgs::msg::PoseStamped 
     }
     if (sector != 1) { inbound += "rmul_bypass_west|"; }
   }
-  if (has_ul_via_) {
-    const auto & a = home_.pose.position;
-    const auto & b = exit_.pose.position;
-    const double dx = b.x - a.x, dy = b.y - a.y;
+  if (has_bypass_approach_) {
+    const auto & b = bypass_approach_.pose.position;
+    const double dx = b.x - home.x, dy = b.y - home.y;
     const double length = std::hypot(dx, dy);
-    const double along = ((p.x - a.x) * dx + (p.y - a.y) * dy) / length;
-    const double lateral = std::abs((p.x - a.x) * dy - (p.y - a.y) * dx) / length;
-    if (bb->get<std::string>("ul_route") == "passage") {
-      // Approach the mouth from spawn. Once aligned, do not double back to
-      // the supply pose on release, or to the exit pose after a preemption.
-      if (along < length / 2 && lateral > 0.45) { outbound += "rmul_supply|"; }
-      if (along < length - 0.45) { outbound += "rmul_passage_exit|"; }
-      if (along > length / 2 && lateral > 0.45) { inbound += "rmul_passage_exit|"; }
-    } else if (!inbound.empty()) {
-      // We reach the west bend first. Projecting the current pose directly
-      // onto the final leg can skip this turn when starting from the centre.
+    const double along = ((p.x - home.x) * dx + (p.y - home.y) * dy) / length;
+    // From the centre the last bend must be followed by the supply approach.
+    if (!inbound.empty() || along > length + 0.45) {
       inbound += "rmul_bypass_approach|";
-    } else if (along < length - 0.45) {
+    } else if (!passage_outbound && along < length - 0.45) {
       outbound = "rmul_bypass_approach|" + outbound;
-    } else if (along > length + 0.45) {
-      inbound += "rmul_bypass_approach|";
     }
+  }
+  if (passage_outbound) {
+    const auto & b = exit_.pose.position;
+    const double dx = b.x - home.x, dy = b.y - home.y;
+    const double length = std::hypot(dx, dy);
+    const double along = ((p.x - home.x) * dx + (p.y - home.y) * dy) / length;
+    const double lateral = std::abs((p.x - home.x) * dy - (p.y - home.y) * dx) / length;
+    // Join the tunnel axis from the supply side without backtracking on restart.
+    if (along < length / 2 && lateral > 0.45) { outbound += "rmul_supply|"; }
+    if (along < length - 0.45) { outbound += "rmul_passage_exit|"; }
   }
   bb->set("ul_outbound", outbound + "rmul_center");
   bb->set("ul_inbound", inbound + "rmul_supply");

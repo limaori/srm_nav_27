@@ -27,7 +27,7 @@ srm27_behavior_server:
     # RMUL (3v3) 决策参数
     # ==============================
     ul:
-      route: bypass            # rmul_2027: bypass 全程绕行 / passage 己方洞往返
+      route: bypass            # rmul_2027: bypass 全程绕行 / passage 首次出家绕行，之后出家经己方洞，回家均绕行
       fallback_waypoint: rmul_center_fallback # 中心被敌方控制/独占激活，或反馈失效时架枪；需实测标定
       hold_radius: 0.5          # 相对预设驻守点的最大偏离距离，不以 Nav2 停车位置代替
       hp_trigger: 150           # 仅 rmul_2027_tactical

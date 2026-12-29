@@ -249,8 +249,11 @@ function passagePhaseName(phase) {
     if (fresh && $('dcNotice').textContent.startsWith('正在启动')) notice();
     $('dcAge').textContent = !row ? '暂无数据' : fmt((t - row[0]) / 1000, 2) + ' s 前';
     const goal = v.goal?.map(x => fmt(x)).join(', ');
-    const route = v.tree === 'rmul_2027' ? (v.route === 'passage' ? '己方洞往返' : '全程绕行') : v.tree;
     const auto = v.tree === 'rmul_2027';
+    const currentRoute = v.active_route || v.route;
+    const route = !auto ? v.tree : v.route === 'bypass' ? '全程绕行' :
+      v.active_route ? (currentRoute === 'passage' ? '己方洞' : '绕行') : '己方洞往返';
+    const leg = auto && v.sortie ? '第 ' + v.sortie + ' 次' + (v.mode === 'recover' ? '回家' : '出家') + ' · ' + route : '';
     // Display the backend feed, decision interlock and downstream command independently.
     const location = sample('loc'), output = sample(d.mode === 'sim' ? 'sim' : 'chassis');
     const trusted = location && t - location[0] < 1000 && ['true', 'false'].includes(String(location[2]))
@@ -263,7 +266,7 @@ function passagePhaseName(phase) {
       auto && v.spin_mode === 'ARRIVED_FAST' ? '中央驻守' :
       league !== 'test' && v.mode === 'wait' ? '等待放行' : spins[v.spin_mode] || v.spin_mode || modes[v.mode] || v.mode;
     const why = auto && v.returning && v.mode === 'control' && (v.passage_committed || v.passage_under_beam) ? '出洞后返家' :
-      v.mode === 'recover' ? '返家补血' : route;
+      leg || (v.mode === 'recover' ? '返家补血' : route);
     const speed = sample('feedback');
     // In this Gazebo model chassis_odometry_gt tracks gimbal_yaw. Subtract the
     // joint's relative rate. Wheel odometry is unreliable on freely rolling wheels.
@@ -319,6 +322,7 @@ function passagePhaseName(phase) {
       ...(v.localization_required ? [['定位放行', flag(v.localization_ready)]] : []),
       ['底盘出口', command],
       ...(d.mode === 'sim' ? [['大 yaw 指令 / 对地实测', scanCommand + ' / ' + groundRate + ' °/s']] : []),
+      ...(leg ? [['本程路线', leg]] : []),
       ['Nav2 动作', nav ? navName + ' · ' + (actions[nav[1]] || '未知') +
         (nav[3] ? ' · ' + String(nav[3]).slice(0, 8) : '') : '—'],
       ...(v.waypoints?.length ? [['路线', (v.waypoints.length - 1) + ' 个途经点 + 终点']] : []),
@@ -329,7 +333,7 @@ function passagePhaseName(phase) {
       ['返家锁存', auto ? flag(v.returning) : '—'],
       ['补给 / 中央 RFID', flag(v.rfid_supply) + ' / ' + flag(v.rfid_center)],
       ['中央控制', v.ul_center_valid ? ['中立', '己方', '对方'][v.ul_center_control] : '—'],
-      ...(auto && v.route === 'bypass' && v.bypass_sector
+      ...(auto && currentRoute === 'bypass' && v.bypass_sector
         ? [['绕行位置', ['—', '家侧', '两转角之间', '中央侧'][v.bypass_sector]]] : []),
       ['过洞阶段', v.passage_phase == null ? '—' : passagePhaseName(v.passage_phase)],
       ['已进入通道 / 底盘就绪', flag(v.passage_committed) + ' / ' + flag(v.passage_chassis_ready)],

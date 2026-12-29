@@ -796,6 +796,62 @@ class CollectorTests(unittest.TestCase):
             ('nav', [state, 'navigate_through_poses', uid * 16])
             for state, uid in [(2, '01'), (2, '02'), (4, '02')]])
 
+    def test_long_recording_preserves_routes_and_passage_with_bounded_local_display_data(self):
+        node = object.__new__(live.LiveCollector)
+        rec = node.recorder = live.Recording('long', 'long', 0.)
+        node.last_costmap_record, node.last_costmap_sig, node.costmap_msgs = {}, {}, {}
+        node.throttle = lambda *_: False
+        node.grid_payload = lambda msg: msg
+        node.grid_signature = lambda msg: msg['seq']
+        rec.now_ms = lambda: ms
+        # 300 s, 400 × 400 局部代价图、50 Hz 预测和局部轨迹。
+        with patch.object(live.time, 'monotonic', side_effect=lambda: ms / 1000):
+            for ms in range(0, 300000, 20):
+                for key in ('local', 'prediction'):
+                    rec.add_path(key, [[1., 2.]] * 31, 'map')
+                if ms % 1000 == 0:
+                    node.handle_costmap('costmap', dict(w=400, h=400, seq=ms))
+        for ms in (300000, 300020):
+            rec.add_path('plan', [[3., 4.]], 'map')
+            rec.add_sample('passage', [dict(phase=3)])
+        self.assertFalse(rec.truncated)
+        self.assertLess(rec.grid_bytes, live.MAX_RECORD_GRID_BYTES)
+        self.assertLess(rec.path_points, live.MAX_RECORD_PATH_POINTS)
+        self.assertGreaterEqual(rec.grid_samples['costmap'][-1][0], 294000)
+        self.assertEqual([r[0] for r in rec.paths['local'][:2]], [0, 20])
+        self.assertEqual(rec.paths['prediction'][-1][0] - rec.paths['prediction'][-2][0], 100)
+        self.assertEqual(len(rec.paths['plan']), 2)
+        self.assertEqual(len(rec.samples['passage']), 2)
+
+    def test_passage_events_use_executor_frames_and_do_not_reseed_stale_state(self):
+        node = object.__new__(live.LiveCollector)
+        node.samples, node.events, node.topic_counts = {}, [], {}
+        node.recorder = live.Recording('test', 'test', 0.)
+        node.selected_prefix = '/robot/'
+        node.touch = node.now_ms = node.recorder.now_ms = lambda: ms
+        msg = SimpleNamespace(phase=0, lane_index=0, direction=-1, target_yaw=math.nan,
+                              distance_to_entry=.4, committed=True, under_beam=True,
+                              lower_gimbal_requested=True, chassis_ready=False, blocked_lane=0)
+        key, types, category, _ = live.ROUTES['passage/state']
+        self.assertIn('srm27_minco_interfaces/msg/PassageState', types)
+        for ms, phase in enumerate([0, 1, 2, 3, 3, 4, 5, 0]):
+            msg.phase = phase
+            node.on_message(key, category, '/robot/passage/state', '/robot/', msg)
+            node.on_message('decision', 'decision', '/robot/decision/status', '/robot/',
+                            SimpleNamespace(data='{"passage_phase": 1}'))
+        recorded = node.recorder.samples['passage']
+        self.assertEqual(len(recorded), 8)
+        self.assertEqual(recorded[3][1]['lane_index'], 0)
+        self.assertIsNone(recorded[3][1]['target_yaw'])
+        self.assertEqual([e[2] for e in node.recorder.events if e[1] == '过洞阶段'],
+                         ['预瞄', '对齐', '穿越', '退回', '受阻', '空闲'])
+        for at, _, label, _ in node.recorder.events:
+            self.assertEqual(live.PASSAGE_PHASES[recorded[at][1]['phase']], label)
+        for age in (600, 601):
+            rec = live.Recording('test', 'test', 0.)
+            rec.seed(node.samples, {}, None, cursor_ms=ms + age)
+            self.assertEqual('passage' in rec.samples, age <= 600)
+
     def test_gimbal_joint_feedback_and_rotation_are_collected(self):
         from unittest.mock import Mock
         collector = object.__new__(live.LiveCollector)

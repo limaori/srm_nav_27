@@ -94,11 +94,12 @@ private:
   std::vector<BT::TreeNode::StatusChangeSubscriber> trace_subscriptions_;
   std::vector<BT::TreeNode *> trace_nodes_;
   std::string tick_states_, tree_id_;
-  bool has_ul_via_ = false;
+  bool has_bypass_approach_ = false;
+  bool ul_departed_ = false;
   bool require_ul_localization_ = false;
   std::atomic<std::int64_t> ul_projection_ns_{0};
   std::atomic<std::chrono::steady_clock::time_point> ul_projection_until_{};
-  geometry_msgs::msg::PoseStamped home_, exit_, bypass_west_, bypass_middle_, bypass_east_;
+  geometry_msgs::msg::PoseStamped home_, exit_, bypass_approach_, bypass_west_, bypass_middle_, bypass_east_;
   bool has_bypass_corners_ = false;
   std::optional<double> bypass_mid_along_;
   void initNavActionStatus();

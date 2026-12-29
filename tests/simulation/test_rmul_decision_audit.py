@@ -183,3 +183,40 @@ def test_wall_distance_includes_edges_and_ignores_non_map_plans():
     assert result['smooth']['paths'] == 1
     assert result['smooth']['minimum'] >= 1.
     assert result['truth']['paths'] == 1
+
+
+def test_mixed_route_checks_actual_crossings_and_switch_on_supply_release():
+    data = cycle()
+    for ms, v in data['decision']:
+        v.update(route='passage', active_route='bypass' if ms < 2600 else 'passage',
+                 sortie=1 if ms < 2600 else 2)
+    data['truth'] = [[0, 1.425, 7.225], [200, 1.6, 1.85], [500, 6.25, 1.85],
+                     [1800, 2., 2.], [2500, 1.65, 7.76], [3400, 6.1, 7.76], [4000, 6.3, 4.3]]
+    assert not audit.audit(data)['issues']
+    data['decision'][3][1]['active_route'] = 'passage'
+    assert 'inconsistent sortie or active route' in audit.audit(data)['issues']
+    data['decision'][3][1]['active_route'] = 'bypass'
+    data['truth'][1][2] = data['truth'][2][2] = 7.76
+    assert 'expected first detour out and back' in audit.audit(data)['issues']
+    data['truth'][5][2] = 2.
+    assert 'expected outbound home passage and return detour after first supply' in audit.audit(data)['issues']
+
+
+def test_mixed_second_return_always_uses_detour():
+    data = cycle()
+    data['decision'].extend([ms + 4000, v] for ms, v in cycle()['decision'][1:])
+    for ms, v in data['decision']:
+        sortie = 1 + (ms >= 2600) + (ms >= 6600)
+        active = 'passage' if sortie > 1 and v['mode'] == 'control' else 'bypass'
+        v.update(route='passage', active_route=active, sortie=sortie)
+    data['truth'] = [[0, 1.425, 7.225], [200, 1.6, 1.85], [500, 6.25, 1.85],
+                     [1800, 2., 2.], [2500, 1.65, 7.76], [3400, 6.1, 7.76], [4000, 6.3, 4.3],
+                     [5100, 6.25, 1.85], [5800, 1.6, 1.85], [6500, 1.65, 7.76],
+                     [7400, 6.1, 7.76], [8000, 6.3, 4.3]]
+    assert not audit.audit(data)['issues']
+    second_return = next(v for ms, v in data['decision'] if ms == 5000)
+    second_return['active_route'] = 'passage'
+    assert 'inconsistent sortie or active route' in audit.audit(data)['issues']
+    second_return['active_route'] = 'bypass'
+    data['truth'][7][2] = data['truth'][8][2] = 7.76
+    assert 'expected outbound home passage and return detour after first supply' in audit.audit(data)['issues']

@@ -18,7 +18,7 @@ def circuit(seed):
               for a, b, c, d in REGIONS]
     if rng.choice([True, False]):
         points.reverse()
-    return points + [(1.275, 4.425)]
+    return points + [(1.425, 7.225)]
 
 
 def rmuc_circuit(seed):

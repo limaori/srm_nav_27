@@ -13,7 +13,7 @@ from srm27_robot_description.model_builder import build_sdf
 # including clearance for the legacy chassis. Midlines are x=6.30 and 14.00 m.
 PROFILES = {
     'rmul_2027': [
-        ((1.80, 6.20), (1.03, 5.30), (2.26, 6.95), 1.0),   # home west
+        ((1.80, 5.60), (1.03, 4.70), (2.26, 6.35), 1.0),   # home west
         ((3.70, 1.65), (1.05, 1.05), (5.93, 2.55), 3.0),   # home south
         ((6.80, 3.70), (6.42, 1.90), (7.08, 5.56), 3.0),   # away centre
         ((8.65, 6.85), (6.43, 6.34), (11.50, 7.52), 3.0),  # away north

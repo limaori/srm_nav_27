@@ -162,7 +162,7 @@
 #       --behavior <树名>          同时起决策行为树（srm27_behavior）；mux 要求决策许可
 #       --test-behavior [树名]     测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                  决策许可，无裁判输入也能动
-#       --ul-route bypass|passage  rmul_2027 全程封洞绕行（默认）或经己方洞往返
+#       --ul-route bypass|passage  rmul_2027 全程封洞绕行（默认）或首次出家绕行，之后出家经己方洞，回家均绕行
 #       --ul-sim-referee           隔离的仿真裁判（仅 --behavior rmul_2027）
 #       --no-behavior              不起决策行为树
 #
@@ -885,7 +885,8 @@ GIMBAL_DRIVER="system"
 if [ "$USE_LIO_ODOMETRY" = "true" ]; then
   GIMBAL_DRIVER="external"
   # 提高云台转速会增大扫描间转角。保留用户设置并提示风险。
-  if awk -v v="$GIMBAL_SPIN_WZ" -v world_rate="$GIMBAL_WORLD_RATE"     'BEGIN{ a = (v < 0) ? -v : v; exit !(a > (world_rate == "true" ? 2.618 : 1.0)) }'; then
+  if awk -v v="$GIMBAL_SPIN_WZ" -v world_rate="$GIMBAL_WORLD_RATE" \
+    'BEGIN{ a = (v < 0) ? -v : v; exit !(a > (world_rate == "true" ? 2.618 : 1.0)) }'; then
     echo "[警告] LIO 模式下云台转速 ${GIMBAL_SPIN_WZ} rad/s 偏快：" >&2
     echo "       扫描间转角增大，里程计容易抖。请留意定位质量。" >&2
   fi

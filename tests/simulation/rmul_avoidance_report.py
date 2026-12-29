@@ -289,7 +289,7 @@ def motion_audit(rows, ego, world='rmul_2027', *, lanes=None):
     return audit
 
 
-def mobility_audit(ego, vehicles, goals, results, spawn=(1.275, 4.425)):
+def mobility_audit(ego, vehicles, goals, results, spawn):
     """Time-weighted physical motion over a circuit, including failed actions."""
     start, end = goals[0][0], results[-1][0]
     # Split at exact action boundaries. Midpoints avoid crediting inter-goal

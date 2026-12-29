@@ -2203,7 +2203,7 @@ def record_start():
         with lock:
             if _running_locked() and last_config and last_config.get("behavior"):
                 tree = last_config.get("behavior_tree") or last_config.get("map")
-                route = ("己方洞往返" if last_config.get("ul_route") == "passage" else "全程绕行") if tree == "rmul_2027" else ""
+                route = ("回家都绕行，第二次起出家过洞" if last_config.get("ul_route") == "passage" else "全程绕行") if tree == "rmul_2027" else ""
                 title = f"{tree} {route} · {title}"
                 if route and last_config.get("mode") == "sim" and last_config.get("dynamic_obstacles"):
                     obstacle_generation = proc_started

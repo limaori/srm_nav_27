@@ -71,6 +71,8 @@ void SentryBehaviorServer::initBlackboardDefaults()
   bb->set("ul_outbound", std::string("rmul_center"));
   bb->set("ul_inbound", std::string("rmul_supply"));
   bb->set("ul_bypass_sector", 0);
+  bb->set("ul_sortie", 1);
+  bb->set("ul_outbound_passage", false);
   bb->set("ul_contest_neutral", true);
   bb->set("ul_contest_hp_min", 250);
 
@@ -307,26 +309,35 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   if (route != "passage" && route != "bypass") {
     throw std::invalid_argument("ul.route must be passage or bypass");
   }
-  // The passage requires a measured exit. A detour may optionally use a
-  // staging point to approach the supply card clear of cross traffic.
+  // The mixed strategy needs both routes from the start. Never fall back to
+  // an unconstrained direct goal when the first detour is not calibrated.
   const auto file = bb->get<std::string>("waypoints_file");
-  const std::string via = route == "passage" ? "rmul_passage_exit" : "rmul_bypass_approach";
-  has_ul_via_ = loadNamedWaypoint(file, via, exit_);
-  if (route == "passage" || has_ul_via_) {
-    if (!has_ul_via_ || !loadNamedWaypoint(file, "rmul_supply", home_) ||
-        home_.header.frame_id != map_frame_ || exit_.header.frame_id != map_frame_ ||
-        std::hypot(home_.pose.position.x - exit_.pose.position.x,
-                   home_.pose.position.y - exit_.pose.position.y) < 0.5) {
-      throw std::invalid_argument("Calibrate rmul_supply and " + via + " in the map frame");
+  has_bypass_approach_ = loadNamedWaypoint(file, "rmul_bypass_approach", bypass_approach_);
+  if (route == "passage" || has_bypass_approach_) {
+    if (!loadNamedWaypoint(file, "rmul_supply", home_) || home_.header.frame_id != map_frame_) {
+      throw std::invalid_argument("Calibrate rmul_supply in the map frame");
+    }
+    const auto valid_via = [&](const auto & point) {
+        return point.header.frame_id == map_frame_ &&
+               std::hypot(home_.pose.position.x - point.pose.position.x,
+                          home_.pose.position.y - point.pose.position.y) >= 0.5;
+      };
+    if (has_bypass_approach_ && !valid_via(bypass_approach_)) {
+      throw std::invalid_argument("Calibrate rmul_bypass_approach in the map frame");
+    }
+    if (route == "passage" &&
+      (!loadNamedWaypoint(file, "rmul_passage_exit", exit_) || !valid_via(exit_)))
+    {
+      throw std::invalid_argument("Calibrate rmul_passage_exit in the map frame");
     }
   }
-  if (route == "bypass") {
+  {
     const bool west = loadNamedWaypoint(file, "rmul_bypass_west", bypass_west_);
     const bool east = loadNamedWaypoint(file, "rmul_bypass_east", bypass_east_);
     geometry_msgs::msg::PoseStamped mid;
     const bool middle = loadNamedWaypoint(file, "rmul_bypass_middle", mid);
     if (middle) { bypass_middle_ = mid; }
-    if (west || east || middle) {
+    if (route == "passage" || west || east || middle) {
       if (!west || !east || bypass_west_.header.frame_id != map_frame_ ||
         bypass_east_.header.frame_id != map_frame_ ||
         std::hypot(bypass_west_.pose.position.x - bypass_east_.pose.position.x,
@@ -634,7 +645,10 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   }
   // Spin arbitration runs before the navigation branch for the next tick. Never
   // treat a finished supply goal as a finished center goal on the release tick.
-  bb->set("ul_home_goal", bb->get<bool>("ul_heading_home"));
+  const bool heading_home = bb->get<bool>("ul_heading_home");
+  bb->set("ul_home_goal", heading_home);
+  // The tree keeps its outbound branch until it has cleared the beam.
+  const bool using_passage = !heading_home && bb->get<bool>("ul_outbound_passage");
   std::ostringstream json;
   json << std::boolalpha << "{\"mode\":\"" << bb->get<std::string>("decision_mode")
        << "\",\"reason\":\"" << bb->get<std::string>("decision_reason")
@@ -661,7 +675,9 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
        << ",\"passage_lower_gimbal\":" << bb->get<bool>("passage_lower_gimbal")
        << ",\"tree\":" << std::quoted(tree_id_) << ",\"states\":" << std::quoted(tick_states_)
        << ",\"route\":" << std::quoted(bb->get<std::string>("ul_route"))
-       << ",\"bypass_sector\":" << bb->get<int>("ul_bypass_sector")
+       << ",\"active_route\":" << std::quoted(using_passage ? "passage" : "bypass")
+       << ",\"sortie\":" << bb->get<int>("ul_sortie")
+       << ",\"bypass_sector\":" << (using_passage ? 0 : bb->get<int>("ul_bypass_sector"))
        << ",\"returning\":" << bb->get<bool>("ul_returning")
        << ",\"max_hp\":" << bb->get<int>("max_hp")
        << ",\"robot_id\":" << bb->get<int>("robot_id")
