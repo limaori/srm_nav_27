@@ -299,6 +299,7 @@ async function load(entry) {
   $('title').textContent = entry.title;
   $('title').title = entry.title;
   $('context').textContent = `${mode === 'sim' ? '仿真' : '实车'}　/　${d.site || d.name}　/　${d.format}`;
+  $('context').title = $('context').textContent;
   $('origin').textContent =
     `${d.name} · ${sec(d.end)} s${d.decimated ? ' · 内置局部路径按 1/3 抽样' : ''}${d.skipped ? ' · 跳过 ' + d.skipped + ' 条不兼容消息' : ''}${d.gridLimit ? ' · 栅格仅保留前 12 MB' : ''}`;
   $('seek').max = d.end;

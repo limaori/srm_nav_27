@@ -230,8 +230,11 @@ select,
 }
 /* 长录制名只占工具栏左侧的剩余宽度，避免把整组操作挤到下一行。 */
 @media (min-width: 1081px) {
+  #session .controls {
+    max-width: calc(100% - 155px);
+  }
   #session > :first-child {
-    flex: 1 1 180px;
+    flex: 1 1 0;
     min-width: 0;
   }
   #title,
@@ -241,7 +244,7 @@ select,
     text-overflow: ellipsis;
   }
 }
-@media (min-width: 1081px) and (max-width: 1250px) {
+@media (min-width: 1081px) and (max-width: 1320px) {
   #session .controls {
     gap: 6px;
   }

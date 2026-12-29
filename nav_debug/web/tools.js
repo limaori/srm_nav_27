@@ -2584,4 +2584,5 @@ async function openInitialRecording() {
 
 openInitialRecording().catch((e) => {
   $('title').textContent = '回放读取失败：' + e.message;
+  $('title').title = $('title').textContent;
 });
