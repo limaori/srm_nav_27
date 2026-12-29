@@ -1,4 +1,4 @@
-"""Pure match clock and geometry checks. No node or ROS graph is started."""
+"""Match clock, geometry and isolated fixture startup checks."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -55,3 +55,40 @@ def test_pregame_reports_cards_without_countdown_damage_or_capture():
     match.started = True
     assert match.step(.05, 5.6, 4.3, 120) == (False, True, True)
     assert match.elapsed == .05 and match.hp == 280
+
+
+def test_standalone_and_dashboard_start_modes(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    # Exercise the real constructor and timer without touching a ROS graph.
+    node = fixture.Node
+    monkeypatch.setattr(node, '__init__', lambda self, name: None)
+    monkeypatch.setattr(node, 'get_parameter', lambda self, name: SimpleNamespace(value=True))
+    monkeypatch.setattr(node, 'create_subscription', MagicMock())
+    monkeypatch.setattr(node, 'create_timer', MagicMock())
+    monkeypatch.setattr(node, 'create_publisher', MagicMock(side_effect=lambda *args: MagicMock()))
+    clock = MagicMock()
+    monkeypatch.setattr(node, 'get_clock', lambda self: clock)
+    monkeypatch.delenv('SRM27_UL_CONTROL_DIR', raising=False)
+    for manual in (False, True):
+        if manual:
+            monkeypatch.setenv('SRM27_UL_CONTROL_DIR', str(tmp_path))
+        referee = fixture.Referee()
+        publisher = referee.publishers_by_name['game_status']
+        referee.tick()
+        publisher.publish.assert_not_called()
+        clock.now.return_value.nanoseconds = 1000000000
+        referee.observe(fixture.Odometry())
+        referee.tick()
+        assert publisher.publish.call_args.args[0].game_progress == (1 if manual else 4)
+        if manual:
+            (tmp_path / 'start').touch()
+            clock.now.return_value.nanoseconds += 5000000000
+            referee.tick()
+            assert (tmp_path / 'started').is_file()
+            assert publisher.publish.call_args.args[0].game_progress == 4
+            assert referee.match.elapsed == 0
+        clock.now.return_value.nanoseconds += 200000000
+        referee.tick()
+        assert abs(referee.match.elapsed - .2) < 1.e-8

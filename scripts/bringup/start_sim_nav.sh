@@ -163,7 +163,7 @@
 #       --test-behavior [树名]     测试行为树模式：默认 test_chassis_spin；mux 不要求
 #                                  决策许可，无裁判输入也能动
 #       --ul-route bypass|passage  rmul_2027 全程封洞绕行（默认）或首次出家绕行，之后出家经己方洞，回家均绕行
-#       --ul-sim-referee           隔离的仿真裁判（仅 --behavior rmul_2027）
+#       --ul-sim-referee           隔离的仿真裁判（仅 --behavior rmul_2027）。命令行自动开赛，调试台手动开赛。
 #       --no-behavior              不起决策行为树
 #
 # 环境变量:

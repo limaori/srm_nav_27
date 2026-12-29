@@ -71,6 +71,9 @@ class Referee(Node):
         self.last = None
         session = os.environ.get('SRM27_UL_CONTROL_DIR')
         self.control = Path(session) if session else None
+        # Only the dashboard owns the per-launch start request. Standalone
+        # simulated referees retain their automatic start on fresh truth.
+        self.match.started = self.control is None
         self.create_subscription(Odometry, 'chassis_odometry_gt', self.observe, qos_profile_sensor_data)
         self.publishers_by_name = {
             k: self.create_publisher(cls, 'decision_sim/' + k, 5)
