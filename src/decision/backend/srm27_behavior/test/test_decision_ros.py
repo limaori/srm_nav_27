@@ -1511,6 +1511,9 @@ def test_ul_auto_backend_gate_cuts_translation_and_both_spin_leases(ul_auto):
     state[0] = "status=LOST;pose_trusted=false;tf_frozen=true;tf_published=false"
     wait_for(stopped, "LOST during translation kept the mux enabled")
     state[0] = good
+    # The stationary 8 rad/s expectation below models arrival inside the
+    # central control area, so provide the same RFID signal used in production.
+    a.rfid.center_gain_point_rmul = 1
     a.x, a.y, a.succeed = 4.5, -3.2, True
     wait_for(lambda: a.outputs[-1].angular.z > 7.9, "no stationary spin")
     state[0] = good.replace("tf_published=true", "tf_published=false")
