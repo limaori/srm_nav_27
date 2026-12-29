@@ -110,6 +110,8 @@ class ReleaseLayoutTests(unittest.TestCase):
     def test_web_bundle_and_version(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
         self.assertIn(f'v{server.VERSION} 正式版', page)
+        self.assertIn('id="dcMatchStart"', page)
+        self.assertIn("rviz: true, gazebo_gui: false", (server.STATIC / 'decision.js').read_text(encoding='utf-8'))
         self.assertLess(page.index('playback_clock.js'), page.index('app.js'))
         for asset in re.findall(r'(?:src|href)="([^"]+)"', page):
             with self.subTest(asset=asset):
@@ -477,6 +479,30 @@ class DecisionBenchTests(unittest.TestCase):
             files = list(Path(directory).iterdir())
             self.assertEqual(len(files), 2)
             self.assertEqual(sorted(int(f.read_text()) for f in files if f.suffix == ".damage"), [1, 400])
+
+    def test_manual_match_start_is_session_local_and_requires_pregame_referee(self):
+        current = {"state": "running", "config": self.config, "ul_session": "current"}
+        request = {"session": "current"}
+        snapshot = {"active": True, "end": 4000, "ul_session": "current", "snapshot_age_ms": 10,
+                    "simGameStatus": [[3970, {"game_progress": 1}]]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "ul_control", Path(directory)), \
+                patch.object(server, "status", return_value=current), \
+                patch.object(server, "live_snapshot", return_value=snapshot):
+            for bad in ({"session": "old"}, {"session": "current", "extra": 1}, {}):
+                with self.assertRaises(ValueError):
+                    server.start_ul_match(bad)
+            for bad in (dict(active=False), dict(ul_session="old"), dict(snapshot_age_ms=5000),
+                        dict(simGameStatus=[]),
+                        dict(simGameStatus=[[3970, {"game_progress": 4}]])):
+                with patch.dict(snapshot, bad), self.assertRaises(ValueError):
+                    server.start_ul_match(request)
+            self.assertFalse(list(Path(directory).iterdir()))
+            self.assertEqual(server.start_ul_match(request), {"queued": True})
+            self.assertEqual((Path(directory) / "start").read_text(encoding="ascii"), "current")
+            self.assertEqual(server.start_ul_match(request), {"queued": True})
+            (Path(directory) / "started").touch()
+            with self.assertRaises(ValueError):
+                server.start_ul_match(request)
 
 
 class MappingSaveTests(unittest.TestCase):

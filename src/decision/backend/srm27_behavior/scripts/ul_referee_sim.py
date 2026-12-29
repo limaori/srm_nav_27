@@ -25,12 +25,15 @@ class Match:
         self.weak = False
         self.progress = 0.
         self.elapsed = 0.
+        self.started = False
         self.center_until = 0.
         self.owned = False
 
     def step(self, dt, x, y, damage=0):
         home = .30 <= x <= 2.80 and 6.30 <= y <= 8.30
         center = 4.80 <= x <= 7.80 and 2.80 <= y <= 5.80
+        if not self.started:
+            return home, center, False
         self.elapsed += dt
         if self.respawn is not None:
             if self.elapsed >= self.respawn:
@@ -86,6 +89,21 @@ class Referee(Node):
         now = self.get_clock().now().nanoseconds * 1.e-9
         dt = 0. if self.last is None else max(0., min(.25, now - self.last))
         self.last = now
+        if self.control:
+            start_request = self.control / 'start'
+            if start_request.is_file():
+                try:
+                    start_request.unlink()
+                    if not self.match.started:
+                        self.match.started = True
+                        self.match.elapsed = 0.
+                        dt = 0.
+                        marker = self.control / 'started'
+                        tmp = self.control / 'started.tmp'
+                        tmp.write_text('started', encoding='ascii')
+                        tmp.replace(marker)
+                except OSError:
+                    pass
         amount = 0
         if self.control:
             for cmd in self.control.glob('*.damage'):
@@ -98,9 +116,10 @@ class Referee(Node):
                     continue
         match = self.match
         home, center, active = match.step(dt, self.pose.x, self.pose.y, amount)
-        remaining = max(0, math.ceil(300 - match.elapsed))
+        remaining = max(0, math.ceil(300 - match.elapsed)) if match.started else 300
         data = {
-            'game_status': GameStatus(game_type=4, game_progress=4 if remaining else 5,
+            'game_status': GameStatus(game_type=4,
+                                      game_progress=(5 if remaining == 0 else 4) if match.started else 1,
                                       stage_remain_time=remaining),
             'rfid_status': RfidStatus(friendly_supply_zone_non_overlap=int(home),
                                       center_gain_point_rmul=int(center)),

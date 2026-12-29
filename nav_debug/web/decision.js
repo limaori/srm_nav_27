@@ -22,7 +22,7 @@ function passagePhaseName(phase) {
     $('dcNotice').textContent = msg;
     $('dcNotice').classList.toggle('error', error);
   };
-  let league = 'ul', busy = false, lastTree = '', lastSession = '', eventsKey = '';
+  let league = 'ul', busy = false, lastTree = '', lastSession = '', eventsKey = '', matchStartQueued = '';
   let contactData = null, tripData = null;
   const folded = new Set();
 
@@ -221,12 +221,16 @@ function passagePhaseName(phase) {
     const session = [d.live, d.session || d.name, v.tree, v.route].join(':');
     if (session !== lastSession) {
       lastSession = session;
+      matchStartQueued = '';
       folded.clear();
       lastTree = '';
       if (v.tree) selectLeague(v.tree.startsWith('test_') ? 'test' : v.tree.startsWith('rmuc') ? 'uc' : 'ul');
       if (v.tree === 'rmul_2027') $('dcRoute').value = v.route;
     }
     const running = launchApi.status?.state === 'running';
+    const launchConfig = launchApi.status?.config || {};
+    const ulSim = running && launchConfig.mode === 'sim' && launchConfig.ul_sim_referee &&
+      (launchConfig.behavior_tree || launchConfig.map) === 'rmul_2027';
     const fresh = row && t - row[0] <= 1500 && (!d.live || liveState.active);
     const sim = !!sample('simIdentity') && d.mode === 'sim';
     renderField(v, sim);
@@ -239,6 +243,11 @@ function passagePhaseName(phase) {
       v.game_progress === 4 && v.status_valid && hp > 0;
     $('dcStart').disabled = busy || running;
     $('dcStop').disabled = busy || !running || launchApi.status?.config?.mode !== 'sim';
+    $('dcMatchStart').hidden = !ulSim;
+    $('dcMatchStart').disabled = busy || !ulSim || !d.live || !liveState.active ||
+      !d.ulSession || d.ulSession !== launchApi.status?.ul_session || !fresh ||
+      v.tree !== 'rmul_2027' || !v.status_valid || v.game_progress !== 1 ||
+      matchStartQueued === d.ulSession;
     for (const el of all('.dc-bar select, .dc-bar input, [data-league]')) el.disabled = busy || running;
     for (const el of $('dcDamage').elements) el.disabled = !canDamage;
     $('dcDamageNote').textContent = !d.live ? '回放只读，拖动下方时间轴查看每帧状态。' :
@@ -368,7 +377,7 @@ function passagePhaseName(phase) {
       backend_enabled: true, localization_backend: 'zloc_backend', backend_optimization: 'prior',
       zloc_prior_map: 'maps/pcd/map_bundles/' + map + '_dongshao',
       planner_frontend: 'yastar', planner_backend: 'minimum_snap', controller: 'minco_mpc',
-      rviz: false, gazebo_gui: false, dynamic_obstacles: $('dcObstacles').checked,
+      rviz: true, gazebo_gui: false, dynamic_obstacles: $('dcObstacles').checked,
       behavior: true, behavior_tree: league === 'test' ? $('dcTest').value : map,
       ...(ul ? { ul_route: $('dcRoute').value, ul_sim_referee: true } : {}),
     };
@@ -380,6 +389,14 @@ function passagePhaseName(phase) {
     notice('正在停止仿真…');
     renderLaunchStatus(await post('launch/stop', {}), true);
     notice('仿真已停止。');
+  });
+  $('dcMatchStart').onclick = () => run(async () => {
+    const session = d.ulSession;
+    const result = await post('decision/start-match', { session });
+    if (result.queued) {
+      matchStartQueued = session;
+      notice('已发送手动开赛请求，裁判确认后开始比赛计时。');
+    }
   });
   function damage(amount) {
     const session = d.ulSession;

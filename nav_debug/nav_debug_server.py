@@ -1599,6 +1599,34 @@ def damage_ul(request):
     return {"queued": amount}
 
 
+@_launch_operation
+def start_ul_match(request):
+    current = status()
+    config = current["config"] or {}
+    session = current["ul_session"]
+    if (current["state"] != "running" or not ul_control or not session
+            or config.get("mode") != "sim" or not config.get("ul_sim_referee")
+            or config.get("behavior_tree", config.get("map")) != "rmul_2027"):
+        raise ValueError("请先启动带仿真裁判的 UL 决策")
+    if not isinstance(request, dict) or request != {"session": session}:
+        raise ValueError("仿真已切换或参数无效，请刷新实时数据")
+    live = live_snapshot()
+    games = live.get("simGameStatus") or []
+    if (not live.get("active") or live.get("ul_session") != session
+            or live.get("snapshot_age_ms", 9999) > 1500 or not games
+            or live["end"] - games[-1][0] > 1500
+            or games[-1][1].get("game_progress") != 1):
+        raise ValueError("仿真裁判尚未就绪，或比赛已经开始")
+    if (ul_control / "started").exists():
+        raise ValueError("本次仿真比赛已经开始")
+    command = ul_control / "start"
+    if not command.exists():
+        tmp = ul_control / (os.urandom(12).hex() + ".tmp")
+        tmp.write_text(session, encoding="ascii")
+        tmp.replace(command)
+    return {"queued": True}
+
+
 atexit.register(_clear_ul_control)
 
 
@@ -2547,6 +2575,13 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/decision/damage":
                     return self.send_json(damage_ul(c))
                 return self.send_json(disturb_localization(c))
+            if path == "/api/decision/start-match":
+                host = self.headers.get("Host", "")
+                if (self.client_address[0] != "127.0.0.1"
+                        or host not in (f"localhost:{PORT}", f"127.0.0.1:{PORT}")
+                        or self.headers.get("Origin") != "http://" + host):
+                    raise ValueError("仿真操作仅支持本机调试台")
+                return self.send_json(start_ul_match(c))
             if path == "/api/basic":
                 host = self.headers.get("Host", "")
                 if (self.client_address[0] != "127.0.0.1" or
