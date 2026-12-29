@@ -50,7 +50,7 @@ def replay(path, yield_on_turn=False):
     origin = plan = None
     goal_frames = 0
     tracker = Tracker()
-    guard = PredictiveGuard('predictive')
+    guard = PredictiveGuard()
     previous = np.zeros(2)
     beam = False
     pos = None
@@ -155,7 +155,7 @@ def lidar(cars, pos, noise):
     return np.concatenate(arcs) if arcs else np.empty((0, 3))
 
 
-def trial(name, mode, seed=2700, yield_on_turn=False):
+def trial(name, seed=2700, yield_on_turn=False):
     data = np.zeros((280, 400))
     data[[0, -1]] = data[:, [0, -1]] = 1
     if name == 'narrow':
@@ -163,7 +163,7 @@ def trial(name, mode, seed=2700, yield_on_turn=False):
         data[[127, 153], 157:] = 1
     grid = FloorMap(data, .05, [-4., -7.])
     rng = np.random.default_rng(seed)
-    tracker, guard = Tracker(), PredictiveGuard(mode)
+    tracker, guard = Tracker(), PredictiveGuard()
     pos, vel, previous = np.zeros(2), np.array([1.9, 0.]), np.array([1.9, 0.])
     # The guard is evaluated on commands only. It may slow or sidestep,
     # while the plant below applies a one-cycle lag to that chosen command.
@@ -224,8 +224,8 @@ def main():
         print(json.dumps(replay(args.replay, args.yield_on_turn), allow_nan=False))
         return
     for name in scenarios(0.):
-        print(json.dumps(dict(case=name, **{m: trial(name, m, args.seed, args.yield_on_turn)
-                                           for m in ('legacy', 'predictive')})), flush=True)
+        print(json.dumps(dict(case=name,
+                             predictive=trial(name, args.seed, args.yield_on_turn)), flush=True))
 
 
 if __name__ == '__main__':

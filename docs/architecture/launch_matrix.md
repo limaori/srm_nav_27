@@ -21,7 +21,7 @@
 
 ### 导航动态避障
 
-两个导航脚本都可用 `--dynamic-obstacles` 接入 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake`。仿真同时启动场地障碍车，实车使用传感器。可追加 `--avoidance-mode legacy|shadow|predictive`。仿真默认 `shadow`，实车默认 `legacy`。直接使用两个导航 launch 时对应 `cloud_avoidance:=true avoidance_mode:=predictive`。未启用动态避障时保留原速度出口。模式行为、测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
+两个导航脚本都可用 `--dynamic-obstacles` 接入 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake`。仿真同时启动场地障碍车，实车使用传感器。该节点只运行预测避障策略，不提供旧策略选择或回滚参数。直接使用两个导航 launch 时设 `cloud_avoidance:=true`。未启用动态避障时保留原速度出口。测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
 
 ### 机器人模型和定位
 

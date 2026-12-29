@@ -1294,22 +1294,23 @@ def test_ul_auto_thresholds_and_hold(ul_auto, maximum):
     assert a.reports[-1]["tree"] == "rmul_2027" and "1" in a.reports[-1]["states"]
     a.status.current_hp = trigger - 1
     a.goal(0., 0., after=1)
-    wait_for(lambda: a.spin_requests[-1] == 2.5, "home spin")
+    wait_for(lambda: a.spin_requests[-1] == 5.0, "return-home spin")
     a.rfid.center_gain_point_rmul = 0
     a.rfid.friendly_supply_zone_non_overlap = 1
     wait_for(lambda: a.reports[-1]["rfid_supply"], "missing supply RFID")
-    assert a.reports[-1]["spin_mode"] == "MOVING_SLOW"  # clear the approach lane
+    assert a.reports[-1]["spin_mode"] == "RETURN_HOME"
     a.x, a.y = 0., 0.
     a.succeed = True
-    wait_for(lambda: a.reports[-1]["spin_mode"] == "SUPPLY_HOLD", "supply goal did not hold")
+    wait_for(lambda: a.reports[-1]["spin_mode"] == "RETURN_HOME", "supply goal did not retain return spin")
     a.succeed = False
     a.status.current_hp = release - 1
     wait_for(lambda: a.reports[-1]["hp"] == release - 1, "missing heal feedback")
     time.sleep(.15)
-    assert a.reports[-1]["returning"] and len(a.accepted()) == 2 and a.spin_requests[-1] == 0.
+    assert a.reports[-1]["returning"] and len(a.accepted()) == 2 and a.spin_requests[-1] == 5.
     a.status.current_hp = release
     a.goal(4.5, -3.2, after=2)
-    assert not a.reports[-1]["returning"]
+    wait_for(lambda: not a.reports[-1]["returning"], "95% HP did not release return latch")
+    wait_for(lambda: a.spin_requests[-1] == 2.5, "outbound spin did not resume")
     a.check("strict_30_inclusive_95_spin_and_hold")
 
 
@@ -1368,7 +1369,7 @@ def test_ul_auto_detour_preemption(ul_auto, x, y, sector, initial, home):
     a.goal(*HOME, after=1)
     assert len(a.accepted()) == 2 and a.accepted()[1]["xy"] == home
     assert [e['event'] for e in a.events[:3]] == ['accepted', 'canceled', 'accepted']
-    wait_for(lambda: a.reports[-1]['mode'] == 'recover' and a.reports[-1]['wz'] == 2.5,
+    wait_for(lambda: a.reports[-1]['mode'] == 'recover' and a.reports[-1]['wz'] == 5.0,
              'preempted corner did not resume navigation spin')
     a.check('detour_cancels_old_goal_and_skips_corners_behind_robot')
 

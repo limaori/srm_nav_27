@@ -1899,6 +1899,12 @@ summary {
 #liveMetrics small { display:block; overflow-wrap:anywhere; }
 .metricValues { display:flex; gap:4px 14px; flex-wrap:wrap; color:var(--muted); font-size:12px; margin:10px 0 6px; }
 .metricValues b { color:var(--ink); font-size:16px; font-variant-numeric:tabular-nums; }
+#liveMetrics article:last-child .metricValues { column-gap:8px; justify-content:space-between; }
+#liveMetrics article:last-child .metricValues > span { white-space:nowrap; }
+@media (min-width:1301px) and (max-width:1470px) {
+  #liveMetrics article:last-child .metricValues { column-gap:5px; }
+  #liveMetrics article:last-child .metricValues b { font-size:14px; }
+}
 #livePlots { grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); margin-top:14px; }
 #livePlots .plotBox { background:white; border:1px solid var(--line); border-radius:12px; }
 #speedPlot { min-width:0; }

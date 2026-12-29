@@ -594,7 +594,6 @@ def generate_launch_description():
         namespace=namespace,
         parameters=[{
             "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
-            "avoidance_mode": LaunchConfiguration("avoidance_mode"),
             "controller_config": ParameterValue(params_file, value_type=str),
             "speed_limits_file": ParameterValue(speed_limits_file, value_type=str),
             "robot_model": LaunchConfiguration("robot_model"),
@@ -648,9 +647,6 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("lidar_xyz", default_value=""))
     ld.add_action(DeclareLaunchArgument("lidar_rpy", default_value=""))
     ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
-    ld.add_action(DeclareLaunchArgument(
-        "avoidance_mode", default_value="legacy", choices=["legacy", "shadow", "predictive"],
-        description="动态避障策略，原版 / 影子对照 / 预测接管"))
     ld.add_action(DeclareLaunchArgument(
         "cloud_avoidance", default_value="false",
         description="启用单帧 terrain_map 动态速度场避障，保持当前速度档位",

@@ -624,7 +624,8 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   if (enabled) {
     std::lock_guard<std::mutex> lock(spin_tracker_->mutex);
     const bool reached = spin_tracker_->nav_goal_finished && spin_tracker_->nav_arrived;
-    const bool supplying = spin_tracker_->last_spin_mode == "SUPPLY_HOLD" &&
+    const bool supplying = (spin_tracker_->last_spin_mode == "SUPPLY_HOLD" ||
+      spin_tracker_->last_spin_mode == "RETURN_HOME") &&
       !spin_tracker_->has_active_goal && bb->get<bool>("rfid_supply");
     if ((reached || supplying) && spin_tracker_->last_spin_mode != "MATCH_STOP") {
       stationary = true;

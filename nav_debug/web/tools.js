@@ -27,7 +27,7 @@ const tools = [
   ['地图：代价地图', 'cost', 'diag_costmap', '地图'],
   ['地图：洞位标注', 'passage', '在地图上标注洞中心和通道方向，生成 passage_profile.yaml', '地图'],
   ['地图：先验区分度', 'sc', 'check_sc_separability', '地图'],
-  ['系统性能：CPU / 内存', 'resources', 'system_monitor', '系统性能'],
+  ['系统性能：CPU / 温度 / 内存', 'resources', 'system_monitor', '系统性能'],
   ['系统性能：包信息 / 导出', 'data', '回放时间、话题与诊断样本', '系统性能'],
   ['系统性能：CSV 查看', 'csv', 'debug_tools · 离线 CSV', '系统性能'],
   ['系统性能：截图转换', 'xwd', 'xwd2png', '系统性能'],
@@ -297,6 +297,8 @@ function liveHealth() {
 }
 function liveMetrics() {
   const h = liveHealth(), v = fresh(d.measured, 500), host = d.host;
+  const memory = host ? `${fmt(host[2], 1)} / ${fmt(host[3], 1)} GiB` : '等待系统采样';
+  const rate = Number.isFinite(host?.[5]) ? fmt(host[5], 2) + '×' : '—';
   const card = (title, state, cls, values, foot) => `<article class="panel"><div class="flex"><b>${esc(title)}</b><span class="status ${cls}">${esc(state)}</span></div><div class="metricValues">${values.map(([name, value, unit]) => `<span>${esc(name)} <b>${esc(value)}</b>${esc(unit)}</span>`).join('')}</div><small>${esc(foot)}</small></article>`;
   const pose = (r) => [['X', fmt(r?.[1], 3), ' m'], ['Y', fmt(r?.[2], 3), ' m'], ['Yaw', fmt(deg(r?.[3]), 1), '°']];
   $('liveMetrics').innerHTML = [
@@ -308,8 +310,9 @@ function liveMetrics() {
     card('定位后端修正', h.backState, h.backColor, pose(h.correction),
       `map → odom${d.staticTF ? ' · 静态 TF' : ''}${d.launch?.localization_backend === 'small_gicp' ? ' · small_gicp' : ''}${h.loc?.[4] ? ' · ' + h.loc[4] : ''}`),
     card('整机资源', `串口 · ${h.serial}`, h.serialColor,
-      [['CPU', fmt(host?.[0], 1), '%'], ['内存', fmt(host?.[1], 1), '%']],
-      `${host ? `${fmt(host[2], 1)} / ${fmt(host[3], 1)} GiB` : '等待系统采样'} · ${mode === 'sim' ? '仿真不使用串口' : '按底盘反馈判断，非端口自检'}`),
+      [['CPU', fmt(host?.[0], 1), '%'], ['CPU 温度', fmt(host?.[4], 1), Number.isFinite(host?.[4]) ? ' °C' : ''],
+        ['内存', fmt(host?.[1], 1), '%']],
+      `${memory} · ${mode === 'sim' ? '仿真倍速 ' + rate : '按底盘反馈判断，非端口自检'}`),
   ].join('');
 }
 // 工作台和调试工具共用曲线定义。菜单只检查首个有效样本，选中后才生成整包曲线。
@@ -342,7 +345,16 @@ function jointWave(name) {
   return wave(name, '°', [['joint', '关节', (r) => deg(r[1])], ['offset', '偏角']]);
 }
 function resourceWaves() {
-  return ['CPU 占用', '内存占用'].map((name, i) => wave(name, '%', [['resources', '整机', (r) => r[i + 1]]]));
+  return [
+    wave('CPU 占用', '%', [['resources', '整机', r => r[1]]]),
+    wave('内存占用', '%', [['resources', '整机', r => r[2]]]),
+    wave('CPU 温度', '°C', [['resources', '处理器', r => r[5]]], true),
+    wave('仿真倍速', '×', [['resources', '底盘真值估算', r => r[6]]], true),
+  ];
+}
+function exportResources(rows) {
+  csv('host_usage', ['ms', 'cpu_percent', 'memory_percent', 'used_GiB', 'total_GiB', 'cpu_temperature_C', 'sim_time_factor'],
+    rows.map(r => [r[0], r[1], r[2], r[3], r[4], r[5] ?? null, r[6] ?? null]));
 }
 const planningStages = {
   costmap_snapshot_ms: '地图快照',
@@ -2062,10 +2074,20 @@ function renderTool(id) {
     $('threshold').oninput = calc;
     calc();
   } else if (id === 'resources' && (d.live || d.resources)) {
-    add(note('整机 CPU / 内存来自实时采集主机。CPU 为全部逻辑核平均占用，内存按 MemAvailable 计算。'));
-    if (!d.resources?.length) add(blank('等待系统采样…'));
+    add(note('数据来自采集主机。CPU 占用为全部逻辑核平均值，内存按 MemAvailable 计算。温度优先取最高 CPU 封装温度。'));
+    if (d.live || d.resources?.length) {
+      const temps = (d.resources || []).map(r => r[5]).filter(Number.isFinite);
+      const current = d.live ? d.host?.[4] : temps.length ? temps.reduce((a, b) => a + b, 0) / temps.length : null;
+      const reading = n => Number.isFinite(n) ? fmt(n, 1) + ' °C' : '—';
+      add(stats([[d.live ? 'CPU 温度' : 'CPU 平均温度', reading(current)],
+        [d.live ? '近期峰值' : '录制峰值', reading(temps.length ? temps.reduce((a, b) => Math.max(a, b)) : null)]]));
+      if (!temps.length && !Number.isFinite(current))
+        add(note(d.live ? '等待可用的 CPU 温度传感器读数。' : '该录制没有 CPU 温度数据。'));
+    }
+    if (mode === 'sim') add(note('仿真倍速按最近约 3 秒的底盘真值时间与现实时间之比估算。1.00× 表示同步，缺少连续真值时留空。'));
+    if (!d.resources?.length) add(blank(d.live ? '收到 ROS 数据后开始记录资源曲线。' : '该录制没有整机资源样本。'));
     for (const spec of resourceWaves()) plotWave($tools, spec);
-    download($tools, '导出资源 CSV', () => csv('host_usage', ['ms', 'cpu_percent', 'memory_percent', 'used_GiB', 'total_GiB'], d.resources || []));
+    download($tools, '导出资源 CSV', () => exportResources(d.resources || []));
   } else if (id === 'resources') {
     const a = REF.resources;
     const CPU_CORES = 16,

@@ -195,7 +195,7 @@ def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
     module = _load_launch_module()
     _, defaults, _, default_nodes, _ = _make_context(
         module, {"params_file": str(FAKEYAW_PARAMS)})
-    assert defaults.launch_configurations["avoidance_mode"] == "legacy"
+    assert "avoidance_mode" not in defaults.launch_configurations
     _assert(defaults.launch_configurations["cloud_avoidance"] == "false",
             "动态避障应显式开启，避免未经实车测试时改变默认运动行为")
     _assert(any(node.node_executable == "cloud_avoidance.py" for node in default_nodes),
@@ -203,14 +203,14 @@ def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
 
     _, context, includes, nodes, functions = _make_context(
         module, {"params_file": str(FAKEYAW_PARAMS), "cloud_avoidance": "true",
-                 "avoidance_mode": "shadow", "robot_model": "dongshao"})
+                 "robot_model": "dongshao"})
     nav2 = _include_arguments(includes, context, "nav2_stack_launch.py")
     _assert(nav2["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance",
             f"Nav2 应先输出到避障节点: {nav2}")
     cloud = next(node for node in nodes if node.node_executable == "cloud_avoidance.py")
     from launch_ros.utilities import evaluate_parameters
     settings = evaluate_parameters(context, cloud._Node__parameters)[0]
-    assert settings["avoidance_mode"] == "shadow"
+    assert "avoidance_mode" not in settings
     assert settings["robot_model"] == "dongshao"
     assert settings["controller_config"] == str(FAKEYAW_PARAMS)
     assert settings["speed_limits_file"] == context.launch_configurations["speed_limits_file"]

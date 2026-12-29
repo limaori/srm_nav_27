@@ -45,9 +45,9 @@
                         lower_gimbal="true" topic_name="passage/decision_command"/>
         <PublishRotationCmd _successIf="@dry_run" spin_speed="0.0" spin_mode="PASSAGE_ALIGN" topic_name="rotation_cmd"/>
       </Sequence>
-      <Sequence name="补给停转">
-        <ScriptCondition code="@ul_heading_home &amp;&amp; @nav_goal_finished &amp;&amp; @nav_arrived &amp;&amp; @ul_home_goal"/>
-        <PublishRotationCmd _successIf="@dry_run" spin_speed="0.0" spin_mode="SUPPLY_HOLD" topic_name="rotation_cmd"/>
+      <Sequence name="返家与补给 5 rad/s">
+        <ScriptCondition code="@ul_heading_home"/>
+        <PublishRotationCmd _successIf="@dry_run" spin_speed="5.0" spin_mode="RETURN_HOME" topic_name="rotation_cmd"/>
       </Sequence>
       <Sequence name="中心驻守 8 rad/s">
         <ScriptCondition code="!@ul_heading_home &amp;&amp; !@ul_home_goal

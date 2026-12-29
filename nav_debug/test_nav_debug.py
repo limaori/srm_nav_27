@@ -110,6 +110,7 @@ class ReleaseLayoutTests(unittest.TestCase):
     def test_web_bundle_and_version(self):
         page = (server.STATIC / 'index.html').read_text(encoding='utf-8')
         self.assertIn(f'v{server.VERSION} 正式版', page)
+        self.assertLess(page.index('playback_clock.js'), page.index('app.js'))
         for asset in re.findall(r'(?:src|href)="([^"]+)"', page):
             with self.subTest(asset=asset):
                 # Static assets may carry a cache-busting query string.
@@ -263,12 +264,8 @@ class LaunchModelTests(unittest.TestCase):
                       robot_model='dongshao', dynamic_obstacles=True,
                       localization_mode='ground_truth', backend_enabled=False)
         self.assertIn('--dynamic-obstacles', server.build_command(config))
-        for strategy in ('legacy', 'shadow', 'predictive'):
-            argv = server.build_command(dict(config, avoidance_mode=strategy))
-            self.assertEqual(argv[argv.index('--avoidance-mode') + 1], strategy)
-        for changes in (dict(avoidance_mode='oops'), dict(avoidance_mode='legacy', dynamic_obstacles=False)):
-            with self.assertRaises(ValueError):
-                server.build_command(dict(config, **changes))
+        self.assertNotIn('--avoidance-mode', server.build_command(config))
+        self.assertNotIn('--avoidance-mode', server.build_command(dict(config, dynamic_obstacles=False)))
         self.assertNotIn('--dynamic-obstacles', server.build_command(
             dict(config, dynamic_obstacles=False)))
         self.assertIn('--dynamic-obstacles', server.build_command(
@@ -838,7 +835,7 @@ class CollectorTests(unittest.TestCase):
         node.touch = node.now_ms = node.recorder.now_ms = lambda: 50
         key, types, category, _ = live.ROUTES['avoidance/status']
         self.assertEqual(types, {'std_msgs/msg/String'})
-        status = dict(mode='shadow', reason='yield', output=1.8, proposed=.9, ttc=None)
+        status = dict(mode='predictive', reason='yield', output=1.8, proposed=.9, ttc=None)
         for data in (status, [], dict(mode='bad'), dict(reason='clear')):
             node.on_message(key, category, '/robot/avoidance/status', '/robot/',
                             SimpleNamespace(data=json.dumps(data)))
@@ -979,6 +976,71 @@ class CollectorTests(unittest.TestCase):
         for value in sample[:2]:
             self.assertTrue(0 <= value <= 100)
         self.assertTrue(0 < sample[2] <= sample[3])
+        self.assertEqual(len(sample), 5)
+        self.assertTrue(sample[4] is None or -40 <= sample[4] <= 150)
+
+    def test_cpu_temperature_ignores_other_devices_and_handles_missing_readings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def put(path, value):
+                file = root / 'class' / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(str(value))
+            self.assertIsNone(live.cpu_temperature(root))
+            for i, driver in enumerate(['nvme', 'iwlwifi_1', 'acpitz']):
+                put(f'hwmon/hwmon{i}/name', driver)
+                put(f'hwmon/hwmon{i}/temp1_input', 99000)
+            put('thermal/thermal_zone0/type', 'acpitz')
+            put('thermal/thermal_zone0/temp', 82000)
+            self.assertIsNone(live.cpu_temperature(root))
+            chip = 'hwmon/hwmon7/'
+            put(chip+'name', 'coretemp\n')
+            put(chip+'temp10_label', 'Core 8')
+            put(chip+'temp10_input', 89000)
+            self.assertEqual(live.cpu_temperature(root), 89)
+            put('thermal/thermal_zone3/type', 'x86_pkg_temp')
+            put('thermal/thermal_zone3/temp', 67500)
+            self.assertEqual(live.cpu_temperature(root), 67.5)
+            for i, temp in enumerate([69000, 71250, 'error', 999999], 1):
+                put(chip+f'temp{i}_label', f'Package id {i-1}')
+                put(chip+f'temp{i}_input', temp)
+            self.assertEqual(live.cpu_temperature(root), 71.25)
+            put(chip+'name', 'k10temp')
+            put(chip+'temp1_label', 'Tdie')
+            put(chip+'temp2_label', 'Tctl')
+            self.assertEqual(live.cpu_temperature(root), 69.)
+
+    def test_simulation_rate_requires_fresh_continuous_truth(self):
+        truth = [[t, 0, 0, 0, 'odom', [], 0, 30. + .0004*t] for t in range(0, 4100, 100)]
+        self.assertAlmostEqual(live.simulation_rate(truth, 4200), .4)
+        self.assertIsNone(live.simulation_rate(truth, 4900))
+        self.assertIsNone(live.simulation_rate(truth[-4:], 4000))
+        self.assertIsNone(live.simulation_rate(truth[:10]+truth[-3:], 4000))
+        self.assertIsNone(live.simulation_rate([r[:-1] for r in truth], 4000))
+        truth[-1][-1] = 0.
+        self.assertIsNone(live.simulation_rate(truth, 4000))
+        self.assertIsNone(live.simulation_rate([], 4000))
+
+    def test_temperature_recording_and_idle_host(self):
+        node = object.__new__(live.LiveCollector)
+        node.origin = None
+        node.samples, node.cpu_ticks = {}, None
+        node.recorder = live.Recording('test', 'sim', 0.)
+        node.current_mode = lambda: 'sim'
+        node.now_ms = lambda: 2000
+        with patch.object(live, 'cpu_temperature', return_value=66.5):
+            node.sample_host()
+            self.assertEqual(node.usage[4:], [66.5, None])
+            self.assertFalse(node.samples)
+            self.assertFalse(node.recorder.samples)
+            node.origin, node.last_data = time.monotonic()-2, time.monotonic()
+            node.samples['truth'] = [[t, 0, 0, 0, 'odom', [], 0, .0005*t] for t in range(0, 2100, 100)]
+            node.sample_host()
+            self.assertEqual(node.samples['resources'][-1][5:], [66.5, .5])
+            self.assertEqual(node.recorder.samples['resources'][-1][5:], [66.5, .5])
+            node.current_mode = lambda: 'real'
+            node.sample_host()
+            self.assertIsNone(node.usage[5])
 
     def test_costmap_motion_and_picks(self):
         import array
@@ -1089,6 +1151,22 @@ class ObstacleReplayTests(unittest.TestCase):
             files[0].write_text('t,x,y,ego_contact\n1,1,2,0\n1.1,1,2,X\n')
             with self.assertRaises(ValueError):
                 live.obstacle_replay(root, truth, 0.)
+
+
+class CleanupTests(unittest.TestCase):
+    def test_cleanup_reports_errors_after_all_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+                server, proc=None, basic_proc=None, mapping_dir=None, last_config=None,
+                last_result='', LOG=Path(tmp) / 'log'), patch.object(server, 'stop_teleop'), patch.object(
+                server, 'stop_waypoint_mission'), patch.object(server.subprocess, 'run') as run:
+            run.side_effect = [SimpleNamespace(returncode=1),
+                               server.subprocess.TimeoutExpired('test', 30), FileNotFoundError('missing')]
+            with self.assertRaisesRegex(ValueError, 'kill_nav.*退出码.*kill_gzb.*超时.*kill_rviz'):
+                server.cleanup()
+            self.assertEqual(server.status()['state'], 'error')
+            run.side_effect = None
+            run.return_value = SimpleNamespace(returncode=0)
+            self.assertEqual(server.cleanup()['state'], 'stopped')
 
 
 if __name__ == '__main__':

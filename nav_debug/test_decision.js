@@ -131,7 +131,7 @@ test('低血改目标后隐藏上一个目标的规划，断流时不伪造树�
 test('补血记录分轮跳转，梁下锁存独立于换目标，缺失阶段留空', () => {
   const {ctx, $, state, data, render} = desk();
   const low = {...state, returning: true, hp: 119, spin_mode: 'PASSAGE_ALIGN', passage_under_beam: true};
-  const home = {...low, mode: 'recover', passage_under_beam: false, spin_mode: 'SUPPLY_HOLD', rfid_supply: true};
+  const home = {...low, mode: 'recover', passage_under_beam: false, spin_mode: 'RETURN_HOME', wz: 5, rfid_supply: true};
   data.decision.push(
     [1100, low], [1250, {...low, hp: 110}], [2000, home], [2200, {...home, hp: 379}],
     [2300, {...home, hp: 380, returning: false}], [4000, {...state, hp: 400, returning: false, rfid_center: true}],

@@ -369,7 +369,6 @@ function passagePhaseName(phase) {
       zloc_prior_map: 'maps/pcd/map_bundles/' + map + '_dongshao',
       planner_frontend: 'yastar', planner_backend: 'minimum_snap', controller: 'minco_mpc',
       rviz: false, gazebo_gui: false, dynamic_obstacles: $('dcObstacles').checked,
-      ...($('dcObstacles').checked ? {avoidance_mode: $('dcAvoidance').value} : {}),
       behavior: true, behavior_tree: league === 'test' ? $('dcTest').value : map,
       ...(ul ? { ul_route: $('dcRoute').value, ul_sim_referee: true } : {}),
     };

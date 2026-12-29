@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src/bringup/srm27_nav_tools/scripts'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_gazebo_simulator'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_robot_description'))
-from cloud_motion import FloorMap, Tracker, Track, detect, protect
+from cloud_motion import FloorMap, Tracker, Track, detect
 from srm27_gazebo_simulator.obstacles import PROFILES
 
 
@@ -108,96 +108,6 @@ def test_frame_and_floor():
     assert not detect(xyz, np.zeros(2), grid)
 
 
-def test_guard():
-    grid = field()
-    p = np.array([2., 1.7])
-    v = np.array([1.5, 0.])
-    np.testing.assert_array_equal(protect(v, p, [], grid, 0., v, v), v)
-    front = [Track(1, 0., p + [1.25, .0], np.zeros(2))]
-    assert protect(v, p, front, grid, 0., v, v)[0] < v[0]
-    np.testing.assert_array_equal(protect(v*0, p, front, grid, 0., v, v), v*0)
-
-
-def test_preserve_speed_including_blind_sector_and_full_speed_turns():
-    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
-    p = np.zeros(2)
-    front = Track(1, 0., np.array([1.75, .08]), np.zeros(2), hits=6)
-    for speed in (.02, .5, 1.7, 2.8, 3.):
-        v = np.array([speed, 0.])
-        np.testing.assert_array_equal(protect(v, p, [], grid, 0., v, v), v)
-        for now in (0., .32):
-            safe = protect(v, p, [front], grid, now, v, v)
-            np.testing.assert_allclose(np.linalg.norm(safe), speed, atol=1e-10)
-            if speed == 3.:
-                assert abs(safe[1]) > .5
-
-
-def test_ul_bypass_yields_without_creating_new_motion():
-    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
-    p = np.zeros(2)
-    v = np.array([1.8, 0.])
-    cross = Track(1, 0., np.array([1.8, -.6]), np.array([0., 3.]), hits=6,
-                  axis=np.array([0., 1.]), cruise=3.)
-
-    def steer(command, now=0., enabled=True):
-        return protect(command, p, [cross], grid, now, v, v,
-                       scan_stamp=now, yield_on_turn=enabled)
-
-    np.testing.assert_allclose(np.linalg.norm(steer(v, enabled=False)), np.linalg.norm(v))
-    np.testing.assert_allclose(np.linalg.norm(steer(v)), .45 * np.linalg.norm(v))
-    cross.centre[0] = 1.5
-    np.testing.assert_array_equal(steer(v), p)
-    np.testing.assert_array_equal(steer(p), p)
-    np.testing.assert_array_equal(steer(v, .56), v)
-
-
-def test_ul_bypass_reversal_risk_is_axis_sign_invariant_and_expires():
-    from cloud_motion import crossing_cost, rollout
-    cross = Track(1, 0., np.array([1.4, .5]), np.array([0., 2.]),
-                  hits=8, axis=np.array([0., 1.]), cruise=3.)
-    paths = rollout(np.array([[2., 0.], [0., 0.]]), np.zeros(2))
-    risk = crossing_cost(paths, [cross], [cross.centre], 0.)
-    assert risk[0] > risk[1] == 0.
-    cross.axis *= -1.
-    np.testing.assert_allclose(crossing_cost(paths, [cross], [cross.centre], 0.), risk)
-    np.testing.assert_array_equal(crossing_cost(paths, [cross], [cross.centre], .56), [0., 0.])
-
-
-def test_ul_bypass_does_not_shortcut_a_receding_vehicle_at_the_supply_entrance():
-    # Measured before the slow car reversed in the west lane. Its current
-    # velocity alone makes the requested sidestep appear clear.
-    p = np.array([.83, 5.34])
-    v, cmd = np.array([.28, -.27]), np.array([1., 0.])
-    car = Track(1, 0., p + [.64, 1.22], np.array([-.2, 1.]), hits=15, cruise=1.02)
-    grid = field()
-    np.testing.assert_array_equal(protect(cmd, p, [car], grid, .02, v, cmd), cmd)
-    safe = protect(cmd, p, [car], grid, .02, v, cmd, yield_on_turn=True)
-    assert safe[0] < .4 and safe[1] < 0.
-
-
-def test_ul_bypass_leaves_room_to_brake_before_the_fast_car_can_return():
-    # The south bend looks clear if a lateral command can be held for the
-    # whole horizon. A replan can cut that manoeuvre short inside traffic.
-    p = np.array([2.14, 3.22])
-    v, cmd = np.array([-.58, -.11]), np.array([.06, -1.97])
-    car = Track(2, 0., p + [1.33, -1.29], np.array([3.02, -.38]),
-                hits=16, axis=np.array([-.994, .109]), cruise=3.04)
-    safe = protect(cmd, p, [car], field(), .02, v, np.array([-.74, -.16]), yield_on_turn=True)
-    assert np.linalg.norm(safe) < 1. and safe[1] > -.4
-
-
-def test_ul_bypass_anticipates_return_before_entering_the_south_bend():
-    # The other car is still heading away at 3 m/s. Driving straight through
-    # the bend now would put the braking point in its lane during a U-turn.
-    p = np.array([1.85, 3.07])
-    car = Track(2, 0., p + [3., -1.1], np.array([3., -.06]), hits=18,
-                axis=np.array([1., 0.]), cruise=3.)
-    cmd = np.array([.72, -2.05])
-    safe = protect(cmd, p, [car], field(), .02, np.array([-.86, -.59]),
-                   np.array([-.84, -.68]), yield_on_turn=True)
-    assert safe[1] > -.60 and np.linalg.norm(safe) < 1.
-
-
 def test_localization_audit_matches_projection_stamp_and_includes_trusted_errors():
     from rmul_avoidance_report import localization_audit
     rows = dict(gt=[[0., 0., 0., 0.], [5., 5., 0., 0.]],
@@ -274,7 +184,7 @@ def test_motion_audit_separates_guard_stops_from_speed_changes():
                 pitch=[[0., 0., 0.], [.1, .1, -.1], [.2, .2, -.2]],
                 passage=[[.1, 2, 0, 1, True, True, False]])
     ego = np.array([[0., 1.83856, 7.76, 0., 2.9], [.2, 2.03856, 7.76, 0., 2.8]])
-    rows['avoidance'] = [[0., dict(mode='shadow', reason='yield', elapsed_ms=2.)]]
+    rows['avoidance'] = [[0., dict(mode='predictive', reason='yield', elapsed_ms=2.)]]
     audit = motion_audit(rows, ego)
     assert audit['avoidance']['reasons'] == {'yield': 1}
     assert audit['turns_over_45'] == 1 and audit['forward_mps'] == .5
@@ -317,19 +227,21 @@ def test_tracking_permutation_occlusion_and_expiry():
 
 
 def test_crossing_and_reversal():
-    from cloud_motion import turn_risk, rollout
+    from cloud_motion import turn_risk
+    from predictive_guard import TIMES
     grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
     v, p = np.array([1.45, 0.]), np.zeros(2)
-    crossing = Track(1, 0., np.array([.9, 1.8]), np.array([0., -3.]), hits=10)
-    safe = protect(v, p, [crossing], grid, 0., v, v)
-    assert np.linalg.norm(v - safe) > .35
+    crossing = Track(1, 0., np.array([.9, 1.8]), np.array([0., -3.]), hits=10,
+                     axis=np.array([0., -1.]), cruise=3.)
+    paths = (TIMES[1:17, None] * v)[None, ...]
+    assert turn_risk(paths, [crossing], [crossing.centre], 0.)[0] > 0.
     tracker = Tracker()
     for i in range(10):
         tracker.update(i * .05, [np.array([.15 * i, 0.])])
     tr = tracker.tracks[0]
     tracker.update(.50, [np.array([1.37, 0.])])
     assert tr.cruise > 2. and tr.axis[0] > .95
-    paths = rollout(np.array([[1., 0.], [0., 1.]]), np.zeros(2))
+    paths = np.stack((TIMES[1:17, None] * [1., 0.], TIMES[1:17, None] * [0., 1.]))
     risk = turn_risk(paths, [tr], [tr.centre], .50)
     assert risk[0] > risk[1]
 
@@ -393,8 +305,11 @@ def test_velocity_field_excludes_stationary_and_expired_associations():
     # Expired ID association must not block an empty corridor.
     grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
     v = np.array([3., 0.])
-    np.testing.assert_array_equal(protect(v, np.array([0., 1.]), tracker.tracks,
-                                          grid, 1.05, v, v, scan_stamp=1.05), v)
+    from predictive_guard import PredictiveGuard
+    command, info = PredictiveGuard().choose(
+        v, np.array([0., 1.]), tracker.tracks, grid, 1.05, v, v, scan_stamp=1.05)
+    np.testing.assert_array_equal(command, v)
+    assert info["reason"] == "clear"
 
 
 def test_current_scan_empty_clears_rviz_markers():
@@ -461,9 +376,10 @@ def test_mobility_counts_dwell_failures_and_overlapping_encounters_once():
 
 
 def test_receding_fast_car_leaves_a_gap_but_reversal_still_matters():
-    from cloud_motion import turn_risk, rollout
+    from cloud_motion import turn_risk
+    from predictive_guard import TIMES
     v = np.array([2., 0.])
-    paths = rollout(v[None, :], v)
+    paths = (TIMES[:, None] * v)[None, ...]
     car = Track(1, 0., np.array([3.1, 0.]), np.array([3., 0.]),
                 hits=10, axis=np.array([1., 0.]), cruise=3.)
     def risk():
@@ -473,25 +389,3 @@ def test_receding_fast_car_leaves_a_gap_but_reversal_still_matters():
     braking = risk()
     car.velocity[0] = -3.
     assert receding < braking <= risk()
-
-
-def test_blind_reversal_is_soft_and_expires_without_stale_occupancy():
-    from cloud_motion import rollout
-    # West corridor, approaching the last visible location of a receding
-    # vehicle. It can brake and reverse during a gap in the rotating scan.
-    grid = field()
-    position = np.array([1.89, 4.66])
-    velocity = np.array([1.7, 2.2])
-    command = np.array([1., 2.7])
-    car = Track(7, 0., np.array([1.48, 6.68]), np.array([0., 1.36]), hits=8)
-
-    def steer(t):
-        return protect(command, position, [car], grid, t, velocity, command, scan_stamp=t)
-
-    np.testing.assert_array_equal(steer(0.), command)
-    safe = steer(.24)
-    np.testing.assert_allclose(np.linalg.norm(safe), np.linalg.norm(command), atol=1.e-10)
-    paths = rollout(np.stack([safe, command]), velocity) + position
-    gap = np.linalg.norm(paths - car.centre, axis=-1).min(axis=1)
-    assert gap[0] > gap[1] + .15
-    np.testing.assert_array_equal(steer(.56), command)

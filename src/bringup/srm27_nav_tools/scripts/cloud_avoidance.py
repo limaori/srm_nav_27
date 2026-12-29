@@ -18,7 +18,7 @@ from std_msgs.msg import String, UInt64
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_msgs.msg import TFMessage
 
-from cloud_motion import FloorMap, Tracker, detect, protect, velocity_field
+from cloud_motion import FloorMap, Tracker, detect, velocity_field
 from predictive_guard import PredictiveGuard
 from srm_speed_limits import merge_params_files
 
@@ -80,10 +80,9 @@ class CloudAvoidance(Node):
         self.epoch = 0
         self.trusted = True
         self.yield_on_turn = self.declare_parameter("yield_on_turn", False).value
-        mode = self.declare_parameter('avoidance_mode', 'legacy').value
         profile = {}
         config = self.declare_parameter('controller_config', '').value
-        if config and mode != 'legacy':
+        if config:
             profile = guard_profile(config, self.declare_parameter('robot_model', 'dongshao').value,
                                     self.declare_parameter('dongshao_mode', 'normal').value,
                                     self.declare_parameter('simulation_profile', False).value,
@@ -98,11 +97,11 @@ class CloudAvoidance(Node):
             raise ValueError('goal_tolerance must be finite and positive')
         self.endpoint = None
         self.guard = PredictiveGuard(
-            mode=mode, radius=setting('envelope_radius', .433),
+            radius=setting('envelope_radius', .433),
             clearance=setting('static_clearance', .448), brake=setting('braking_deceleration', 4.949),
             delay=setting('actuation_delay', .05), reaction=setting('reaction_margin', .10),
             dt=setting('prediction_dt', .02), accel=setting('drive_acceleration', 10.))
-        self.get_logger().info(f'动态避障策略 {mode}，包络 {self.guard.radius:.3f} m，'
+        self.get_logger().info(f'动态避障策略 predictive，包络 {self.guard.radius:.3f} m，'
                                f'加速 {self.guard.accel:.3f} m/s²，制动 {self.guard.brake:.3f} m/s²，'
                                f'MPC 步长 {self.guard.dt:.3f} s')
         self.command_stamp = -math.inf
@@ -112,10 +111,9 @@ class CloudAvoidance(Node):
         self.committed = False
         self.output = self.create_publisher(Twist, 'output', 1)
         self.status = self.create_publisher(String, 'avoidance/status', 1)
-        if self.guard.mode != 'legacy':
-            self.create_subscription(Path, 'plan', self.on_plan, qos_profile_sensor_data)
-            self.create_subscription(Path, 'FollowPath/mpc_prediction', self.on_prediction,
-                                     qos_profile_sensor_data)
+        self.create_subscription(Path, 'plan', self.on_plan, qos_profile_sensor_data)
+        self.create_subscription(Path, 'FollowPath/mpc_prediction', self.on_prediction,
+                                 qos_profile_sensor_data)
         self.report = self.create_publisher(String, 'dynamic_tracks', 1)
         self.motion = self.create_publisher(VelocityField, 'dynamic_velocity_field', 1)
         self.markers = self.create_publisher(MarkerArray, 'dynamic_track_markers', 1)
@@ -340,7 +338,6 @@ class CloudAvoidance(Node):
         else:
             reason = None
 
-        published = False
         if reason or self.committed:
             # Stale sensors always stop. Otherwise only the narrow passage
             # executor can command motion under the beam.
@@ -354,16 +351,6 @@ class CloudAvoidance(Node):
             options = dict(scan_stamp=self.scan_stamp, sources=self.sources,
                            yield_on_turn=self.yield_on_turn)
             try:
-                if self.guard.mode == 'shadow':
-                    # Send the unmodified legacy decision before computing
-                    # diagnostics. Never hold the current command for a shadow.
-                    safe = protect(command, position, self.tracker.tracks, self.field, now,
-                                   self.velocity, self.previous, **options)
-                    self.check_output(safe, speed)
-                    msg.linear.x, msg.linear.y = map(float, safe)
-                    self.output.publish(msg)
-                    published = True
-                    options['legacy_output'] = safe
                 safe, info = self.guard.choose(command, position, self.tracker.tracks, self.field,
                                                now, self.velocity, self.previous,
                                                goal=self.goal_odom(now), tolerance=self.goal_tolerance,
@@ -372,18 +359,17 @@ class CloudAvoidance(Node):
             except (ArithmeticError, ValueError, IndexError) as error:
                 self.get_logger().error(f'避障计算异常 {error}', throttle_duration_sec=2.)
                 self.guard.reset()
-                safe = options.get('legacy_output', np.zeros(2))
+                safe = np.zeros(2)
                 info = dict(mode=self.guard.mode, reason='error', input=speed,
                             output=float(np.linalg.norm(safe)))
-            if self.guard.mode == 'predictive' and time.monotonic() - started > .020:
+            if time.monotonic() - started > .020:
                 # Never execute a prediction which outlived a control cycle.
                 safe = np.zeros(2)
                 self.guard.release()
                 info.update(reason='deadline', output=0., forward=0.)
             self.previous = safe
             msg.linear.x, msg.linear.y = map(float, safe)
-        if not published:
-            self.output.publish(msg)
+        self.output.publish(msg)
         if self.status.get_subscription_count():
             info.update(t=now, epoch=self.epoch,
                         input_xy=command.tolist() if math.isfinite(speed) else None,

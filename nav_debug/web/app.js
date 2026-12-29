@@ -20,6 +20,10 @@ let d,
   replayEntry = null,
   page = 'desk',
   tool = 'speed',
+  playbackClock = 'record',
+  clockSourceData = null,
+  clockSimData = null,
+  clockMap = null,
   playing = false,
   frameId,
   lastTick = 0,
@@ -284,13 +288,25 @@ async function load(entry) {
   pause();
   const data = await dataFor(entry);
   if (serial !== loading) return;
-  d = data;
+  clockSourceData = data;
+  clockMap = entry.simClockMap || createSimulationClock(data);
+  if (clockMap) entry.simClockMap = clockMap;
+  clockSimData = clockMap?.data || null;
+  playbackClock = playbackClock === 'sim' && clockMap ? 'sim' : 'record';
+  d = playbackClock === 'sim' ? clockSimData : clockSourceData;
   active = entry;
   recordingBarDismissed = false;
   replayEntry = entry;
   mode = d.mode;
   remembered[mode] = entry;
-  t = Math.min(d.end, entry.cursor ?? entry.start);
+  const savedCursor = Number.isFinite(entry.cursor) ? entry.cursor : entry.start;
+  const savedClock = entry.cursorMode || 'record';
+  const selectedCursor = !clockMap || playbackClock === savedClock
+    ? savedCursor
+    : playbackClock === 'sim'
+      ? clockMap.toSimulation(savedCursor)
+      : clockMap.toRecording(savedCursor);
+  t = Math.min(d.end, Math.max(0, Number(selectedCursor) || 0));
   eventIndex = -2;
   following = false;
   $('layers').hidden = true;
@@ -300,8 +316,8 @@ async function load(entry) {
   $('title').title = entry.title;
   $('context').textContent = `${mode === 'sim' ? '仿真' : '实车'}　/　${d.site || d.name}　/　${d.format}`;
   $('context').title = $('context').textContent;
-  $('origin').textContent =
-    `${d.name} · ${sec(d.end)} s${d.decimated ? ' · 内置局部路径按 1/3 抽样' : ''}${d.skipped ? ' · 跳过 ' + d.skipped + ' 条不兼容消息' : ''}${d.gridLimit ? ' · 栅格仅保留前 12 MB' : ''}`;
+  updateOrigin();
+  updatePlaybackClockUi();
   $('seek').max = d.end;
   $('frame').textContent = d.frame;
   drawEventList();
@@ -554,6 +570,8 @@ function switchView(next) {
     view = 'live';
     active = null;
     mode = liveState.mode || 'real';
+    playbackClock = 'record';
+    clockSourceData = clockSimData = clockMap = null;
     d = liveEmptyData();
     t = d.end;
     eventIndex = -2;
@@ -561,6 +579,7 @@ function switchView(next) {
     $('context').textContent = '实时　/　正在连接实时数据…';
     $('context').title = '';
     $('origin').textContent = '实时数据';
+    updatePlaybackClockUi();
     $('seek').max = d.end;
     $('frame').textContent = d.frame || '';
     drawEventList('等待实时数据…');
@@ -591,7 +610,10 @@ function showEvent(i) {
 }
 function render(scroll = false) {
   if (!d) return;
-  if (active) active.cursor = t;
+  if (active) {
+    active.cursor = t;
+    active.cursorMode = playbackClock;
+  }
   $('elapsed').textContent = `${sec(t)} / ${sec(d.end)} s`;
   $('seek').value = t;
   if (page === 'decision') window.renderDecision?.();
@@ -646,6 +668,40 @@ function lengthOf(a, start = 0) {
     n += Math.hypot(a[i][start] - a[i - 1][start], a[i][start + 1] - a[i - 1][start + 1]);
   return n;
 }
+function updateOrigin() {
+  if (!$('origin') || !d) return;
+  $('origin').textContent =
+    `${d.name} · ${sec(d.end)} s${playbackClock === 'sim' ? ` · 仿真时钟 1× · 录制推进率 ${clockMap.recordSpeed.toFixed(2)}×` : ''}${d.decimated ? ' · 内置局部路径按 1/3 抽样' : ''}${d.skipped ? ' · 跳过 ' + d.skipped + ' 条不兼容消息' : ''}${d.gridLimit ? ' · 栅格仅保留前 12 MB' : ''}`;
+}
+function updatePlaybackClockUi() {
+  const select = $('clockMode'), option = $('simClockOption');
+  if (!select || !option) return;
+  const available = !!clockMap && !d?.live;
+  option.disabled = !available;
+  option.textContent = '仿真时钟 1×';
+  option.title = available
+    ? `以 Gazebo 真值中的仿真时间推进回放。该包录制时仿真推进率约 ${clockMap.recordSpeed.toFixed(2)}×。倍速下拉仍可叠加调整。`
+    : '仅支持包含足够 Gazebo 真值时间戳的仿真录制。';
+  select.value = playbackClock;
+}
+function switchPlaybackClock(next) {
+  if (!d || d.live || !clockMap || !['record', 'sim'].includes(next) || next === playbackClock) return;
+  pause();
+  t = next === 'sim' ? clockMap.toSimulation(t) : clockMap.toRecording(t);
+  playbackClock = next;
+  d = next === 'sim' ? clockSimData : clockSourceData;
+  t = Math.min(d.end, Math.max(0, Math.round(t)));
+  eventIndex = -2;
+  if (active) {
+    active.cursor = t;
+    active.cursorMode = playbackClock;
+  }
+  $('seek').max = d.end;
+  updateOrigin();
+  updatePlaybackClockUi();
+  drawEventList();
+  render(true);
+}
 function pause() {
   playing = false;
   cancelAnimationFrame(frameId);
@@ -684,6 +740,7 @@ $('play').onclick = () => {
   frameId = requestAnimationFrame(animate);
 };
 $('seek').oninput = (e) => jump(+e.target.value);
+$('clockMode').onchange = (e) => switchPlaybackClock(e.target.value);
 $('prev').onclick = () => jump(t - 100);
 $('next').onclick = () => jump(t + 100);
 $('events').onclick = (e) => {
@@ -1883,8 +1940,6 @@ function launchConfig() {
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
       disturb_localization_on_start: !form.elements.disturbOnStart.disabled && checked('disturbOnStart'),
       dynamic_obstacles: !form.elements.dynamicObstacles.disabled && checked('dynamicObstacles'),
-      ...(!form.elements.dynamicObstacles.disabled && checked('dynamicObstacles')
-        ? {avoidance_mode: val('avoidanceMode')} : {}),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
     };
@@ -2294,7 +2349,18 @@ $('cleanupStack').onclick = async () => {
   try {
     const j = await apiJson('/api/launch/cleanup', { method: 'POST' });
     renderLaunchStatus(j, true);
-    button.textContent = '已清理';
+    button.textContent = '检查数据中…';
+    const continuing = await continuingStackSignals();
+    if (continuing === null) {
+      button.textContent = '未能核验';
+      alert('清理命令已执行，暂时无法核验实时数据。请查看启动器日志。');
+    } else if (continuing.length) {
+      button.textContent = '仍有数据';
+      alert('本机清理命令已执行，但仍收到新帧（' + continuing.join('、') +
+        '）。请检查本机残留进程和同一 ROS_DOMAIN_ID 下的其他设备。清理栈只能停止本机进程。');
+    } else {
+      button.textContent = '已执行清理';
+    }
     pollTerminal(true);
   } catch (e) {
     button.textContent = '清理失败';
@@ -2908,3 +2974,26 @@ refreshRecordStatus();
 setInterval(() => {
   if (!document.hidden) refreshRecordStatus();
 }, 1000);
+
+
+// Compare receipt times within one collector session. A retained sample alone
+// does not indicate that the publisher survived local cleanup.
+async function continuingStackSignals() {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  try {
+    await wait(500);
+    const before = await apiJson('/api/live');
+    await wait(1000);
+    const after = await apiJson('/api/live');
+    if (before.error || after.error || !after.collector?.running ||
+        after.snapshot_age_ms > 1000 || before.session !== after.session ||
+        !(after.updated > before.updated)) return null;
+    const signals = { lidar: '激光里程计', odom: '里程计', truth: '仿真真值', imu: 'IMU' };
+    return Object.entries(signals).filter(([key]) => {
+      const stamp = after[key]?.at(-1)?.[0];
+      return stamp > (before[key]?.at(-1)?.[0] ?? before.end) && after.end - stamp < 600;
+    }).map(([, label]) => label);
+  } catch {
+    return null;
+  }
+}

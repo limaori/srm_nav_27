@@ -841,12 +841,12 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
     })
     from launch_ros.actions import Node
     from launch_ros.utilities import evaluate_parameters
-    assert context.launch_configurations["avoidance_mode"] == "shadow"
-    context.launch_configurations["avoidance_mode"] = "predictive"
+    assert "avoidance_mode" not in context.launch_configurations
     guard = next(n for n in description.entities if isinstance(n, Node)
                  and n.node_executable == "cloud_avoidance.py")
     settings = evaluate_parameters(context, guard._Node__parameters)[0]
-    assert settings["avoidance_mode"] == "predictive" and settings["simulation_profile"]
+    assert "avoidance_mode" not in settings
+    assert settings["simulation_profile"]
     assert settings["controller_config"] == str(FAKEYAW_PARAMS)
     assert settings["scene_config"] == str(scene) and settings["robot_model"] == "dongshao"
     nav = _nav2_include_arguments(includes, context)

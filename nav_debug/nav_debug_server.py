@@ -756,9 +756,6 @@ def validate(c):
     if disturb and not supports_disturbance(c):
         raise ValueError("随机定位扰动仅支持仿真导航和 ZLIO + Z-Localization 持续先验定位")
     dynamic_obstacles = c.get("dynamic_obstacles", False)
-    if "avoidance_mode" in c and (not dynamic_obstacles or
-            c["avoidance_mode"] not in ("legacy", "shadow", "predictive")):
-        raise ValueError("避障策略需要开启随机障碍车，可选 legacy / shadow / predictive")
     if not isinstance(dynamic_obstacles, bool):
         raise ValueError("随机障碍开关必须是布尔值")
     if dynamic_obstacles and (mode != "sim" or task != "navigation" or
@@ -856,8 +853,6 @@ def build_command(c):
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
     if c.get("dynamic_obstacles", False):
         argv.append("--dynamic-obstacles")
-        if "avoidance_mode" in c:
-            argv += ["--avoidance-mode", c["avoidance_mode"]]
     if sim:
         # 显式选择 Gazebo 世界时透传 -w。调试台选择“无”时不加 -w，交给启动脚本处理。
         # 未带 world 字段的旧 API 调用继续沿用保存地图时记录的配套世界。
@@ -979,6 +974,8 @@ def status():
         alive = _running_locked()
         if last_result == "stopping":
             state = "stopping"
+        elif last_result == "cleanup_failed":
+            state = "error"
         elif alive:
             state = "error" if (proc_exit_code not in (None, 0) and last_result != "stopped") else "running"
         elif last_result == "error":
@@ -986,7 +983,9 @@ def status():
         else:
             state = "stopped"
         error = None
-        if state == "error":
+        if last_result == "cleanup_failed":
+            error = "清理失败，请查看终端日志"
+        elif state == "error":
             error = f"启动失败（退出码 {proc_exit_code}），请查看终端日志" if proc_exit_code is not None else "启动失败，请查看终端日志"
         return {"state": state, "pid": proc.pid if alive else None,
                 "started_at": proc_started if alive else None, "command": shell_display(last_command),
@@ -1702,17 +1701,35 @@ def disturb_localization(request):
     return delta
 
 
-def _run_stop_script(name, args=(), timeout=60):
+def _run_stop_script(errors, name, args=(), timeout=60):
     target = SCRIPT / name
-    if not target.exists(): return
     with LOG.open("a") as out:
         out.write(f"[{time.strftime('%F %T')}] STOP {name} {' '.join(args)}\n")
         out.flush()
         try:
-            subprocess.run([str(target), *args], cwd=ROOT, env={**os.environ, "OPEN_MODE": "direct", "DRY_RUN": "0"},
+            result = subprocess.run([str(target), *args], cwd=ROOT, env={**os.environ, "OPEN_MODE": "direct", "DRY_RUN": "0"},
                            stdout=out, stderr=subprocess.STDOUT, timeout=timeout)
+            if result.returncode == 0:
+                return
+            reason = f"退出码 {result.returncode}"
         except subprocess.TimeoutExpired:
-            out.write(f"[错误] 停止脚本超时: {name} {' '.join(args)}\n")
+            reason = f"超时（{timeout} 秒）"
+        except OSError as exc:
+            reason = str(exc)
+        errors.append(f"{name} {reason}")
+        out.write(f"[错误] {errors[-1]}\n")
+
+def _finish_stop(errors):
+    global last_result
+    with lock:
+        _refresh_locked()
+        if _running_locked():
+            errors.append(f"进程组 {proc.pid} 仍在运行")
+        last_result = "stopped" if not errors else "cleanup_failed"
+    if errors:
+        raise ValueError("；".join(errors))
+    return status()
+
 
 def _terminate_group(pgid):
     for sig, wait_s in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
@@ -1734,52 +1751,51 @@ def _terminate_group(pgid):
 
 @_launch_operation
 def stop():
-    global proc, last_result
+    errors = []
+    _stop_managed(errors)
+    return _finish_stop(errors)
+
+def _stop_managed(errors):
+    global last_result
     if basic_proc and basic_proc.poll() is None:
         basic_test({"action": "close"})
     stop_teleop()
     try:
         stop_waypoint_mission()
-    except Exception:
-        pass
+    except Exception as exc:
+        errors.append(f"停止航点任务失败 {exc}")
     with lock:
         _refresh_locked()
         snapshot = dict(last_config or {})
         _clear_ul_control()
         last_result = "stopping"
     mode, task = clean(snapshot.get("mode")), clean(snapshot.get("task"))
-    try:
-        if mode == "real":
-            # 实车必须先走项目停止入口发零速，再清理进程组；顺序反了会在节点停掉后
-            # 才补发零速。
-            _run_stop_script("start_real_nav.sh" if task == "navigation" else "start_real_slam.sh", ("--stop",))
-        with lock:
-            _refresh_locked()
-            pgid = proc.pid if proc is not None else None
-        if pgid is not None:
-            _terminate_group(pgid)
-        if mode == "sim":
-            for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
-                _run_stop_script(name, timeout=30)
-    finally:
-        with lock:
-            _refresh_locked()
-            if proc is not None and not _group_alive(proc.pid):
-                proc = None
-            last_result = "stopped"
-    return status()
+    if mode == "real":
+        # 实车必须先走项目停止入口发零速，再清理进程组；顺序反了会在节点停掉后
+        # 才补发零速。
+        _run_stop_script(errors, "start_real_nav.sh" if task == "navigation" else "start_real_slam.sh", ("--stop",))
+    with lock:
+        _refresh_locked()
+        pgid = proc.pid if proc is not None else None
+    if pgid is not None:
+        _terminate_group(pgid)
+    if mode == "sim":
+        for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
+            _run_stop_script(errors, name, timeout=30)
+
 
 @_launch_operation
 def cleanup():
     """一次性清理 Gazebo / RViz / Nav2 栈；如果调试服务托管的实例在跑，先按安全顺序停掉。"""
-    global proc, last_result
+    global last_result
+    errors = []
     if basic_proc and basic_proc.poll() is None:
         raise ValueError("请先结束基础测试")
     stop_teleop()
     try:
         stop_waypoint_mission()
-    except Exception:
-        pass
+    except Exception as exc:
+        errors.append(f"停止航点任务失败 {exc}")
     with lock:
         _refresh_locked()
         active = _running_locked()
@@ -1787,7 +1803,7 @@ def cleanup():
         if not active:
             last_result = "cleaning"
     if active:
-        stop()
+        _stop_managed(errors)
     # 实车建图用户通常直接点“清理栈”。若已勾选保存 PCD，停止后自动发布本次会话的完整点云，
     # 避免临时会话目录被误认为没有产物。二维栅格仍可在“保存地图 / PCD”中导出。
     with lock:
@@ -1806,19 +1822,13 @@ def cleanup():
                     os.link(source, target)
         except (OSError, ValueError, IndexError):
             pass
-    try:
-        # stop() 对仿真已经执行过三个 kill 脚本；实车 stop 走项目停止入口，仍再补一遍
-        # 保证残留的 gzb / rviz / nav2 也被清掉。
-        if not active or mode != "sim":
-            for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
-                _run_stop_script(name, timeout=30)
-    finally:
-        with lock:
-            _refresh_locked()
-            if proc is not None and not _group_alive(proc.pid):
-                proc = None
-            last_result = "stopped"
-    return status()
+    # stop() 对仿真已经执行过三个 kill 脚本；实车 stop 走项目停止入口，仍再补一遍
+    # 保证残留的 gzb / rviz / nav2 也被清掉。
+    if not active or mode != "sim":
+        for name in ("kill_nav.sh", "kill_gzb.sh", "kill_rviz.sh"):
+            _run_stop_script(errors, name, timeout=30)
+    return _finish_stop(errors)
+
 
 def _teleop_allowed_locked():
     config = last_config or {}

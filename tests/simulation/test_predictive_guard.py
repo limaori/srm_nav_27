@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src/bringup/srm27_nav_tools/scripts'))
-from cloud_motion import FloorMap, Track, Tracker, protect
+from cloud_motion import FloorMap, Track, Tracker
 from predictive_guard import PredictiveGuard, TIMES, reference, swept, travel, wall_clearance
 from compare_predictive_guard import scenarios, trial
 
@@ -29,7 +29,7 @@ def car(x, y=0., vx=0., vy=0., uid=1, hits=10, stamp=0.):
 
 
 def pick(*vehicles, cmd=V, vel=V, grid=GRID, guard=None, now=0., scan=0., yielding=False):
-    guard = guard or PredictiveGuard('predictive')
+    guard = guard or PredictiveGuard()
     out, info = guard.choose(cmd, P, vehicles, grid, now, vel, V,
                              scan_stamp=scan, yield_on_turn=yielding)
     json.dumps(info, allow_nan=False)
@@ -73,7 +73,7 @@ def test_mpc_index_timing_and_bad_reference_fallback():
     for data, age in [(points, .15), (points, -.05), (points+4., 0.),
                       (points[:3], 0.), (points*10, 0.), (points*np.nan, 0.)]:
         assert reference(data, 2., 2.+age, P, .02, nominal) is None
-    g = PredictiveGuard('predictive')
+    g = PredictiveGuard()
     curve = points.copy()
     curve[:, 1] = (np.arange(31)*.02)**2 * 1.5
     g.predict(curve, 0.)
@@ -104,7 +104,7 @@ def test_coincident_arrivals_yield_and_leader_following():
 
 
 def test_oncoming_side_stable_and_reset():
-    g = PredictiveGuard('predictive')
+    g = PredictiveGuard()
     choices = []
     for i in range(5):
         tr = car(3.6, (-1)**i*.008, -2., stamp=i*.02)
@@ -138,17 +138,17 @@ def test_no_feasible_motion_and_load_limits():
     out, info = pick(*[car(1., uid=i) for i in range(17)])
     assert info['reason'] == 'overload'
     np.testing.assert_array_equal(out, P)
-    g = PredictiveGuard('predictive', brake=1.)
+    g = PredictiveGuard(brake=1.)
     assert pick(car(1.), guard=g)[1]['reason'] == 'horizon'
     assert pick(car(1.), vel=np.array([np.nan, 0.]))[1]['reason'] == 'invalid'
-    for kwargs in (dict(mode='bad'), dict(delay=-.1), dict(dt=0.), dict(brake=math.nan)):
+    for kwargs in (dict(delay=-.1), dict(dt=0.), dict(brake=math.nan)):
         with pytest.raises(ValueError):
             PredictiveGuard(**kwargs)
 
 
 def test_kalman_reversal_does_not_extrapolate_stale_heading():
     tracker = Tracker()
-    g = PredictiveGuard('predictive')
+    g = PredictiveGuard()
     for i in range(16):
         tracker.update(.05*i, [np.array([2., .14*min(i, 20-i)])])
         g.observe(tracker.tracks)
@@ -161,23 +161,12 @@ def test_kalman_reversal_does_not_extrapolate_stale_heading():
     assert not g.filters
 
 
-@pytest.mark.parametrize('yielding', [False, True])
-def test_shadow_output_is_exactly_original(yielding):
-    for mode in ('legacy', 'shadow'):
-        g = PredictiveGuard(mode)
-        for cars in ([], [car(1.8, -.6, 0., 3.)], [car(2., -2., 0., 2.), car(3., uid=2)]):
-            expected = protect(V, P, cars, GRID, 0., V, V, scan_stamp=0., yield_on_turn=yielding)
-            actual, info = pick(*cars, guard=g, yielding=yielding)
-            np.testing.assert_array_equal(actual, expected)
-            assert ('proposed' in info) == (mode == 'shadow')
-
-
 def test_ros_command_gates_without_a_running_node():
     pytest.importorskip('rclpy')
     from cloud_avoidance import CloudAvoidance
     from geometry_msgs.msg import Twist
     node = object.__new__(CloudAvoidance)
-    node.guard = PredictiveGuard('predictive')
+    node.guard = PredictiveGuard()
     node.output, node.status = Mock(), Mock()
     node.status.get_subscription_count.return_value = 1
     node.get_clock = Mock()
@@ -212,13 +201,8 @@ def test_ros_command_gates_without_a_running_node():
     with patch('cloud_avoidance.time.monotonic', side_effect=[0., .021, .022]):
         out, info = command()
         assert out.linear.x == 0. and info['reason'] == 'deadline'
-    node.guard.mode = 'shadow'
     node.output.reset_mock()
-    out, info = command()
-    assert node.output.publish.call_count == 1 and info['mode'] == 'shadow'
-    assert info['output'] == pytest.approx(math.hypot(out.linear.x, out.linear.y))
-    node.output.reset_mock()
-    with patch('cloud_avoidance.protect', return_value=np.array([np.nan, 0.])), \
+    with patch.object(node.guard, 'choose', side_effect=ValueError('bad prediction')), \
             patch.object(node, 'get_logger', return_value=Mock()):
         out, info = command()
     assert node.output.publish.call_count == 1
@@ -234,7 +218,7 @@ def test_ros_command_gates_without_a_running_node():
 
 
 def test_terminal_braking_respects_recent_crossing_only_near_goal():
-    g = PredictiveGuard('predictive')
+    g = PredictiveGuard()
     for k in range(30):
         obj = car(1., 1.3*math.sin(.22*k), 0., 2.4, stamp=k*.05)
         g.observe([obj])
@@ -250,7 +234,7 @@ def test_terminal_braking_respects_recent_crossing_only_near_goal():
 
 
 def test_departed_car_releases_parking_lane_but_not_during_braking_or_reversal():
-    g = PredictiveGuard('predictive')
+    g = PredictiveGuard()
     stops = np.array([[[.5, 0.]]])
     goal = np.array([.6, 0.])
     for k in range(65):
@@ -290,7 +274,7 @@ def test_profiles_follow_vehicle_and_mpc():
 @pytest.mark.parametrize('name', scenarios(0.).keys())
 @pytest.mark.parametrize('yielding', [False, True])
 def test_closed_loop(name, yielding):
-    result = trial(name, 'predictive', yield_on_turn=yielding)
+    result = trial(name, yield_on_turn=yielding)
     assert result['arrived'] and result['gap'] > .05, result
     if name == 'oncoming':
         assert result['stops'] == 0, result
@@ -305,7 +289,7 @@ def test_terminal_shuttle_waits_or_holds_for_two_seconds(lane, expected, yieldin
     t = np.arange(290)*.05
     cars = np.column_stack((t, np.full(len(t), lane), 1.7*np.sin(1.8*t)))
     frames = [dict(t=row[0], xy=[row[1:]], epoch=0, frame='odom') for row in cars]
-    trace, arrival, turns, waits = approach('predictive', frames, 3., np.array([-1.25, 0.]),
+    trace, arrival, turns, waits = approach(frames, 3., np.array([-1.25, 0.]),
                                            P, GRID, yielding)
     result = score(trace, arrival, [cars], P)
     assert result['complete'] and result['held'] is expected

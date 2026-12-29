@@ -126,6 +126,71 @@ def yaw_from_quat(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
+def cpu_temperature(sysfs=Path('/sys')):
+    """Hottest CPU package in °C. Ignore unrelated board, radio, GPU and disk sensors."""
+    def read(path):
+        try:
+            return path.read_text(encoding='ascii').strip().lower()
+        except (OSError, UnicodeError):
+            return ''
+
+    def temperature(path):
+        try:
+            value = int(read(path)) / 1000.
+        except ValueError:
+            return None
+        return value if -40. <= value <= 150. else None
+
+    packages, cores, controls = [], [], []
+    for chip in (sysfs / 'class/hwmon').glob('hwmon*'):
+        driver = read(chip / 'name')
+        if driver not in ('coretemp', 'k10temp', 'zenpower'):
+            continue
+        for sensor in chip.glob('temp[0-9]*_input'):
+            label = read(sensor.with_name(sensor.name.replace('_input', '_label')))
+            if label.startswith('package id ') or label == 'tdie':
+                group = packages
+            elif label.startswith(('core ', 'tccd')):
+                group = cores
+            elif label == 'tctl':
+                group = controls
+            else:
+                continue
+            value = temperature(sensor)
+            if value is not None:
+                group.append(value)
+    if packages:
+        return max(packages)
+    for zone in (sysfs / 'class/thermal').glob('thermal_zone*'):
+        if read(zone / 'type') in ('x86_pkg_temp', 'cpu-thermal', 'cpu_thermal', 'cpu-thermal-zone'):
+            value = temperature(zone / 'temp')
+            if value is not None:
+                packages.append(value)
+    return max(packages or cores or controls, default=None)
+
+
+def simulation_rate(truth, now_ms):
+    """Estimate Gazebo seconds per wall second over the latest continuous 3 s."""
+    if not truth or not 0 <= now_ms - truth[-1][0] <= 750:
+        return None
+    end = truth[-1][0]
+    start = end
+    oldest = newest = None
+    for row in reversed(truth):
+        if end - row[0] > 3000 or not 0 <= start - row[0] <= 750:
+            break
+        if len(row) <= 7 or not isinstance(row[7], (int, float)) or not math.isfinite(row[7]):
+            break
+        if oldest is not None and row[7] > oldest:
+            break  # Clock jumped back. Never compare different simulation epochs.
+        if newest is None:
+            newest = row[7]
+        start, oldest = row[0], row[7]
+    if end - start < 1000:
+        return None
+    return (newest - oldest) * 1000. / (end - start)
+
+
 def host_usage(previous):
     # /proc/stat 的 guest 已计入 user/nice。首帧没有时间差，不能当成 0%。
     with open('/proc/stat') as f:
@@ -137,7 +202,8 @@ def host_usage(previous):
     with open('/proc/meminfo') as f:
         mem = {line.split(':')[0]: int(line.split()[1]) for line in f if line.startswith(('MemTotal:', 'MemAvailable:'))}
     return (total, idle), [cpu, 100 * (1 - mem['MemAvailable'] / mem['MemTotal']),
-                           (mem['MemTotal'] - mem['MemAvailable']) / 1048576, mem['MemTotal'] / 1048576]
+                           (mem['MemTotal'] - mem['MemAvailable']) / 1048576, mem['MemTotal'] / 1048576,
+                           cpu_temperature()]
 
 
 def write_json_atomic(path, payload):
@@ -547,6 +613,9 @@ class LiveCollector(Node):
         except (OSError, KeyError, ValueError, ZeroDivisionError):
             self.usage = None
             return
+        # 沿用已采集的底盘真值时间，不为测速增加 ROS 订阅。
+        self.usage.append(simulation_rate(self.samples.get('truth'), self.now_ms())
+                          if self.origin is not None and self.current_mode() == 'sim' else None)
         # 系统采样不能延长 ROS 会话，也不能让空录制看起来有导航数据。
         if self.origin is not None and time.monotonic() - self.last_data < ACTIVE_WINDOW_S:
             self.add_sample('resources', self.usage)
@@ -725,7 +794,7 @@ class LiveCollector(Node):
                         self.add_event("扣血", f'{old["hp"]} → {info["hp"]} HP', "warn")
             elif category == "avoidance":
                 info = json.loads(msg.data)
-                if (isinstance(info, dict) and info.get("mode") in ("legacy", "shadow", "predictive")
+                if (isinstance(info, dict) and info.get("mode") == "predictive"
                         and isinstance(info.get("reason"), str)):
                     self.add_sample(key, [info])
             elif category == "passage":

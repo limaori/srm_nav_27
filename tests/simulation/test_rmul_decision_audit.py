@@ -14,15 +14,18 @@ def cycle():
                         mode='recover' if returning else 'control', returning=returning,
                         spin_mode=spin, status_valid=True, motion_permit=True, game_progress=4,
                         passage_under_beam=False, rfid_supply=supply, rfid_center=spin == 'ARRIVED_FAST',
-                        wz={'ARRIVED_FAST': 8., 'MOVING_SLOW': 2.5, 'SUPPLY_HOLD': 0.}[spin])]
+                        wz={'ARRIVED_FAST': 8., 'MOVING_SLOW': 2.5, 'RETURN_HOME': 5.}[spin])]
     return dict(mode='sim', decision=[
         frame(0, 400, 'ARRIVED_FAST'), frame(900, 120, 'ARRIVED_FAST'),
-        frame(1000, 119, 'MOVING_SLOW', True), frame(2000, 119, 'MOVING_SLOW', True),
-        frame(2500, 379, 'SUPPLY_HOLD', True, True), frame(2600, 380, 'MOVING_SLOW'),
-        frame(4000, 400, 'ARRIVED_FAST')],
+        frame(1000, 119, 'RETURN_HOME', True), frame(2000, 119, 'RETURN_HOME', True),
+        frame(2500, 379, 'RETURN_HOME', True, True), frame(2600, 380, 'MOVING_SLOW'),
+        frame(3400, 400, 'MOVING_SLOW'), frame(4000, 400, 'ARRIVED_FAST')],
         truth=[[0, 5.6, 4.3], [1800, 2., 2.], [2500, 1., 7.], [3400, 3., 2.], [4000, 5.6, 4.3]],
-        gimbalRate=[[600, -8.], [800, -8.], [1600, -2.5], [1800, -2.5]],
-        truthVel=[[700, 0., 0., 0., 0., 'gimbal_yaw'], [1700, 0., 0., 0., 0., 'gimbal_yaw']],
+        gimbalRate=[[600, -8.], [800, -8.], [1600, -5.], [1800, -5.],
+                    [3300, -2.5], [3500, -2.5]],
+        truthVel=[[700, 0., 0., 0., 0., 'gimbal_yaw'],
+                  [1700, 0., 0., 0., 0., 'gimbal_yaw'],
+                  [3350, 0., 0., 0., 0., 'gimbal_yaw']],
         loc=[[0, 'NORMAL']], nav=[[900, 4]], odom=[[0, 5.6, 4.3]], correction=[[0, 0., 0., 0.]])
 
 
@@ -55,9 +58,9 @@ def test_each_additional_return_requires_fresh_supply_release_and_hold():
     assert len(result['cycles']) == 2
     assert result['cycles'][1] == dict(return_s=5., supply_s=6.5, release_s=6.6, hold_s=8.)
     # A completed first trip must not mask an incomplete second one.
-    data['decision'][-3][1]['rfid_supply'] = False
+    data['decision'][-4][1]['rfid_supply'] = False
     assert 'incomplete supply and return to center' in audit.audit(data)['issues']
-    data['decision'][-3][1]['rfid_supply'] = True
+    data['decision'][-4][1]['rfid_supply'] = True
     for _ in range(4):
         data['decision'].pop()
         assert 'incomplete supply and return to center' in audit.audit(data)['issues']
@@ -86,8 +89,8 @@ def test_release_can_precede_tree_preemption_by_one_tick():
     (2, 'returning', False, 'missing return latch'),
     (5, 'hp', 379, 'release below 95%'),
     (5, 'passage_under_beam', True, 'spin under beam'),
-    (6, 'rfid_center', False, 'incomplete supply and return to center'),
-    (6, 'wz', 2.5, 'ARRIVED_FAST unexpected command'),
+    (7, 'rfid_center', False, 'incomplete supply and return to center'),
+    (7, 'wz', 2.5, 'ARRIVED_FAST unexpected command'),
     (3, 'chassis_enabled', False, 'invalid motion permit'),
     (3, 'inputs_ready', False, 'invalid motion permit'),
     (3, 'localization_ready', False, 'invalid motion permit'),

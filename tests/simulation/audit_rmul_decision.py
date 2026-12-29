@@ -233,9 +233,11 @@ def audit(data):
                     or any(not v.get(key, True) for key in (
                         'inputs_ready', 'guard_ready', 'chassis_enabled', 'localization_ready'))):
                 issues.append('invalid motion permit')
-            expected = {'MOVING_SLOW': 2.5, 'ARRIVED_FAST': 8., 'SUPPLY_HOLD': 0., 'PASSAGE_ALIGN': 0.}
+            expected = {'MOVING_SLOW': 2.5, 'ARRIVED_FAST': 8., 'RETURN_HOME': 5., 'PASSAGE_ALIGN': 0.}
             if spin in expected and abs(v['wz'] - expected[spin]) > .01:
                 issues.append(f'{spin} unexpected command')
+            if spin == 'SUPPLY_HOLD':
+                issues.append('UL supply must keep RETURN_HOME spin')
             if v['passage_under_beam'] and v['wz'] != 0:
                 issues.append('spin under beam')
             if cycles:
@@ -276,7 +278,7 @@ def audit(data):
             issues.append('expected both directions through home passage')
     elif {c['direction'] for c in passes} != {'east', 'west'} or any(c['lane'] != 'bypass' for c in passes):
         issues.append('expected detour only')
-    for mode, goal in (('MOVING_SLOW', 2.5), ('ARRIVED_FAST', 8.)):
+    for mode, goal in (('MOVING_SLOW', 2.5), ('ARRIVED_FAST', 8.), ('RETURN_HOME', 5.)):
         if mode not in speeds or not math.isclose(speeds[mode]['median'], goal, abs_tol=.25):
             issues.append(f'{mode} feedback missing or outside tolerance')
     nav = nav_results(data.get('nav', []))

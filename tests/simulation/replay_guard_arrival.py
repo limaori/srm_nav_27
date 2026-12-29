@@ -18,9 +18,9 @@ TOLERANCE = .40
 HOLD = 2.
 
 
-def approach(mode, snapshots, start, position, goal, grid, yielding=False):
+def approach(snapshots, start, position, goal, grid, yielding=False):
     """Return sampled odometry, time of arrival and guard interventions."""
-    tracker, guard = Tracker(), PredictiveGuard(mode)
+    tracker, guard = Tracker(), PredictiveGuard()
     stamps = np.array([s['t'] for s in snapshots])
     first = int(np.searchsorted(stamps, start))
     if first < 56 or first >= len(stamps) or stamps[first]-start >= STEP:
@@ -129,13 +129,12 @@ def main():
         stamp, x, y = min(poses, key=lambda p: abs(p[0]-start))
         if abs(stamp-start) > STEP:
             parser.error('missing start pose')
-        for mode in ('legacy', 'predictive'):
-            trace, arrival, turns, waits = approach(mode, samples, start, np.array([x, y]),
-                                                    goal, grid, args.yield_on_turn)
-            trace[:, 1:] = trace[:, 1:] @ grid.rotation + tf[:2]
-            result = score(trace, arrival, vehicles, np.asarray(args.goal))
-            print(json.dumps(dict(mode=mode, start=start, turns=turns, parking_frames=waits,
-                                  **result), allow_nan=False), flush=True)
+        trace, arrival, turns, waits = approach(samples, start, np.array([x, y]),
+                                                goal, grid, args.yield_on_turn)
+        trace[:, 1:] = trace[:, 1:] @ grid.rotation + tf[:2]
+        result = score(trace, arrival, vehicles, np.asarray(args.goal))
+        print(json.dumps(dict(mode='predictive', start=start, turns=turns, parking_frames=waits,
+                              **result), allow_nan=False), flush=True)
 
 
 if __name__ == '__main__':

@@ -988,7 +988,6 @@ def generate_launch_description():
         package="srm27_nav_tools", executable="cloud_avoidance.py",
         name="cloud_avoidance", namespace=namespace, output="screen",
         parameters=[{"use_sim_time": use_sim_time,
-                     "avoidance_mode": LaunchConfiguration("avoidance_mode"),
                      "controller_config": ParameterValue(params_file, value_type=str),
                      "robot_model": LaunchConfiguration("robot_model"),
                      "dongshao_mode": LaunchConfiguration("dongshao_mode"),
@@ -1440,9 +1439,6 @@ def generate_launch_description():
         )
     )
 
-    ld.add_action(DeclareLaunchArgument(
-        "avoidance_mode", default_value="shadow", choices=["legacy", "shadow", "predictive"],
-        description="动态避障策略，原版 / 影子对照 / 预测接管"))
     ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="false",
                                         description="RMUL 平地动态障碍点云避障"))
     ld.add_action(OpaqueFunction(function=_resolve_simulation_scene))

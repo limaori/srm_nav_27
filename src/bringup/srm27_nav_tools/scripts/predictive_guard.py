@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from cloud_motion import crossing_cost, meeting_cost, protect, turn_risk, velocity_field
+from cloud_motion import crossing_cost, meeting_cost, turn_risk, velocity_field
 
 STEP = .05
 TIMES = np.arange(31) * STEP
@@ -20,9 +20,6 @@ _STOP = 10
 # braking robot. Do not let it compete in ordinary progress scoring.
 _ESCAPE = np.deg2rad([110, -110, 135, -135, 165, -165, 180])
 _RINGS = np.vstack((_RINGS, np.column_stack((np.cos(_ESCAPE), np.sin(_ESCAPE)))))
-MODES = ('legacy', 'shadow', 'predictive')
-
-
 @dataclass
 class MotionFilter:
     """Shared x/y constant-velocity Kalman covariance, one state per track id."""
@@ -144,15 +141,13 @@ def reference(points, stamp, now, position, dt, nominal):
 
 
 class PredictiveGuard:
-    def __init__(self, mode='shadow', radius=.433, brake=4.949, delay=.05, dt=.02,
+    def __init__(self, radius=.433, brake=4.949, delay=.05, dt=.02,
                  reaction=.10, clearance=.448, accel=10.):
-        if mode not in MODES:
-            raise ValueError('avoidance mode must be legacy, shadow or predictive')
         if not (.25 <= radius <= 1. and 1. <= brake <= 10. and 0. <= delay <= .4
                 and .005 <= dt <= .1 and .04 <= reaction <= .4 and .2 <= clearance <= 1.
                 and 0. < accel <= 30.):
             raise ValueError('invalid footprint, braking, delay or MPC interval')
-        self.mode, self.radius, self.brake, self.delay, self.dt = mode, radius, brake, delay, dt
+        self.mode, self.radius, self.brake, self.delay, self.dt = 'predictive', radius, brake, delay, dt
         self.reaction, self.clearance = reaction, max(clearance, radius)
         self.accel = accel
         self.reset()
@@ -169,8 +164,6 @@ class PredictiveGuard:
         self.previous = np.zeros(2)
 
     def observe(self, tracks):
-        if self.mode == 'legacy':
-            return
         self.filters = {t.uid: self.filters[t.uid] for t in tracks if t.uid in self.filters}
         self.history = {t.uid: self.history[t.uid] for t in tracks if t.uid in self.history}
         for tr in tracks:
@@ -271,9 +264,9 @@ class PredictiveGuard:
         return future, self.radius + .275 + margin, confidence, np.array(velocities)
 
     def choose(self, command, position, tracks, field, now, velocity, previous, *,
-               scan_stamp, sources=None, yield_on_turn=False, legacy_output=None,
+               scan_stamp, sources=None, yield_on_turn=False,
                goal=None, tolerance=.40):
-        """Return a command plus evidence. A shadow has its own command history."""
+        """Return the predictive safe command plus evidence."""
         speed = float(np.linalg.norm(command))
         info = dict(mode=self.mode, input=speed, reason='clear', mpc=False)
         if not np.isfinite([*command, *position, *velocity, *previous, now, scan_stamp]).all():
@@ -287,17 +280,6 @@ class PredictiveGuard:
         if sources is None:
             sources = velocity_field(tracks, scan_stamp)
 
-        def original():
-            if legacy_output is not None:
-                return legacy_output
-            return protect(command, position, tracks, field, now, velocity, previous,
-                           scan_stamp=scan_stamp, sources=sources, yield_on_turn=yield_on_turn)
-        if self.mode == 'legacy':
-            result = original()
-            info.update(reason='upstream' if speed < .03 else 'legacy',
-                        output=float(np.linalg.norm(result)),
-                        forward=float(result @ command)/max(speed, 1.e-8))
-            return result, info
         nearby = [tr for tr in tracks
                   if (tr.stamp == scan_stamp or tr.uid in sources or
                       (tr.hits >= 3 and 0. <= scan_stamp - tr.stamp < .25))
@@ -319,7 +301,7 @@ class PredictiveGuard:
             selected = self.select(command, speed, position, nearby, field, now, velocity,
                                    previous, yield_on_turn, info, goal, tolerance, scan_stamp)
         self.previous = selected.copy()
-        result = original() if self.mode == 'shadow' else selected
+        result = selected
         info.update(output=float(np.linalg.norm(result)), proposed=float(np.linalg.norm(selected)),
                     proposed_xy=selected.tolist(),
                     forward=float(result @ command)/max(speed, 1.e-8),

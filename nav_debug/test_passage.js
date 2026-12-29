@@ -66,7 +66,7 @@ test('回放事件跳转与毫秒游标的末帧一致，保留原始帧', () =>
   for (const [ms, , label] of events) assert.equal(ctx.row(ms)[1], label);
 });
 
-test('动态避障区分候选与实际输出，过期和无诊断兼容旧包', () => {
+test('动态避障回放兼容历史影子包并显示当前预测状态', () => {
   const ctx = desk();
   const get = ms => {
     ctx.t = ms;

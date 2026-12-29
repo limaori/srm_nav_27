@@ -189,23 +189,18 @@ def velocity_field(tracks, stamp):
 # Short, acceleration-limited rollouts. Steering a translational velocity is
 # independent of the chassis/gimbal yaw on the omni drive.
 _TIMES = np.arange(.05, .81, .05)
-_ANGLES = np.radians(np.arange(0, 360, 7.5))
-_AXES = np.column_stack((np.cos(_ANGLES), np.sin(_ANGLES)))
 
 
-def rollout(candidates, velocity):
-    """Displacement at each horizon sample, allowing for braking and command lag."""
-    change = candidates - velocity
-    limit = np.where(change @ velocity < 0., 4.9, 8.)
-    ramp = np.maximum(.04, np.linalg.norm(change, axis=1) / limit)[:, None]
-    moving = np.maximum(0., _TIMES - .045)
-    accelerating = np.minimum(moving, ramp)
-    integral = moving - accelerating + .5 * accelerating**2 / ramp
-    return velocity * _TIMES[:, None] + change[:, None, :] * integral[:, :, None]
-
-
-def turn_risk(paths, nearby, measured, now):
+def turn_risk(paths, nearby, measured, now, sample_times=None):
     """Soft cost for entering a fast track's swept lane during deceleration."""
+    if paths.ndim != 3 or paths.shape[2] != 2:
+        raise ValueError('paths must be candidate x time x xy')
+    if sample_times is None:
+        sample_times = (_TIMES if paths.shape[1] == len(_TIMES)
+                        else np.arange(paths.shape[1], dtype=float) * .05)
+    sample_times = np.asarray(sample_times, dtype=float)
+    if sample_times.shape != (paths.shape[1],) or not np.isfinite(sample_times).all():
+        raise ValueError('sample_times must match paths')
     risk = np.zeros(len(paths))
     for tr, centre in zip(nearby, measured):
         if tr.axis is None or tr.cruise < 1.5 or np.linalg.norm(centre) > 4.8:
@@ -216,7 +211,7 @@ def turn_risk(paths, nearby, measured, now):
         offset = paths - centre
         along = offset @ tr.axis
         lateral = np.abs(offset @ np.array([-tr.axis[1], tr.axis[0]]))
-        horizon = _TIMES + np.clip(now - tr.stamp, 0., .75)
+        horizon = sample_times + np.clip(now - tr.stamp, 0., .75)
         extent = tr.cruise * horizon + .35
         axial_speed = tr.velocity @ tr.axis
         # Integrate full braking into a reversal, capped at cruise speed.
@@ -324,123 +319,3 @@ def meeting_cost(paths, candidates, previous, tracks, measured, now, field, posi
         risk = 13. * deficit.mean(axis=1) + 3. * forward * max(0., 1. - abs(lateral))
         cost = np.maximum(cost, track.confidence(now) * risk)
     return cost
-
-
-def protect(command, position, tracks, field, now, velocity, previous, *,
-            scan_stamp=None, sources=None, yield_on_turn=False):
-    """Steer at MINCO speed. The optional detour guard can also slow or stop."""
-    speed = np.linalg.norm(command)
-    if speed < .03:
-        return command
-    if scan_stamp is None:
-        scan_stamp = max((tr.stamp for tr in tracks), default=now)
-    if sources is None:
-        sources = velocity_field(tracks, scan_stamp)
-    # A track may outlive its field source solely for later ID association.
-    nearby = [tr for tr in tracks if (tr.stamp == scan_stamp or tr.uid in sources)
-              and np.linalg.norm(tr.centre - position) < 4.8]
-    if not nearby:
-        return command
-    direction = command / speed
-    observed = np.array([tr.stamp == scan_stamp for tr in nearby])
-    # The field is evaluated at control time + each trajectory sample. Never
-    # accumulate a track's successive footprints along its route in the map.
-    centres = np.array([sources[tr.uid].centre if tr.uid in sources else tr.centre
-                        for tr in nearby]) - position
-    velocities = np.array([sources[tr.uid].velocity if tr.uid in sources else np.zeros(2)
-                           for tr in nearby])
-    centres += velocities * max(0., now - scan_stamp)
-    # The filtered state at loss of sight is also a possible braking point.
-    # Only sources observed in this scan can impose a hard constraint.
-    measured = np.array([tr.centre for tr in nearby]) - position
-    confidence = np.array([tr.confidence(now) for tr in nearby])
-    future = centres + velocities * _TIMES[:, None, None]
-    nominal = rollout(command[None, :], velocity)[0]
-    # Score blind sectors as uncertain occupancy.
-    unseen = ~observed
-    # A vehicle alongside or moving away should not perturb the MPC's
-    # cornering line. Check the measured and predicted footprints and
-    # possible reversals before asking for a diversion.
-    check_radius = np.where(unseen, 1.44, 1.14)
-    if (np.all(np.linalg.norm(nominal[:, None, :] - future, axis=-1) >
-               np.maximum(1.28, check_radius)) and
-            np.all(np.linalg.norm(nominal[:, None, :] - measured, axis=-1) > check_radius) and
-            turn_risk(nominal[None, :], nearby, measured, now)[0] == 0. and
-            (not yield_on_turn or (
-                crossing_cost(nominal[None, :], nearby, measured, now)[0] == 0. and
-                meeting_cost(nominal[None, :], command[None, :], previous, nearby,
-                             measured, now, field, position)[0] == 0.))):
-        return command
-
-    # Default candidates preserve arrival ramps and the configured speed cap.
-    # The UL detour adds one slower ring and a stop, never a faster command.
-    candidates = _AXES @ np.array([[command[0], command[1]], [-command[1], command[0]]])
-    if yield_on_turn:
-        candidates = np.concatenate((candidates, .45 * candidates[::2], np.zeros((1, 2))))
-    paths = rollout(candidates, velocity)
-    # Limit the static check to the distance needed to stop from each
-    # trial velocity. A safe lateral sidestep need not continue into a wall.
-    duration = .23 + speed / (2 * 4.9)
-    wall = field.clearance(position + paths)
-    if yield_on_turn:
-        # Check each candidate through its braking distance. A slower candidate
-        # near a corner can be safe even if the original speed was too high.
-        stop = .33 + np.linalg.norm(candidates, axis=1) / (2 * 4.9)
-        wall = np.where(_TIMES <= stop[:, None], wall, np.inf).min(axis=1)
-    else:
-        wall = wall[:, _TIMES <= duration + .10].min(axis=1)
-    separation = np.linalg.norm(paths[:, :, None, :] - future, axis=-1)
-    margin = .96 + .25 * (1. - confidence) + .21 * _TIMES[:, None]
-    # Only current returns have hard footprint constraints. Predictions
-    # through a brief occlusion contribute confidence-weighted soft risk.
-    weight = np.where(observed, 1., confidence)
-    deficit = np.maximum(0., margin - separation) * weight
-    worst = deficit.max(axis=(1, 2))
-    # Use both minimum and sustained exposure: once the closest approach is
-    # unavoidable, still favour opening the gap.
-    cost = (16. * worst + 24. * deficit.max(axis=2).mean(axis=1)
-            + 2. * np.maximum(0., .53 - wall)
-            + .26 * np.linalg.norm(candidates - previous, axis=1)
-            + .55 * np.linalg.norm(candidates - command, axis=1)
-            - .90 * (candidates @ direction))
-    # Score attainable progress, including the time spent reversing the
-    # actual chassis velocity. A fast lateral pass beats a needless U-turn.
-    advance = paths[:, -1] @ direction
-    cost += 1.3 * np.maximum(0., -advance) + .45 * np.linalg.norm(candidates - velocity, axis=1)
-    # Always check the latest measured footprint independently of velocity.
-    distance = np.linalg.norm(paths[:, :, None, :] - measured, axis=-1)
-    hard = np.where(observed, np.minimum(.74, np.linalg.norm(measured, axis=1) - .015), 0.)
-    cost += 32. * np.maximum(0., hard - distance[:, :6]).max(axis=(1, 2))
-    # A receding car may brake, turn, or pass through a blind sector. Keep
-    # room to stop and prefer an offset over following in its wheel tracks.
-    # Beyond the hard check, avoid treating the old centre of a confidently
-    # moving car as occupied for the entire horizon.
-    moving = np.minimum(1., np.linalg.norm(velocities, axis=1) / 1.5) * confidence
-    fade = np.clip((_TIMES - .30) / .50, 0., 1.)
-    shadow = np.maximum(0., 1.07 - distance) * weight * (1. - fade[:, None] * moving)
-    cost += 5. * shadow.max(axis=(1, 2)) + 4. * shadow.max(axis=2).mean(axis=1)
-    cost += 1.4 * turn_risk(paths, nearby, measured, now)
-    if yield_on_turn:
-        cost += crossing_cost(paths, nearby, measured, now)
-        cost += meeting_cost(paths, candidates, previous, nearby, measured, now, field, position)
-    if np.any(unseen):
-        # A car can reverse while occluded. Bound the soft uncertainty
-        # around the stopping and coasting hypotheses, then fade it with
-        # the source confidence. No predicted point enters the costmap.
-        gap = np.minimum(distance[:, :, unseen], separation[:, :, unseen])
-        age = np.array([now - tr.stamp for tr in nearby])[unseen]
-        spread = np.minimum(.42, (age + .35 * _TIMES[:, None]) *
-                            np.linalg.norm(velocities[unseen], axis=1))
-        exposure = np.maximum(0., 1.02 + spread - gap) * np.sqrt(weight[unseen])
-        # At high speed the chassis may already be unable to turn clear by
-        # the time the next sweep sees the car. Scale with stopping distance.
-        urgency = min(1., (velocity @ velocity) / 2.5**2)
-        cost += (12. + 20. * urgency) * exposure.max(axis=(1, 2))
-    # Prefer a sidestep that creates room before closest approach.
-    cost += 35. * (np.maximum(0., .90 - separation[:, :11]) * weight).max(axis=(1, 2))
-    cost[wall < min(.395, field.clearance(position) - .005)] = np.inf
-    if not np.isfinite(cost).any():
-        # No statically feasible diversion. Leave the MPC's own swept-path
-        # and stopping-distance checks in charge instead of forcing a turn.
-        return command
-    return candidates[cost.argmin()]

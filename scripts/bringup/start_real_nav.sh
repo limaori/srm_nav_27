@@ -180,7 +180,7 @@
 #       --gimbal-joint-topic <话题>   云台关节角回传话题（中继成 /joint_states）
 #       --mux / --no-mux        是否串 srm_cmd_mux（默认串）
 #       --speed-limits <路径>   速度限幅覆盖层（默认 config/real/speed_limits.yaml）
-#       --avoidance-mode MODE   --dynamic-obstacles 下可选 legacy / shadow / predictive，默认 legacy
+#       --dynamic-obstacles     启用预测式动态避障，默认关闭
 #       --dynamic-obstacles     启用实车点云动态速度场避障；保持规划速度档位，默认关闭
 #       --lidar-xyz / --lidar-rpy / --lidar-config / --namespace
 #       --robot-state-pub / --no-robot-state-pub, --chassis / --no-chassis, --joy / --no-joy
@@ -907,11 +907,6 @@ while [ $# -gt 0 ]; do
     --gui|--no-gui)   shift ;;                                              # Gazebo 专用，忽略
     --run|--no-run)   shift ;;                                              # Gazebo 专用，忽略
     --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
-    --avoidance-mode)
-      case "${2:-}" in
-        legacy|shadow|predictive) AVOIDANCE_MODE="$2"; shift 2 ;;
-        *) echo "[错误] --avoidance-mode 需要 legacy / shadow / predictive" >&2; exit 2 ;;
-      esac ;;
     --ul-passage)     echo "[错误] --ul-passage 会选择仿真地图和预折叠姿态。实车请用 -m <实测地图名> --robot-model dongshao --dongshao-mode normal 及已标定的 passage_profile.yaml。" >&2; exit 2 ;;
     --verify-spin)    VERIFY_SPIN=1; shift ;;
     --zlio-config)    ZLIO_CONFIG="${2:?--zlio-config 需要路径}"; shift 2 ;;
@@ -926,11 +921,6 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
-if [ -n "$AVOIDANCE_MODE" ] && ! is_true "$DYNAMIC_OBSTACLES"; then
-  echo "[错误] --avoidance-mode 需要同时启用 --dynamic-obstacles" >&2
-  exit 2
-fi
-AVOIDANCE_MODE="${AVOIDANCE_MODE:-legacy}"
 source "$SCRIPT_DIR/robot_model.sh"
 select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
@@ -2160,7 +2150,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   NAV_CMD="$NAV_CMD prior_pcd_file:=$(q "$PRIOR_PCD")"
   NAV_CMD="$NAV_CMD params_file:=$(q "$PARAMS_FILE")"
   NAV_CMD="$NAV_CMD speed_limits_file:=$(q "$SPEED_LIMITS_FILE")"
-  NAV_CMD="$NAV_CMD cloud_avoidance:=$(bool_arg "$DYNAMIC_OBSTACLES") avoidance_mode:=${AVOIDANCE_MODE}"
+  NAV_CMD="$NAV_CMD cloud_avoidance:=$(bool_arg "$DYNAMIC_OBSTACLES")"
   NAV_CMD="$NAV_CMD use_sim_time:=False"
   NAV_CMD="$NAV_CMD autostart:=true"
   NAV_CMD="$NAV_CMD use_composition:=$COMPOSITION_ARG"

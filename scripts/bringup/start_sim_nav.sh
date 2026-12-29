@@ -189,7 +189,7 @@
 #     src/bringup/srm27_nav_bringup/map/simulation/ 与工作空间根目录 maps/
 #     (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml) 下解析, 找不到会列出全部可用地图。
 #   - 启动入口先清理环境；子 shell 再 source 工作空间的 install/local_setup.bash。
-#       --avoidance-mode MODE   --dynamic-obstacles 下可选 legacy / shadow / predictive，默认 shadow
+#       --dynamic-obstacles     启用预测式动态避障
 #   - 控制清单：导航速度 cmd_vel_nav_fake → cmd_vel_nav_body、执行命令 cmd_vel_sim、
 #     小陀螺请求 rotation_cmd; 诊断在 /<ns>/diagnostics。
 # =============================================================
@@ -382,11 +382,6 @@ while [ $# -gt 0 ]; do
     --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
     --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
-    --avoidance-mode)
-      case "${2:-}" in
-        legacy|shadow|predictive) AVOIDANCE_MODE="$2"; shift 2 ;;
-        *) echo "[错误] --avoidance-mode 需要 legacy / shadow / predictive" >&2; exit 2 ;;
-      esac ;;
     --run)        RUN_IMMEDIATELY="true"; shift ;;
     --no-run)     RUN_IMMEDIATELY="false"; shift ;;
     --smoother)   USE_VELOCITY_SMOOTHER="True"; shift ;;
@@ -428,11 +423,6 @@ while [ $# -gt 0 ]; do
     *) echo "[错误] 未知参数: $1 (用 -h 查看用法)" >&2; exit 2 ;;
   esac
 done
-if [ -n "$AVOIDANCE_MODE" ] && [ "$DYNAMIC_OBSTACLES" != true ]; then
-  echo "[错误] --avoidance-mode 需要同时启用 --dynamic-obstacles" >&2
-  exit 2
-fi
-AVOIDANCE_MODE="${AVOIDANCE_MODE:-shadow}"
 source "$SCRIPT_DIR/robot_model.sh"
 select_robot_model "$ROBOT_MODEL" "$DONGSHAO_MODE" || exit 2
 
@@ -1358,7 +1348,7 @@ fi
 
 # 定位方式由 NAV_EXTRA_ARGS 统一给出 (use_pcd_localization / use_lio_odometry /
 # prior_pcd_file); fakeyaw 链路的两个开关跟在它后面, 与定位方式正交。
-NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER} cloud_avoidance:=${DYNAMIC_OBSTACLES} avoidance_mode:=${AVOIDANCE_MODE}"
+NAV_CMD="ros2 launch srm27_nav_bringup nav_srm_simulation_launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} namespace:=${ROBOT_NS} world:=${WORLD} map:=${MAP_FILE_Q} params_file:=${PARAMS_FILE_Q} start_simulation:=False slam:=False${NAV_EXTRA_ARGS} use_fakeyaw_transform:=${USE_FAKEYAW_ARG} command_frame:=${COMMAND_FRAME_ARG} use_composition:=${USE_COMPOSITION} use_sim_time:=True use_rviz:=${USE_RVIZ}${RVIZ_CONFIG_ARG} use_velocity_smoother:=${USE_VELOCITY_SMOOTHER} yaw_mode:=${YAW_MODE} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} use_yastar_planner:=${USE_YASTAR_PLANNER} use_minisnap_smoother:=${USE_MINISNAP_SMOOTHER} cloud_avoidance:=${DYNAMIC_OBSTACLES}"
 if [ -n "$TRAJECTORY_SOURCE" ]; then
   NAV_CMD="$NAV_CMD trajectory_source:=$TRAJECTORY_SOURCE"
 fi
