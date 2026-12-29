@@ -12,6 +12,15 @@ from launch_ros.descriptions import ParameterValue
 from srm27_robot_description import load_geometry
 
 
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def passage_geometry(profile, geometry, *, real=False):
     """常态洞哨只在过洞时使用同一车模文件里的折叠截面。"""
     dongshao = geometry.get("dongshao", {})
@@ -20,22 +29,114 @@ def passage_geometry(profile, geometry, *, real=False):
     return geometry
 
 
-def block_low_passages(map_file, passages):
-    """COS 投影图已挖空门洞。只在临时副本上将不适用的门洞截面标为占据。"""
+def _semantic_map_path(map_file, semantic_file=None):
+    """Resolve the map sidecar, including maps stored under a simulation/ folder."""
+    if semantic_file:
+        path = Path(semantic_file)
+        if not path.is_file():
+            raise ValueError(f"语义地图不存在: {path}")
+        return path
+    map_path = Path(map_file).resolve()
+    candidates = [map_path.parent / "semantic_map.yaml"]
+    if map_path.parent.name == "simulation":
+        candidates.append(map_path.parent.parent / "semantic_map.yaml")
+    for path in candidates:
+        if path.exists() or path.is_symlink():
+            return path
+    return None
+
+
+def _semantic_forbidden_polygons(path, width, height, resolution, origin):
+    """Validate the sidecar as a whole, then return only forbidden polygons in cells."""
+    if path is None:
+        return []
+    if path.is_symlink():
+        raise ValueError(f"语义地图是符号链接，拒绝读取: {path}")
+    try:
+        root = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"语义地图无法读取: {path}") from exc
+    if not isinstance(root, dict) or root.get("frame_id", "map") != "map":
+        raise ValueError("语义地图必须是 map 坐标系对象")
+    zones = root.get("zones")
+    if not isinstance(zones, list) or len(zones) > 128:
+        raise ValueError("语义地图 zones 必须是最多 128 个区域的列表")
+    ox, oy, yaw = origin
+    c, s = math.cos(yaw), math.sin(yaw)
+    codes = set()
+    forbidden = []
+    for index, zone in enumerate(zones, 1):
+        if not isinstance(zone, dict):
+            raise ValueError(f"第 {index} 个语义区格式无效")
+        code, zone_type = zone.get("code"), zone.get("type", "")
+        if not isinstance(code, str) or not code or len(code) > 64 or code in codes:
+            raise ValueError(f"第 {index} 个语义区 code 无效或重复")
+        if not isinstance(zone_type, str) or len(zone_type) > 64:
+            raise ValueError(f"第 {index} 个语义区 type 无效")
+        codes.add(code)
+        spin = zone.get("max_spin", 5.0)
+        if not _finite_number(spin) or not 0.0 <= spin <= 20.0:
+            raise ValueError(f"第 {index} 个语义区 max_spin 无效")
+        polygon = zone.get("polygon")
+        if not isinstance(polygon, list) or not 3 <= len(polygon) <= 256:
+            raise ValueError(f"第 {index} 个语义区需要 3–256 个多边形顶点")
+        points = []
+        for point in polygon:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                raise ValueError(f"第 {index} 个语义区顶点格式无效")
+            x, y = point[0], point[1]
+            if not _finite_number(x) or not _finite_number(y):
+                raise ValueError(f"第 {index} 个语义区坐标无效")
+            dx, dy = x - ox, y - oy
+            u = (c * dx + s * dy) / resolution
+            v = (-s * dx + c * dy) / resolution
+            if not (-1e-6 <= u <= width + 1e-6 and -1e-6 <= v <= height + 1e-6):
+                raise ValueError(f"第 {index} 个语义区顶点位于地图外")
+            # Keep polygon boundaries on the raster instead of mapping the
+            # upper/right map edge to the first pixel outside the image.
+            u = min(width - 1.0, max(0.0, u))
+            v = min(height - 1.0, max(0.0, v))
+            points.append((u, height - 1.0 - v))
+        area = sum(points[i][0] * points[(i + 1) % len(points)][1] -
+                   points[(i + 1) % len(points)][0] * points[i][1]
+                   for i in range(len(points)))
+        if abs(area) < 1e-6:
+            raise ValueError(f"第 {index} 个语义区面积为零")
+        if zone_type.strip().lower() == "forbidden" or code.lower() == "enemy_supply_zone":
+            forbidden.append(points)
+    return forbidden
+
+
+def navigation_map_copy(map_file, passages=(), semantic_file=None):
+    """Create a temporary occupied-grid copy for blocked passages and semantic no-go zones."""
     import atexit
     import shutil
     import tempfile
     from PIL import Image, ImageDraw
 
-    data = yaml.safe_load(Path(map_file).read_text(encoding="utf-8"))
+    map_path = Path(map_file).resolve()
+    data = yaml.safe_load(map_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("导航地图 YAML 必须是对象")
+    if not isinstance(data.get("origin"), (list, tuple)) or len(data["origin"]) != 3:
+        raise ValueError("导航地图 origin 无效")
     ox, oy, yaw = data["origin"]
     scale = data["resolution"]
+    if not all(_finite_number(value) for value in (ox, oy, yaw, scale)) or scale <= 0.0:
+        raise ValueError("导航地图 origin 或 resolution 无效")
     c, s = math.cos(yaw), math.sin(yaw)
-    with Image.open(Path(map_file).parent / data["image"]) as source:
+    if not isinstance(data.get("image"), str) or not data["image"].strip():
+        raise ValueError("导航地图 image 路径无效")
+    image_path = Path(data["image"])
+    if not image_path.is_absolute():
+        image_path = map_path.parent / image_path
+    with Image.open(image_path) as source:
         image = source.convert("L")
     draw = ImageDraw.Draw(image)
-    for ax, ay, bx, by, half_width, _, _, start, end in passages:
+    for ax, ay, bx, by, half_width, _, _, start, end in passages or ():
         length = math.hypot(bx - ax, by - ay)
+        if not math.isfinite(length) or length <= 0.0:
+            raise ValueError("封洞配置中心线无效")
         dx, dy = (bx - ax) / length, (by - ay) / length
         corners = []
         for along, side in ((start, -1), (end, -1), (end, 1), (start, 1)):
@@ -43,13 +144,30 @@ def block_low_passages(map_file, passages):
             y = ay + along * dy + side * half_width * dx - oy
             corners.append(((c*x + s*y) / scale, image.height - 1 - (c*y - s*x) / scale))
         draw.polygon(corners, fill=255 if int(data.get("negate", 0)) else 0)
-    directory = Path(tempfile.mkdtemp(prefix="srm27_clearance_"))
+    semantic_path = _semantic_map_path(map_path, semantic_file)
+    polygons = _semantic_forbidden_polygons(
+        semantic_path, image.width, image.height, scale, (ox, oy, yaw))
+    for polygon in polygons:
+        draw.polygon(polygon, fill=255 if int(data.get("negate", 0)) else 0)
+    if not passages and not polygons:
+        return str(map_path)
+    directory = Path(tempfile.mkdtemp(prefix="srm27_navigation_map_"))
     atexit.register(shutil.rmtree, directory, ignore_errors=True)
     data["image"] = str(directory / "navigation.pgm")
     image.save(data["image"])
     target = directory / "navigation.yaml"
-    target.write_text(yaml.safe_dump(data), encoding="utf-8")
+    target.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return str(target)
+
+
+def block_low_passages(map_file, passages, semantic_file=None):
+    """Block inapplicable low passages and semantic no-go zones on a temporary map copy."""
+    return navigation_map_copy(map_file, passages, semantic_file)
+
+
+def apply_semantic_forbidden_zones(map_file, semantic_file=None):
+    """Apply semantic no-go zones without requiring a passage profile."""
+    return navigation_map_copy(map_file, (), semantic_file)
 
 
 def calibrated_profile(profile_file, map_file, model):

@@ -1181,7 +1181,9 @@ def passage_map_options():
             if (not image.is_file() or image.parent != yaml_path.parent.resolve() or
                     image.suffix.lower() != ".pgm"):
                 continue
-            options.append({"name": name, "profile": (yaml_path.parent / "passage_profile.yaml").is_file()})
+            semantic_path = yaml_path.parent / "semantic_map.yaml"
+            options.append({"name": name, "profile": (yaml_path.parent / "passage_profile.yaml").is_file(),
+                            "semantic": semantic_path.is_file() and not semantic_path.is_symlink()})
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     return options
@@ -1242,6 +1244,13 @@ def passage_map(value):
         raise ValueError("地图分辨率无效") from exc
     if not math.isfinite(resolution) or resolution <= 0:
         raise ValueError("地图分辨率无效")
+    semantic_path = yaml_path.parent / "semantic_map.yaml"
+    if semantic_path.is_symlink():
+        raise ValueError("semantic_map.yaml 是符号链接，拒绝读取")
+    if semantic_path.exists() and not semantic_path.is_file():
+        raise ValueError("semantic_map.yaml 不是普通文件")
+    semantic = (load_semantic_map(semantic_path, width, height, resolution, origin)
+                if semantic_path.is_file() else {"frame_id": "map", "zones": []})
     return {
         "name": name,
         "width": width,
@@ -1251,8 +1260,126 @@ def passage_map(value):
         "negate": int(meta.get("negate", 0)),
         "values_b64": base64.b64encode(values).decode("ascii"),
         "profile": (yaml_path.parent / "passage_profile.yaml").is_file(),
+        "semantic": semantic,
         "geometry": passage_geometry_defaults(),
     }
+
+
+def _semantic_number(value, message):
+    if isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(number):
+        raise ValueError(message)
+    return number
+
+
+def _semantic_local(x, y, resolution, origin):
+    ox, oy, yaw = origin
+    dx, dy = x - ox, y - oy
+    c, s = math.cos(yaw), math.sin(yaw)
+    return ((c * dx + s * dy) / resolution, (-s * dx + c * dy) / resolution)
+
+
+def _normalize_semantic_map(value, width, height, resolution, origin):
+    if not isinstance(value, dict):
+        raise ValueError("语义地图必须是对象")
+    frame_id = value.get("frame_id", "map")
+    if not isinstance(frame_id, str) or frame_id.strip() != "map" or len(frame_id) > 128:
+        raise ValueError("语义地图必须使用 map 坐标系")
+    zones = value.get("zones")
+    if not isinstance(zones, list) or len(zones) > 128:
+        raise ValueError("语义地图 zones 必须是最多 128 个区域的列表")
+    normalized, codes = [], set()
+    for index, row in enumerate(zones, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"第 {index} 个语义区格式无效")
+        code, zone_type = row.get("code"), row.get("type", "")
+        if not isinstance(code, str) or not re.fullmatch(r"[\w-]{1,64}", code, re.UNICODE):
+            raise ValueError(f"第 {index} 个语义区 code 无效")
+        if code in codes:
+            raise ValueError(f"语义区 code 重复：{code}")
+        codes.add(code)
+        if not isinstance(zone_type, str) or len(zone_type) > 64:
+            raise ValueError(f"第 {index} 个语义区 type 无效")
+        max_spin = _semantic_number(row.get("max_spin", 5.0), f"第 {index} 个语义区 max_spin 无效")
+        if not 0.0 <= max_spin <= 20.0:
+            raise ValueError(f"第 {index} 个语义区 max_spin 必须在 0–20 rad/s")
+        polygon = row.get("polygon")
+        if not isinstance(polygon, list) or not 3 <= len(polygon) <= 256:
+            raise ValueError(f"第 {index} 个语义区需要 3–256 个多边形顶点")
+        points, local_points = [], []
+        for point in polygon:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                raise ValueError(f"第 {index} 个语义区顶点格式无效")
+            x = _semantic_number(point[0], f"第 {index} 个语义区坐标无效")
+            y = _semantic_number(point[1], f"第 {index} 个语义区坐标无效")
+            u, v = _semantic_local(x, y, resolution, origin)
+            if not (-1e-6 <= u <= width + 1e-6 and -1e-6 <= v <= height + 1e-6):
+                raise ValueError(f"第 {index} 个语义区顶点位于地图外")
+            points.append([x, y])
+            local_points.append((u, v))
+        area = sum(local_points[i][0] * local_points[(i + 1) % len(local_points)][1]
+                   - local_points[(i + 1) % len(local_points)][0] * local_points[i][1]
+                   for i in range(len(local_points)))
+        if abs(area) < 1e-6:
+            raise ValueError(f"第 {index} 个语义区面积为零")
+        normalized.append({"code": code, "type": zone_type, "max_spin": max_spin, "polygon": points})
+    return {"frame_id": "map", "zones": normalized}
+
+
+def load_semantic_map(path, width, height, resolution, origin):
+    if yaml is None:
+        raise ValueError("语义区标注需要 PyYAML，请先安装 python3-yaml")
+    if path.is_symlink():
+        raise ValueError("semantic_map.yaml 是符号链接，拒绝读取")
+    try:
+        value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError("semantic_map.yaml 无法读取") from exc
+    return _normalize_semantic_map(value, width, height, resolution, origin)
+
+
+def save_semantic_map(request):
+    if yaml is None:
+        raise ValueError("语义区标注需要 PyYAML，请先安装 python3-yaml")
+    name, yaml_path = _passage_map_path(request.get("map"))
+    meta = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("地图 YAML 不是对象")
+    image = (yaml_path.parent / clean(meta.get("image"))).resolve()
+    width, height, _ = _read_pgm(image)
+    origin_value = meta.get("origin", [0.0, 0.0, 0.0])
+    if not isinstance(origin_value, (list, tuple)) or len(origin_value) != 3:
+        raise ValueError("地图 origin 无效")
+    origin = [_semantic_number(v, "地图 origin 无效") for v in origin_value]
+    resolution = _semantic_number(meta.get("resolution", 0.0), "地图分辨率无效")
+    if len(origin) != 3 or resolution <= 0:
+        raise ValueError("地图 origin 或分辨率无效")
+    semantic = _normalize_semantic_map(request.get("semantic"), width, height, resolution, origin)
+    target = yaml_path.parent / "semantic_map.yaml"
+    overwrite = request.get("overwrite") is True
+    if target.is_symlink():
+        raise ValueError("已有 semantic_map.yaml 是符号链接，拒绝覆盖")
+    if target.exists() and not overwrite:
+        raise ValueError("已有 semantic_map.yaml，请勾选允许覆盖后再保存")
+    content = yaml.safe_dump(semantic, sort_keys=False, allow_unicode=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            stream.write(content)
+        if target.exists() and not overwrite:
+            raise ValueError("semantic_map.yaml 已由另一个操作创建，请刷新后确认覆盖")
+        os.replace(temporary, target)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+    return {"map": name, "file": _rel_asset(target), "semantic": semantic}
 
 
 def save_passage_profile(request):
@@ -2540,6 +2667,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(passage_map(name))
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
+        if path == "/api/semantic/map":
+            name = (query.get("name") or [""])[0]
+            try:
+                result = passage_map(name)
+                return self.send_json({"name": result["name"], "width": result["width"],
+                                       "height": result["height"], "resolution": result["resolution"],
+                                       "origin": result["origin"], "values_b64": result["values_b64"],
+                                       "negate": result["negate"], "semantic": result["semantic"]})
+            except ValueError as e:
+                return self.send_json({"error": str(e)}, 400)
         if path == '/api/version':
             return self.send_json({'name': 'nav_debug', 'version': VERSION})
         if path == '/nav_debug/web/index.html':
@@ -2592,6 +2729,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/mapping/prior": return self.send_json(build_mapping_prior(c))
             if path == "/api/mapping/save": return self.send_json(save_mapping(c))
             if path == "/api/passage/profile": return self.send_json(save_passage_profile(c))
+            if path == "/api/semantic/map": return self.send_json(save_semantic_map(c))
             if path == "/api/launch/validate": return self.send_json({"valid": True, "command": shell_display(build_command(c))})
             if path == "/api/teleop/start": return self.send_json(start_teleop(c.get("frame", "body")))
             if path == "/api/teleop/speed": return self.send_json(set_teleop_speed(c.get("speed")))

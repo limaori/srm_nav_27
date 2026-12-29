@@ -26,6 +26,7 @@ const tools = [
   ['地图：点云稳定性', 'cloud', 'capture_gimbal_cloud_rotation', '地图'],
   ['地图：代价地图', 'cost', 'diag_costmap', '地图'],
   ['地图：洞位标注', 'passage', '在地图上标注洞中心和通道方向，生成 passage_profile.yaml', '地图'],
+  ['地图：语义区标注', 'semantic', '标注补给区、中央控制区和其他语义区域', '地图'],
   ['地图：先验区分度', 'sc', 'check_sc_separability', '地图'],
   ['系统性能：CPU / 温度 / 内存', 'resources', 'system_monitor', '系统性能'],
   ['系统性能：包信息 / 导出', 'data', '回放时间、话题与诊断样本', '系统性能'],
@@ -1186,6 +1187,7 @@ const passageAnnotator = {
   geometry: null,
   raster: null,
   holes: [],
+  zones: [],
   current: [],
   lastClick: null,
   view: null,
@@ -1489,6 +1491,35 @@ function passageDraw() {
   context.drawImage(passageAnnotator.raster, 0, 0);
   context.restore();
 
+  if (tool === 'semantic') {
+    const zoneColor = (zone) => zone.type === 'forbidden' || zone.code.includes('enemy')
+      ? ['#cf304a', 'rgba(207, 48, 74, 0.22)']
+      : zone.code.includes('central') ? ['#8154c8', 'rgba(129, 84, 200, 0.20)']
+        : ['#16966b', 'rgba(22, 150, 107, 0.18)'];
+    const drawZone = (zone, index, pending = false) => {
+      const [stroke, fill] = zoneColor(zone);
+      passagePolygon(context, zone.polygon, fill, stroke, 2.5, pending ? [7, 5] : []);
+      const centroid = zone.polygon.reduce((sum, point) => [sum[0] + point[0], sum[1] + point[1]], [0, 0])
+        .map((value) => value / zone.polygon.length);
+      const [labelX, labelY] = passageWorldCanvas(centroid);
+      context.font = 'bold 13px system-ui';
+      context.fillStyle = stroke;
+      context.fillText(`${zone.code} · ${zone.max_spin} rad/s`, labelX + 4, labelY - 4);
+      zone.polygon.forEach((point) => passageDot(context, point, stroke, 4));
+      if (pending) passageLine(context, zone.polygon.at(-1), zone.polygon[0], stroke, 1.5, [5, 4]);
+      return index;
+    };
+    passageAnnotator.zones.forEach((zone, index) => drawZone(zone, index));
+    if (passageAnnotator.current.length) {
+      const [stroke] = zoneColor({code: $('semanticCode')?.value || '', type: $('semanticType')?.value || ''});
+      passageAnnotator.current.forEach((point) => passageDot(context, point, stroke, 5));
+      for (let i = 1; i < passageAnnotator.current.length; i++)
+        passageLine(context, passageAnnotator.current[i - 1], passageAnnotator.current[i], stroke, 2, [5, 4]);
+      if (passageAnnotator.current.length >= 2)
+        passageLine(context, passageAnnotator.current.at(-1), passageAnnotator.current[0], stroke, 1.5, [5, 4]);
+    }
+  }
+
   const drawPassage = (hole, index, color = '#0a9960') => {
     const geometry = passageGeometry();
     const theta = passageRadians(hole.angle), dx = Math.cos(theta), dy = Math.sin(theta);
@@ -1517,13 +1548,15 @@ function passageDraw() {
     if (hole.a) passageDot(context, hole.a, '#8b4cc5', 4);
     if (hole.b) passageDot(context, hole.b, '#8b4cc5', 4);
   };
-  passageAnnotator.holes.forEach(drawPassage);
-  const current = passageAnnotator.current;
-  current.forEach((point, index) => passageDot(context, point, ['#ff651d', '#8b4cc5', '#8b4cc5'][index], 6));
-  for (let i = 1; i < current.length; i++) passageLine(context, current[i - 1], current[i], '#8b4cc5', 2, [5, 4]);
-  if (current.length === 3) {
-    const [x, y] = current[0], angle = passageAngle(current[1], current[2]);
-    drawPassage({x, y, angle, a: current[1], b: current[2]}, passageAnnotator.holes.length, '#0a9960');
+  if (tool !== 'semantic') {
+    passageAnnotator.holes.forEach(drawPassage);
+    const current = passageAnnotator.current;
+    current.forEach((point, index) => passageDot(context, point, ['#ff651d', '#8b4cc5', '#8b4cc5'][index], 6));
+    for (let i = 1; i < current.length; i++) passageLine(context, current[i - 1], current[i], '#8b4cc5', 2, [5, 4]);
+    if (current.length === 3) {
+      const [x, y] = current[0], angle = passageAngle(current[1], current[2]);
+      drawPassage({x, y, angle, a: current[1], b: current[2]}, passageAnnotator.holes.length, '#0a9960');
+    }
   }
   const click = passageAnnotator.lastClick;
   if (click) {
@@ -1554,6 +1587,13 @@ function passageStatus() {
   const status = $('passageStatus');
   if (!status) return;
   let message;
+  if (tool === 'semantic') {
+    if (!passageAnnotator.map) message = '请选择地图';
+    else if (passageAnnotator.current.length < 3) message = `点击多边形顶点（当前 ${passageAnnotator.current.length} 点，至少需要 3 点）`;
+    else message = '区域轮廓已达到可保存条件，可继续加点或完成区域';
+    status.textContent = message;
+    return;
+  }
   if (!passageAnnotator.map) message = '请选择地图';
   else if (passageAnnotator.current.length === 0) message = '请点击洞中心（橙色 C 点）';
   else if (passageAnnotator.current.length === 1) message = '请沿通道中心线点击方向点 A';
@@ -1621,12 +1661,15 @@ async function passageLoadMap(name) {
     passageAnnotator.raster = passageMakeRaster(map);
     passageAnnotator.current = [];
     passageAnnotator.holes = [];
+    passageAnnotator.zones = Array.isArray(map.semantic?.zones) ? map.semantic.zones : [];
     passageAnnotator.lastClick = null;
     passageResetView();
     passageRenderRows();
     passageStatus();
     const existing = $('passageExisting');
-    if (existing) existing.textContent = map.profile ? '该地图已有 passage_profile.yaml，保存时需勾选覆盖。' : '';
+    if (existing) existing.textContent = tool === 'semantic'
+      ? (passageAnnotator.zones.length ? `已加载 ${passageAnnotator.zones.length} 个语义区，保存时需勾选覆盖。` : '')
+      : (map.profile ? '该地图已有 passage_profile.yaml，保存时需勾选覆盖。' : '');
   } catch (error) {
     passageAnnotator.map = null;
     passageAnnotator.raster = null;
@@ -1640,7 +1683,8 @@ async function passageLoadMaps(select) {
     if (!select.isConnected) return;
     passageAnnotator.maps = result.maps || [];
     select.replaceChildren(...passageAnnotator.maps.map((entry) =>
-      new Option(entry.name + (entry.profile ? ' · 已有标注' : ''), entry.name)));
+      new Option(entry.name + (tool === 'semantic' && entry.semantic ? ' · 已有语义区' :
+        tool !== 'semantic' && entry.profile ? ' · 已有洞位' : ''), entry.name)));
     if (!passageAnnotator.maps.length) {
       select.add(new Option('没有可用的本地地图', ''));
       $('passageStatus').textContent = '请先在调试台保存一张二维地图';
@@ -1707,40 +1751,7 @@ function passagePage() {
     passageRenderRows();
     passageDraw();
   };
-  canvasEl.onwheel = (event) => {
-    if (!passageAnnotator.view) return;
-    event.preventDefault();
-    const [px, py] = passageCanvasPoint(event);
-    const before = passageCanvasMapWorld(px, py);
-    passageAnnotator.view.scale = Math.max(0.2, Math.min(900, passageAnnotator.view.scale * (event.deltaY < 0 ? 1.18 : 1 / 1.18)));
-    const after = passageCanvasMapWorld(px, py);
-    passageAnnotator.view.cx += before[0] - after[0];
-    passageAnnotator.view.cy += before[1] - after[1];
-    passageDraw();
-  };
-  canvasEl.onpointerdown = (event) => {
-    if (!passageAnnotator.view) return;
-    passageAnnotator.drag = [event.clientX, event.clientY, passageAnnotator.view.cx, passageAnnotator.view.cy];
-    passageAnnotator.moved = false;
-    canvasEl.setPointerCapture(event.pointerId);
-  };
-  canvasEl.onpointermove = (event) => {
-    if (!passageAnnotator.drag) return;
-    const dx = event.clientX - passageAnnotator.drag[0], dy = event.clientY - passageAnnotator.drag[1];
-    if (Math.hypot(dx, dy) > 3) passageAnnotator.moved = true;
-    if (!passageAnnotator.moved) return;
-    passageAnnotator.view.cx = passageAnnotator.drag[2] - dx / passageAnnotator.view.scale;
-    passageAnnotator.view.cy = passageAnnotator.drag[3] + dy / passageAnnotator.view.scale;
-    passageDraw();
-  };
-  canvasEl.onpointerup = (event) => {
-    if (passageAnnotator.drag && !passageAnnotator.moved) {
-      const [px, py] = passageCanvasPoint(event);
-      passageCapture(px, py);
-    }
-    passageAnnotator.drag = null;
-  };
-  canvasEl.onpointercancel = () => { passageAnnotator.drag = null; };
+  installPassageCanvasInteractions(canvasEl, passageCapture);
   $('passagePreview').onclick = () => {
     const link = document.createElement('a');
     link.download = `${passageAnnotator.map?.name || 'map'}_passage_preview.png`;
@@ -1775,6 +1786,190 @@ function passagePage() {
   passageLoadMaps(select);
 }
 
+function installPassageCanvasInteractions(canvasEl, capture) {
+  canvasEl.onwheel = (event) => {
+    if (!passageAnnotator.view) return;
+    event.preventDefault();
+    const [px, py] = passageCanvasPoint(event);
+    const before = passageCanvasMapWorld(px, py);
+    passageAnnotator.view.scale = Math.max(0.2, Math.min(900, passageAnnotator.view.scale * (event.deltaY < 0 ? 1.18 : 1 / 1.18)));
+    const after = passageCanvasMapWorld(px, py);
+    passageAnnotator.view.cx += before[0] - after[0];
+    passageAnnotator.view.cy += before[1] - after[1];
+    passageDraw();
+  };
+  canvasEl.onpointerdown = (event) => {
+    if (!passageAnnotator.view) return;
+    passageAnnotator.drag = [event.clientX, event.clientY, passageAnnotator.view.cx, passageAnnotator.view.cy];
+    passageAnnotator.moved = false;
+    canvasEl.setPointerCapture(event.pointerId);
+  };
+  canvasEl.onpointermove = (event) => {
+    if (!passageAnnotator.drag) return;
+    const dx = event.clientX - passageAnnotator.drag[0], dy = event.clientY - passageAnnotator.drag[1];
+    if (Math.hypot(dx, dy) > 3) passageAnnotator.moved = true;
+    if (!passageAnnotator.moved) return;
+    passageAnnotator.view.cx = passageAnnotator.drag[2] - dx / passageAnnotator.view.scale;
+    passageAnnotator.view.cy = passageAnnotator.drag[3] + dy / passageAnnotator.view.scale;
+    passageDraw();
+  };
+  canvasEl.onpointerup = (event) => {
+    if (passageAnnotator.drag && !passageAnnotator.moved) {
+      const [px, py] = passageCanvasPoint(event);
+      capture(px, py);
+    }
+    passageAnnotator.drag = null;
+  };
+  canvasEl.onpointercancel = () => { passageAnnotator.drag = null; };
+}
+
+function semanticRenderRows() {
+  const host = $('semanticZones');
+  if (!host) return;
+  host.innerHTML = passageAnnotator.zones.length
+    ? passageAnnotator.zones.map((zone, index) =>
+      `<div class="passageHoleRow"><b>${esc(zone.code)}</b><span>${esc(zone.type)} · ${zone.polygon.length} 点 · ${zone.max_spin} rad/s</span><button class="plain" data-semantic-remove="${index}">删除</button></div>`).join('')
+    : '<div class="empty">还没有已完成的语义区</div>';
+}
+
+function semanticCapture(px, py) {
+  if (!passageAnnotator.map) return;
+  const [u, v] = passageCanvasMapLocal(px, py);
+  if (u < 0 || v < 0 || u > passageAnnotator.map.width || v > passageAnnotator.map.height) {
+    $('passageStatus').textContent = '点击点在地图范围外，请重新点击';
+    return;
+  }
+  const epsilon = 1e-6;
+  const cu = Math.min(passageAnnotator.map.width - epsilon, Math.max(0, u));
+  const cv = Math.min(passageAnnotator.map.height - epsilon, Math.max(0, v));
+  passageAnnotator.current.push(passageMapCellToWorld(cu, cv));
+  passageStatus();
+  passageDraw();
+}
+
+function semanticPage() {
+  add(`<div class="passageTool">
+    <p class="note">在地图上逐点圈出语义区，保存到地图目录的 semantic_map.yaml。敌方补给区使用“敌方补给区（禁行）”，启动时会从导航用地图副本中栅格化禁行区，原始地图保持不变。此工具不代填未实测的 UL 区域坐标。</p>
+    <div class="passageControls flex">
+      <label>地图 <select id="passageMapSelect"></select></label>
+      <button class="outline" id="passageReload">刷新地图</button>
+      <button class="outline" id="passageFit">全图</button>
+      <button class="outline" id="passageUndo">撤销顶点</button>
+      <button class="outline" id="semanticFinish">完成当前区域</button>
+      <button class="outline" id="passageReset">清空未完成区域</button>
+      <button class="outline" id="semanticClearZones">清空所有区域</button>
+    </div>
+    <div class="passageControls flex semanticFields">
+      <label>区域类型 <select id="semanticPreset">
+        <option value="friendly_supply_zone">我方补给区</option>
+        <option value="enemy_supply_zone">敌方补给区（禁行）</option>
+        <option value="central_control_zone">中央控制区</option>
+        <option value="custom">自定义语义区</option>
+      </select></label>
+      <label>code <input id="semanticCode" value="friendly_supply_zone" maxlength="64"></label>
+      <label>type <input id="semanticType" value="supply" maxlength="64"></label>
+      <label>最大自转 rad/s <input id="semanticSpin" type="number" min="0" max="20" step="0.1" value="5"></label>
+    </div>
+    <div id="passageExisting" class="fieldHint"></div>
+    <div class="passageLegend" aria-label="语义区图例">
+      <span><i class="semanticLegendBox friendly"></i>我方补给区</span>
+      <span><i class="semanticLegendBox enemy"></i>禁行区</span>
+      <span><i class="semanticLegendBox central"></i>中央控制区</span>
+    </div>
+    <canvas id="passageCanvas" class="passageCanvas" aria-label="语义区标注地图"></canvas>
+    <div id="passageStatus" class="passageStatus" role="status">正在读取地图…</div>
+    <div id="semanticZones" class="passageHoles"></div>
+    <div class="passageActions flex">
+      <label class="passageOverwrite"><input type="checkbox" id="passageOverwrite"> 允许覆盖已有 semantic_map.yaml</label>
+      <button class="primary" id="semanticSave">写入 semantic_map.yaml</button>
+    </div>
+  </div>`);
+  const canvasEl = $('passageCanvas'), select = $('passageMapSelect');
+  const preset = $('semanticPreset'), code = $('semanticCode'), type = $('semanticType'), spin = $('semanticSpin');
+  const presets = {
+    friendly_supply_zone: ['friendly_supply_zone', 'supply', '5'],
+    enemy_supply_zone: ['enemy_supply_zone', 'forbidden', '0'],
+    central_control_zone: ['central_control_zone', 'central_control', '8'],
+    custom: ['custom_zone', 'custom', '5'],
+  };
+  const updatePreset = () => {
+    const [c, t, s] = presets[preset.value];
+    code.value = c; type.value = t; spin.value = s;
+    passageDraw();
+  };
+  preset.onchange = updatePreset;
+  semanticRenderRows();
+  passageStatus();
+  $('passageReload').onclick = () => passageLoadMaps(select);
+  select.onchange = () => passageLoadMap(select.value);
+  $('passageFit').onclick = passageResetView;
+  $('passageReset').onclick = () => {
+    passageAnnotator.current = [];
+    passageStatus();
+    passageDraw();
+  };
+  $('semanticClearZones').onclick = () => {
+    passageAnnotator.zones = [];
+    semanticRenderRows();
+    passageStatus();
+    passageDraw();
+  };
+  $('passageUndo').onclick = () => {
+    passageAnnotator.current.pop();
+    passageStatus();
+    passageDraw();
+  };
+  $('semanticFinish').onclick = () => {
+    if (passageAnnotator.current.length < 3) {
+      $('passageStatus').textContent = '一个语义区至少需要 3 个顶点';
+      return;
+    }
+    passageAnnotator.zones.push({
+      code: code.value.trim(), type: type.value.trim(), max_spin: Number(spin.value),
+      polygon: passageAnnotator.current.slice(),
+    });
+    passageAnnotator.current = [];
+    semanticRenderRows();
+    passageStatus();
+    passageDraw();
+  };
+  $('semanticZones').onclick = (event) => {
+    const button = event.target.closest('[data-semantic-remove]');
+    if (!button) return;
+    passageAnnotator.zones.splice(Number(button.dataset.semanticRemove), 1);
+    semanticRenderRows();
+    passageDraw();
+  };
+  [code, type, spin].forEach((input) => input.addEventListener('input', passageDraw));
+  installPassageCanvasInteractions(canvasEl, semanticCapture);
+  $('semanticSave').onclick = async () => {
+    if (!passageAnnotator.map || passageAnnotator.current.length) {
+      $('passageStatus').textContent = passageAnnotator.current.length
+        ? '请先完成或清除尚未闭合的区域' : '请先选择一张地图';
+      return;
+    }
+    const button = $('semanticSave');
+    button.disabled = true;
+    try {
+      const result = await apiJson('/api/semantic/map', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({map: passageAnnotator.map.name, overwrite: $('passageOverwrite').checked,
+          semantic: {frame_id: 'map', zones: passageAnnotator.zones}}),
+      });
+      passageAnnotator.zones = result.semantic.zones;
+      $('passageStatus').textContent = `已写入 ${result.file}，敌方补给区禁行设置将在下次启动导航时生效。`;
+      $('passageExisting').textContent = '该地图已有 semantic_map.yaml。再次保存需要勾选覆盖。';
+      semanticRenderRows();
+      passageDraw();
+    } catch (error) {
+      $('passageStatus').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  passageLoadMaps(select);
+}
+
 function renderTool(id) {
   tool = id;
   all('[data-tool]').forEach((b) => {
@@ -1788,6 +1983,8 @@ function renderTool(id) {
   $('back').onclick = () => setPage('desk');
   if (id === 'passage') {
     passagePage();
+  } else if (id === 'semantic') {
+    semanticPage();
   } else if (id === 'speed') {
     const keys = speedKeys();
     if (!keys.length && !d.avoidance?.length) return add(blank('该包没有可用速度话题'));

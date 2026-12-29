@@ -66,6 +66,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -104,6 +105,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
         sys.path.insert(0, _dir)
 
 from srm_passage import (  # noqa: E402
+    apply_semantic_forbidden_zones,
     block_low_passages,
     calibrated_profile,
     configure_passage_goal_recovery,
@@ -408,9 +410,18 @@ def _resolve_passage_rotation(context):
             SetLaunchConfiguration("passage_rotation_enabled", "False"),
             SetLaunchConfiguration("selected_spin_topic", upstream),
         ]
+    map_file = settings.get("map", "")
+    if map_file:
+        blocked = apply_semantic_forbidden_zones(map_file)
+        if blocked != str(Path(map_file).resolve()):
+            map_action = [SetLaunchConfiguration("map", blocked)]
+        else:
+            map_action = []
+    else:
+        map_action = []
     if enabled and (not _as_bool(settings["use_chassis_mux"]) or not upstream):
         raise ValueError("实车过洞需要底盘 mux 和独立自转话题")
-    return [
+    return map_action + [
         SetLaunchConfiguration("passage_rotation_enabled", str(enabled)),
         SetLaunchConfiguration("selected_spin_topic", "passage/rotation_cmd" if enabled else upstream),
     ]

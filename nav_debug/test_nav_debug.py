@@ -716,6 +716,77 @@ class MappingSaveTests(unittest.TestCase):
         self.assertFalse((self.maps / 'pcd/老哨兵_01.pcd').exists())
 
 
+class SemanticMapApiTests(unittest.TestCase):
+    def setUp(self):
+        from PIL import Image
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.maps = self.root / 'maps'
+        self.map_dir = self.maps / 'arena'
+        self.map_dir.mkdir(parents=True)
+        self.map_yaml = self.map_dir / 'arena.yaml'
+        self.map_yaml.write_text(server.yaml.safe_dump({
+            'image': 'arena.pgm', 'resolution': 0.25,
+            'origin': [3.0, -1.5, math.pi / 3], 'negate': 0,
+        }), encoding='utf-8')
+        Image.new('L', (32, 24), 254).save(self.map_dir / 'arena.pgm')
+        self.map = {'frame_id': 'map', 'zones': [{
+            'code': 'enemy_supply_zone', 'type': 'forbidden', 'max_spin': 0,
+            'polygon': [self._world(3, 4), self._world(10, 4),
+                        self._world(10, 12), self._world(3, 12)],
+        }]}
+        patcher = patch.object(server, 'MAP_ROOT', self.maps)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _world(u, v):
+        resolution, (ox, oy, yaw) = 0.25, (3.0, -1.5, math.pi / 3)
+        return [ox + resolution * (math.cos(yaw) * u - math.sin(yaw) * v),
+                oy + resolution * (math.sin(yaw) * u + math.cos(yaw) * v)]
+
+    def test_round_trip_rotated_map_and_empty_clear(self):
+        result = server.save_semantic_map({'map': 'arena', 'semantic': self.map})
+        self.assertEqual(result['semantic'], self.map)
+        with patch.object(server, 'passage_geometry_defaults', return_value={}):
+            loaded = server.passage_map('arena')['semantic']
+        self.assertEqual(loaded['zones'][0]['code'], 'enemy_supply_zone')
+        with self.assertRaisesRegex(ValueError, '勾选允许覆盖'):
+            server.save_semantic_map({'map': 'arena', 'semantic': {'zones': []}})
+        cleared = server.save_semantic_map({
+            'map': 'arena', 'overwrite': True, 'semantic': {'frame_id': 'map', 'zones': []}})
+        self.assertEqual(cleared['semantic']['zones'], [])
+        with patch.object(server, 'passage_geometry_defaults', return_value={}):
+            self.assertEqual(server.passage_map('arena')['semantic']['zones'], [])
+
+    def test_rejects_duplicate_code_and_outside_vertex_without_writing(self):
+        duplicate = {'frame_id': 'map', 'zones': [self.map['zones'][0], self.map['zones'][0]]}
+        with self.assertRaisesRegex(ValueError, '重复'):
+            server.save_semantic_map({'map': 'arena', 'semantic': duplicate})
+        outside = {'frame_id': 'map', 'zones': [{
+            **self.map['zones'][0], 'polygon': [self._world(40, 4), self._world(10, 4),
+                                                  self._world(10, 12)],
+        }]}
+        with self.assertRaisesRegex(ValueError, '地图外'):
+            server.save_semantic_map({'map': 'arena', 'semantic': outside})
+        self.assertFalse((self.map_dir / 'semantic_map.yaml').exists())
+
+    def test_rejects_semantic_sidecar_symlink(self):
+        target = self.root / 'outside.yaml'
+        target.write_text(server.yaml.safe_dump({'frame_id': 'map', 'zones': []}), encoding='utf-8')
+        (self.map_dir / 'semantic_map.yaml').symlink_to(target)
+        with self.assertRaisesRegex(ValueError, '符号链接'):
+            server.passage_map('arena')
+
+    def test_rejects_non_map_frame_at_save_time(self):
+        with self.assertRaisesRegex(ValueError, 'map 坐标系'):
+            server.save_semantic_map({'map': 'arena', 'semantic': {
+                'frame_id': 'odom', 'zones': [],
+            }})
+
+
 class WaypointTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

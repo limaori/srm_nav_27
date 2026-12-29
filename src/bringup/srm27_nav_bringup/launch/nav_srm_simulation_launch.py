@@ -147,8 +147,10 @@ def _resolve_simulation_scene(context):
     if _as_bool(settings.get("block_passages", "False")):
         scene.pop("passage_model", None)
     has_passages = not slam and bool(scene.get("passage_model"))
-    if not slam and not has_passages and selected.scene.data.get("passage_model") and selected.map_file:
-        values["map"] = _block_low_passages(selected.map_file, selected.scene.data["passage_model"])
+    if not slam and selected.map_file:
+        blocked_passages = (
+            selected.scene.data.get("passage_model", []) if not has_passages else [])
+        values["map"] = _block_low_passages(selected.map_file, blocked_passages)
     if has_passages and not settings["mux_spin_topic"]:
         raise ValueError("狗洞地图需要 rotation_cmd 输入以仲裁底盘航向")
     values["passage_rotation_enabled"] = str(has_passages)

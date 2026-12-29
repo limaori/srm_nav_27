@@ -63,6 +63,7 @@ if(BUILD_TESTING)
 
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_passage_spin_guard test/test_passage_spin_guard.py)
+  ament_add_pytest_test(test_semantic_map test/test_semantic_map.py)
 endif()
 
 ament_auto_package(USE_SCOPED_HEADER_INSTALL_DIR)
