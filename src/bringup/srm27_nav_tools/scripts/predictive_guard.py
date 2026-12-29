@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass
 import math
+from time import perf_counter
 
 import numpy as np
 
@@ -20,6 +21,10 @@ _STOP = 10
 # braking robot. Do not let it compete in ordinary progress scoring.
 _ESCAPE = np.deg2rad([110, -110, 135, -135, 165, -165, 180])
 _RINGS = np.vstack((_RINGS, np.column_stack((np.cos(_ESCAPE), np.sin(_ESCAPE)))))
+_STRAIGHT = np.arange(len(_RINGS)) <= _STOP
+_SEGMENT = np.arange(len(TIMES)-1)[:, None]
+
+
 @dataclass
 class MotionFilter:
     """Shared x/y constant-velocity Kalman covariance, one state per track id."""
@@ -45,25 +50,35 @@ class MotionFilter:
         self.stamp = track.stamp
 
 
-def swept(paths, obstacles, radii):
+def swept(paths, obstacles, radii, *, contact=True):
     """Minimum signed gap per segment and nominal first linear contact per object.
 
     paths: candidate x sample x xy, obstacles: sample x object x xy.
     Each segment uses the larger endpoint radius, including uncertainty.
     """
-    relative = paths[:, :, None, :] - obstacles
-    delta = np.diff(relative, axis=1)
-    point = relative[:, :-1]
-    a = np.einsum('...i,...i->...', delta, delta)
-    b = np.einsum('...i,...i->...', point, delta)
-    c = np.einsum('...i,...i->...', point, point)
-    radius = np.maximum(radii[:-1], radii[1:])
-    u = np.clip(-b / np.maximum(a, 1.e-15), 0., 1.)
-    gap = np.sqrt(np.maximum(0., c + u * (2*b + a*u))) - radius
+    # Work on planar components so the temporaries are scalar arrays.
+    # Broadcasting one stationary sample also covers the blind-stop branch.
+    x = paths[:, :, None, 0] - obstacles[..., 0]
+    y = paths[:, :, None, 1] - obstacles[..., 1]
+    dx, dy = np.diff(x, axis=1), np.diff(y, axis=1)
+    x, y = x[:, :-1], y[:, :-1]
+    a = dx*dx + dy*dy
+    b = x*dx + y*dy
+    c = x*x + y*y
+    radius = np.maximum(radii[:-1], radii[1:]) if radii.ndim == 2 else radii
+    u = -b / np.maximum(a, 1.e-15)
+    np.clip(u, 0., 1., out=u)
+    gap = c + u * (2*b + a*u)
+    np.maximum(gap, 0., out=gap)
+    np.sqrt(gap, out=gap)
+    gap -= radius
+    if not contact:
+        return gap, None
     # Only nominal timing is needed for the dashboard.
     start = c[0] - radius**2
     root = (-b[0] - np.sqrt(np.maximum(0., b[0]**2 - a[0] * start))) / np.maximum(a[0], 1.e-15)
-    times = (np.arange(len(root))[:, None] + np.where(start <= 0., 0., np.clip(root, 0., 1.))) * STEP
+    indices = _SEGMENT[:len(root)] if len(root) <= len(_SEGMENT) else np.arange(len(root))[:, None]
+    times = (indices + np.where(start <= 0., 0., np.clip(root, 0., 1.))) * STEP
     return gap, np.where(gap[0] <= 0., times, np.inf).min(axis=0)
 
 
@@ -284,6 +299,8 @@ class PredictiveGuard:
                   if (tr.stamp == scan_stamp or tr.uid in sources or
                       (tr.hits >= 3 and 0. <= scan_stamp - tr.stamp < .25))
                   and -.05 <= now-tr.stamp < .55 and np.linalg.norm(tr.centre-position) < 5.8]
+        info.update(tracks=len(tracks), nearby=len(nearby), rollouts=0,
+                    prediction_points=0 if self.prediction is None else len(self.prediction))
         if speed < .03:
             selected = command
             self.release()
@@ -310,16 +327,21 @@ class PredictiveGuard:
 
     def select(self, command, speed, position, tracks, field, now, velocity, previous, yielding,
                info, goal, tolerance, scan):
+        started = perf_counter()
         direction = command / speed
         normal = np.array([-direction[1], direction[0]])
         candidates = _RINGS @ np.stack((command, normal*speed))
         candidates[0] = command
-        future, radii, confidence, speeds = self.obstacles(tracks, position, now)
         measured = np.array([tr.centre for tr in tracks]) - position
         paths, stopping, stopped_at = travel(candidates, velocity, self.delay, self.brake,
                                              self.reaction, previous, self.accel)
         ref = reference(self.prediction, self.prediction_stamp, now, position, self.dt, paths[0])
-        info['mpc'] = ref is not None
+        rolled = perf_counter()
+        future, radii, confidence, speeds = self.obstacles(tracks, position, now)
+        predicted = perf_counter()
+        info.update(mpc=ref is not None, rollouts=len(paths), rollout_ms=(rolled-started)*1000.,
+                    predict_ms=(predicted-rolled)*1000., map_cells=int(field.distance.size),
+                    trajectory_points=len(TIMES))
         # The actual MPC bend and the straight command are separate hypotheses.
         # A turn can add risk but never cancel a command-space collision.
         gap, ttc = swept(paths, future, radii)
@@ -341,48 +363,36 @@ class PredictiveGuard:
         horizon = max(.80, stopped_at.max(),
                       self.delay + self.reaction + max(speed, np.linalg.norm(velocity))/self.brake)
         steps = int(math.ceil(horizon / STEP))
+        info['blind'] = int(blind.sum())
         if steps >= len(TIMES):
             info['reason'] = 'horizon'
             return candidates[_STOP]
         # The first 300 ms retain a measured-footprint check even when a
         # reliable vehicle is leaving. Through occlusion it extends to the
         # whole braking horizon, with extra space for a possible reversal.
-        observed_gap, _ = swept(paths[:, :7], np.broadcast_to(measured, (7, len(tracks), 2)),
-                               np.full((7, len(tracks)), max(.74, self.radius+.275+.035)))
+        observed_gap, _ = swept(paths[:, :7], measured, np.asarray(max(.74, self.radius+.275+.035)),
+                                contact=False)
         short = observed_gap.min(axis=(1, 2))
-        if blind.any():
+        has_blind = blind.any()
+        if has_blind:
             stale = measured[blind]
             size = .18 + self.radius + .275 + .25*(1.-confidence[blind])
-            size = np.broadcast_to(size, (steps+1, len(stale)))
-            stationary = np.broadcast_to(stale, (steps+1, len(stale), 2))
-            unseen, _ = swept(paths[:, :steps+1], stationary, size)
+            unseen, _ = swept(paths[:, :steps+1], stale, size, contact=False)
             short = np.minimum(short, unseen.min(axis=(1, 2)))
         end = int(math.ceil(stopped_at.max() / STEP))
-        stop_gap, _ = swept(stopping[:, :end+1], future[:end+1], radii[:end+1])
-        if blind.any():
-            unseen_stop, _ = swept(stopping[:, :end+1], stationary[:end+1], size[:end+1])
+        stop_gap, _ = swept(stopping[:, :end+1], future[:end+1], radii[:end+1], contact=False)
+        if has_blind:
+            unseen_stop, _ = swept(stopping[:, :end+1], stale, size, contact=False)
             stop_gap[:, :, blind] = np.minimum(stop_gap[:, :, blind], unseen_stop)
         # A car crossing after the robot has already stopped is evaluated
         # by the moving branch, not used to reject an otherwise safe escape.
         braking = np.where(TIMES[None, :end] < stopped_at[:, None],
                            stop_gap.min(axis=2), np.inf).min(axis=1)
-        dynamic = np.minimum(short, gap[:, :steps].min(axis=(1, 2)))
         risk = gap.min(axis=2)
+        dynamic = np.minimum(short, risk[:, :steps].min(axis=1))
         far = np.maximum(0., .06 - risk[:, steps:]).max(axis=1, initial=0.)
-        samples = paths[:, 1:17]
-        # A full reachable lane can veto an entire crossing even after
-        # a car has passed. Reserve that cost for uncertain manoeuvres.
-        trend = np.zeros(len(paths))
-        for tr, centre, v, conf in zip(tracks, measured, speeds, confidence):
-            if tr.axis is not None and tr.cruise >= 1.5:
-                weight = max(.16, 1.-conf, min(1., 2.*(tr.cruise-np.linalg.norm(v))))
-                trend = np.maximum(trend, weight*turn_risk(samples, [tr], [centre], now))
-        if yielding:
-            # The UL detour includes rapid reversals. A bounded additional
-            # preference must not outweigh all forward progress indefinitely.
-            lane = crossing_cost(samples, tracks, measured, now)
-            lane += meeting_cost(samples, candidates, self.previous, tracks, measured, now, field, position)
-            trend += .42 * np.tanh(lane/5.)
+        swept_at = perf_counter()
+        info['sweep_ms'] = (swept_at-predicted)*1000.
         safe = np.minimum(dynamic, braking)
         info['brake_gap'] = float(braking[0])
         terminal = self.parking_gap(tracks, position, stopping, goal, tolerance)
@@ -393,11 +403,34 @@ class PredictiveGuard:
             if np.isfinite(parking[0]):
                 info['parking_gap'] = float(parking[0])
             safe = np.minimum(safe, parking)
+        parked = perf_counter()
+        info['parking_ms'] = (parked-swept_at)*1000.
         current = float(field.clearance(position))
+        info['static_ms'] = (perf_counter()-parked)*1000.
         if current <= 0.:
             info['reason'] = 'map'
             return candidates[_STOP]
         parking_active = parking is not None and (blocked or np.any(parking < .08))
+        # Soft preferences cannot alter an all-infeasible emergency escape.
+        ranked = perf_counter()
+        if (safe >= 0.).any():
+            samples = paths[:, 1:17]
+            # A full reachable lane can veto an entire crossing even after
+            # a car has passed. Reserve that cost for uncertain manoeuvres.
+            trend = np.zeros(len(paths))
+            for tr, centre, v, conf in zip(tracks, measured, speeds, confidence):
+                if tr.axis is not None and tr.cruise >= 1.5:
+                    weight = max(.16, 1.-conf, min(1., 2.*(tr.cruise-np.linalg.norm(v))))
+                    trend = np.maximum(trend, weight*turn_risk(samples, [tr], [centre], now))
+            if yielding:
+                # The UL detour includes rapid reversals. A bounded additional
+                # preference must not outweigh all forward progress indefinitely.
+                lane = crossing_cost(samples, tracks, measured, now)
+                lane += meeting_cost(samples, candidates, self.previous, tracks, measured, now, field, position)
+                trend += .42 * np.tanh(lane/5.)
+        else:
+            trend = np.zeros(len(paths))
+        info['preference_ms'] = (perf_counter()-ranked)*1000.
         if not parking_active and safe[0] >= 0. and trend[0] < .10 and far[0] == 0.:
             # Leave the controller's already checked cornering line alone.
             info['selected_gap'] = float(safe[0])
@@ -405,14 +438,16 @@ class PredictiveGuard:
 
         # Every intervention must fit through the static brake corridor.
         # Include the first 300 ms of a sidestep in case the replan is late.
+        checking = perf_counter()
         wall = wall_clearance(field, position, stopping[:, :end+1])
         wall = np.minimum(wall, wall_clearance(field, position, paths[:, :7]))
         required = self.clearance + field.resolution * (math.sqrt(.5) + .25)
         wall_ok = (wall > 0.) & (wall >= min(required, current))
+        info['static_ms'] += (perf_counter()-checking)*1000.
         valid = (safe >= 0.) & wall_ok
         progress = candidates @ direction
         lateral = candidates @ normal
-        straight = np.arange(len(candidates)) <= _STOP
+        straight = _STRAIGHT
         cost = 2.1*(speed-progress) + .65*np.abs(lateral)
         cost += .28*np.linalg.norm(candidates-self.previous, axis=1)
         cost += 1.4*trend + 2.*far + 2.*np.maximum(0., .10-safe)
@@ -496,5 +531,6 @@ class PredictiveGuard:
             j = int(np.argmin(np.where(escape, exposure, np.inf)))
             if escape[j] and exposure[j] + .025 < exposure[i]:
                 i = j
-        info.update(selected_gap=float(safe[i]), wall=float(wall[i]), candidates=int(valid.sum()))
+        info.update(selected_gap=float(safe[i]), wall=float(wall[i]), candidates=int(valid.sum()),
+                    selected_index=i, stop_gap=float(safe[_STOP]), wall_candidates=int(wall_ok.sum()))
         return candidates[i]

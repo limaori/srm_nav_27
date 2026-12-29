@@ -319,3 +319,21 @@ def test_capture_replay_only_pairs_complete_streams(tmp_path):
     stream.write_text(''.join(json.dumps(row)+'\n' for row in rows[:-1]))
     with pytest.raises(ValueError, match='unpaired'):
         replay(stream)
+
+
+def test_stationary_shortcut_preserves_all_swept_gaps():
+    rng = np.random.default_rng(2700)
+    paths = rng.normal(size=(60, 31, 2))
+    centres = rng.normal(size=(9, 2))
+    for radii in (np.asarray(.84), rng.uniform(.7, 1.2, len(centres))):
+        gap, contact = swept(paths, centres, radii, contact=False)
+        full, _ = swept(paths, np.broadcast_to(centres, (31, 9, 2)), np.broadcast_to(radii, (31, 9)))
+        assert contact is None
+        np.testing.assert_array_equal(gap, full)
+
+
+def test_diagnostics_have_input_sizes_and_finite_stage_times():
+    _, info = pick(car(2., -2., 0., 2.), car(3., uid=2, hits=1), yielding=True)
+    assert (info['nearby'], info['blind'], info['rollouts'], info['trajectory_points']) == (2, 1, 60, 31)
+    for field in ('rollout_ms', 'predict_ms', 'sweep_ms', 'static_ms', 'preference_ms', 'parking_ms'):
+        assert math.isfinite(info[field]) and info[field] >= 0.

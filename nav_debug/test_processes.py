@@ -77,3 +77,29 @@ def test_offline_profile_omits_seed_and_distinguishes_deadline_from_elapsed_time
     assert result['avoidance']['reasons']['deadline'] == 1
     assert len(result['avoidance']['slow_or_deadline']) == 2
     assert result['avoidance']['slow_or_deadline'][1]['output'] == 0
+
+
+def test_round_trip_uses_sim_seconds_and_excludes_hold_and_missing_intervals():
+    from profile_recording import profile, round_trip
+
+    def state(t, mode='control', **kwargs):
+        return [t, dict(tree='rmul_2027', mode=mode, game_progress=4, **kwargs)]
+
+    data = dict(decision=[state(0), state(400, rfid_center=True), state(800, 'recover'),
+                          state(1000, 'recover', rfid_supply=True), state(1300, hp=380),
+                          state(1800, rfid_center=True)],
+                truth=[[t, 1., 1., 0, '', [], 0, 10.+t/1000] for t in range(0, 1900, 100)],
+                avoidance=[[t, dict(input=1., output=0., t=10.+t/1000, reason='emergency',
+                                    scan_t=t//200, tracking_ms=.2)] for t in range(0, 1900, 100)],
+                events=[[300, '动态车接触'], [1900, '动态车接触']])
+    stats = profile(data)
+    trip = stats['round_trip']
+    assert trip['complete'] and trip['contacts'] == 1
+    assert trip['stop_count'] == 2 and trip['stopped_s'] == .9
+    assert trip['command_stop_s'] == 1.1
+    assert stats['avoidance']['scans']['tracking_ms']['n'] == 10
+    del data['truth'][14:17]
+    assert round_trip(data)['missing_s'] == .4
+    data['truth'][-1][-1] = 0.
+    assert 'error' in round_trip(data)
+    assert not round_trip({}) and not round_trip({'truth': [[1, 2]]})

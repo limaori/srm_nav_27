@@ -108,6 +108,7 @@ class CloudAvoidance(Node):
         self.velocity = np.zeros(2)
         self.previous = np.zeros(2)
         self.scan_stamp = self.pose_stamp = -math.inf
+        self.scan_stats = {}
         self.committed = False
         self.output = self.create_publisher(Twist, 'output', 1)
         self.status = self.create_publisher(String, 'avoidance/status', 1)
@@ -143,6 +144,7 @@ class CloudAvoidance(Node):
         self.sources = {}
         self.position = None
         self.scan_stamp = self.pose_stamp = -math.inf
+        self.scan_stats = {}
         self.previous = np.zeros(2)
 
     def on_plan(self, msg):
@@ -262,11 +264,16 @@ class CloudAvoidance(Node):
             xyz = xyz.copy()
             xyz[:, 2] = np.ndarray((msg.height, msg.width), dtype='<f4', buffer=msg.data,
                                    strides=(msg.row_step, msg.point_step), offset=offset).ravel()
+        started = time.perf_counter()
         measured = detect(xyz, self.position, self.field)
+        detected = time.perf_counter()
         self.tracker.update(stamp, measured)
         self.guard.observe(self.tracker.tracks)
         self.scan_stamp = stamp
         self.sources = velocity_field(self.tracker.tracks, stamp)
+        self.scan_stats = dict(scan_t=stamp, scan_points=len(xyz), detections=len(measured),
+                               detection_ms=(detected-started)*1000.,
+                               tracking_ms=(time.perf_counter()-detected)*1000.)
         snapshot = VelocityField(header=msg.header, epoch=self.epoch)
         for uid, source in self.sources.items():
             snapshot.obstacles.append(MovingObstacle(
@@ -274,14 +281,19 @@ class CloudAvoidance(Node):
                 vx=float(source.velocity[0]), vy=float(source.velocity[1]),
                 radius=source.radius, confidence=source.confidence, age=source.age))
         self.motion.publish(snapshot)
+        report = self.report.get_subscription_count()
+        markers = self.markers.get_subscription_count()
+        if not (report or markers):
+            return
         tracks = [{'id': tr.uid, 'p': tr.forecast(stamp).tolist(), 'v': tr.velocity.tolist(),
                    'age': stamp - tr.stamp, 'confidence': tr.confidence(stamp),
                    'moving': tr.uid in self.sources}
                   for tr in self.tracker.tracks]
-        self.report.publish(String(data=json.dumps({
-            't': stamp, 'frame': 'odom', 'epoch': self.epoch, 'tracks': tracks,
-            'xy': [p.tolist() for p in measured]})))
-        if self.markers.get_subscription_count():
+        if report:
+            self.report.publish(String(data=json.dumps({
+                't': stamp, 'frame': 'odom', 'epoch': self.epoch, 'tracks': tracks,
+                'xy': [p.tolist() for p in measured]})))
+        if markers:
             self.draw(msg.header, tracks)
 
     def draw(self, header, tracks):
@@ -362,7 +374,9 @@ class CloudAvoidance(Node):
                 safe = np.zeros(2)
                 info = dict(mode=self.guard.mode, reason='error', input=speed,
                             output=float(np.linalg.norm(safe)))
-            if time.monotonic() - started > .020:
+            elapsed = time.monotonic() - started
+            info['decision_ms'] = elapsed*1000.
+            if elapsed > .020:
                 # Never execute a prediction which outlived a control cycle.
                 safe = np.zeros(2)
                 self.guard.release()
@@ -371,7 +385,7 @@ class CloudAvoidance(Node):
             msg.linear.x, msg.linear.y = map(float, safe)
         self.output.publish(msg)
         if self.status.get_subscription_count():
-            info.update(t=now, epoch=self.epoch,
+            info.update(self.scan_stats, t=now, epoch=self.epoch,
                         input_xy=command.tolist() if math.isfinite(speed) else None,
                         output_xy=[msg.linear.x, msg.linear.y],
                         measured=float(np.linalg.norm(self.velocity))
