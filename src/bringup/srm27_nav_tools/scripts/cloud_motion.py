@@ -4,6 +4,7 @@ import math
 import numpy as np
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial.transform import Rotation
 
 
 class FloorMap:
@@ -28,9 +29,58 @@ class FloorMap:
         return self.distance[np.where(valid, j, 0), np.where(valid, i, 0)] * valid
 
 
-def detect(xyz, position, field):
+class FlatFloor:
+    """Estimate the plane of a level arena from the current LiDAR pose only."""
+
+    def __init__(self, lidar):
+        self.frame = lidar['link_name']
+        self.height = float(lidar['xyz'][2])
+        # The mounting rotation takes LiDAR vectors to the level robot frame.
+        self.up = Rotation.from_euler('xyz', lidar['rpy']).as_matrix()[2]
+
+    def plane(self, origin, quaternion):
+        origin = np.asarray(origin, dtype=float)
+        if (not np.isfinite(origin).all() or abs(origin[2] - self.height) > .40 or
+                not .99 < np.linalg.norm(quaternion) < 1.01):
+            return None
+        up = Rotation.from_quat(quaternion).apply(self.up)
+        if up[2] < .998:
+            return None
+        return up, self.height - origin @ up
+
+
+def obstacle_mask(xyz, field, plane=None, stats=None):
+    """Keep absolute-height candidates except for supported, same-scan ground."""
+    z = xyz[:, 2]
+    finite = np.isfinite(xyz).all(axis=1)
+    valid = finite & (z > .065) & (z < .39)
+    if plane is None:
+        return valid
+    up, offset = plane
+    with np.errstate(invalid='ignore'):
+        height = xyz @ up + offset
+    ground = finite & (np.abs(height) < .025)
+    if np.count_nonzero(ground & (z > .065)) < 4:
+        return valid
+    # Require support in two directions. A single vehicle edge or wall
+    # cannot establish a floor. Never rewrite the shared PointCloud2 data.
+    xy = xyz[ground, :2]
+    xy = xy[field.clearance(xy) > .20]
+    if len(xy) < 50:
+        return valid
+    delta = xy - xy.mean(axis=0)
+    if np.linalg.eigvalsh(delta.T @ delta)[0] < .012 * len(xy):
+        return valid
+    recovered = finite & (z >= .39) & (height > .065) & (height < .39)
+    if stats is not None:
+        stats.update(floor_support=len(xy), floor_removed=int(np.count_nonzero(ground & valid)),
+                     floor_recovered=int(np.count_nonzero(recovered)))
+    return (valid & ~ground) | recovered
+
+
+def detect(xyz, position, field, *, plane=None, stats=None):
     """Group fresh above-ground returns and fit the visible face of a chassis."""
-    valid = np.isfinite(xyz).all(axis=1) & (xyz[:, 2] > .065) & (xyz[:, 2] < .39)
+    valid = obstacle_mask(xyz, field, plane, stats)
     xy = xyz[valid, :2]
     delta = xy - position
     radius2 = np.sum(delta * delta, axis=1)

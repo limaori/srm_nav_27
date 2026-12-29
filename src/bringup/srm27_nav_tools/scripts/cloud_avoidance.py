@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from collections import deque
 
 import numpy as np
 import rclpy
@@ -18,7 +19,7 @@ from std_msgs.msg import String, UInt64
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_msgs.msg import TFMessage
 
-from cloud_motion import FloorMap, Tracker, detect, velocity_field
+from cloud_motion import FlatFloor, FloorMap, Tracker, detect, velocity_field
 from predictive_guard import PredictiveGuard
 from srm_speed_limits import merge_params_files
 
@@ -63,7 +64,10 @@ def guard_profile(config_path, model, posture, simulation, scene_path='', speed_
         delay = safety['reaction_latency']
         reaction = .10
         brake = safety['braking_deceleration']
+    level_arena = (simulation and scene.get('world') == 'rmul_2027' and
+                   model == 'dongshao' and posture == 'normal')
     return dict(goal_tolerance=float(checker['xy_goal_tolerance']),
+                floor_lidar=geometry['lidar'] if level_arena else None,
                 envelope_radius=float(radius), static_clearance=float(clearance),
                 drive_acceleration=float(accel), braking_deceleration=float(brake), actuation_delay=float(delay),
                 reaction_margin=float(reaction), prediction_dt=float(mpc['prediction_dt']))
@@ -131,11 +135,17 @@ class CloudAvoidance(Node):
         # On slopes, absolute odom Z does not measure clearance above the floor.
         # The single-scan terrain layer already attaches ground-relative height.
         self.terrain_heights = self.declare_parameter('terrain_heights', False).value
+        lidar = profile.get('floor_lidar')
+        self.floor = FlatFloor(lidar) if lidar and not self.terrain_heights else None
+        self.planes = deque(maxlen=6)
+        if self.floor:
+            self.create_subscription(Odometry, 'lidar_odometry', self.on_lidar, qos_profile_sensor_data)
         topic = 'terrain_map' if self.terrain_heights else 'sensor_scan'
         self.create_subscription(PointCloud2, topic, self.on_cloud, qos_profile_sensor_data)
         self.create_subscription(Twist, 'cmd_vel_before_avoidance', self.on_command, 1)
 
     def reset(self):
+        self.planes.clear()
         self.endpoint = None
         self.guard.reset()
         self.command_stamp = -math.inf
@@ -221,6 +231,7 @@ class CloudAvoidance(Node):
     def on_passage(self, msg):
         committed = msg.committed or msg.under_beam
         if self.committed != committed:
+            self.planes.clear()
             self.guard.release()
             self.guard.predict(None, 0.)
             self.previous = np.zeros(2)
@@ -242,6 +253,14 @@ class CloudAvoidance(Node):
             self.velocity = np.array([c*v.x - s*v.y, s*v.x + c*v.y])
             if not np.isfinite([*self.position, *self.velocity]).all():
                 self.reset()
+
+    def on_lidar(self, msg):
+        if (not self.trusted or self.committed or msg.header.frame_id != 'odom'
+                or msg.child_frame_id != self.floor.frame):
+            return
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        plane = self.floor.plane([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+        self.planes.append((msg.header.stamp, plane))
 
     def on_cloud(self, msg):
         if not self.trusted or self.field is None or self.position is None or self.transform is None:
@@ -265,13 +284,23 @@ class CloudAvoidance(Node):
             xyz[:, 2] = np.ndarray((msg.height, msg.width), dtype='<f4', buffer=msg.data,
                                    strides=(msg.row_step, msg.point_step), offset=offset).ravel()
         started = time.perf_counter()
-        measured = detect(xyz, self.position, self.field)
+        # Use exact ROS stamps. A late pose must not delay this scan or
+        # supply an obsolete plane after a turn or a localization reset.
+        stats = {}
+        plane = None
+        if self.floor and not self.committed:
+            for stamp_msg, candidate in reversed(self.planes):
+                if stamp_msg == msg.header.stamp:
+                    plane = candidate
+                    break
+            stats.update(floor_matched=plane is not None, floor_support=0)
+        measured = detect(xyz, self.position, self.field, plane=plane, stats=stats)
         detected = time.perf_counter()
         self.tracker.update(stamp, measured)
         self.guard.observe(self.tracker.tracks)
         self.scan_stamp = stamp
         self.sources = velocity_field(self.tracker.tracks, stamp)
-        self.scan_stats = dict(scan_t=stamp, scan_points=len(xyz), detections=len(measured),
+        self.scan_stats = dict(stats, scan_t=stamp, scan_points=len(xyz), detections=len(measured),
                                detection_ms=(detected-started)*1000.,
                                tracking_ms=(time.perf_counter()-detected)*1000.)
         snapshot = VelocityField(header=msg.header, epoch=self.epoch)

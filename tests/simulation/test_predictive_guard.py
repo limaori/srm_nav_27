@@ -167,6 +167,7 @@ def test_ros_command_gates_without_a_running_node():
     from geometry_msgs.msg import Twist
     node = object.__new__(CloudAvoidance)
     node.guard = PredictiveGuard()
+    node.planes = []
     node.output, node.status = Mock(), Mock()
     node.status.get_subscription_count.return_value = 1
     node.get_clock = Mock()
@@ -258,12 +259,15 @@ def test_profiles_follow_vehicle_and_mpc():
     assert sim['actuation_delay'] + sim['reaction_margin'] == pytest.approx(.15)
     assert sim['static_clearance'] == pytest.approx(.448)
     assert sim['drive_acceleration'] == 10.
+    assert sim['floor_lidar']['link_name'] == 'front_mid360'
     override = guard_profile(config / 'simulation/nav2_params_srm_fakeyaw.yaml', 'dongshao', 'normal',
                              True, ROOT / 'maps/rmul_slalom/simulation/sim.yaml')
     assert override['goal_tolerance'] == pytest.approx(.18)
+    assert override['floor_lidar'] is None
     real = guard_profile(config / 'real/nav2_params_srm_minco_fakeyaw.yaml', 'dongshao', 'normal', False)
     assert real['static_clearance'] == pytest.approx(.3646) and real['envelope_radius'] == .35
     assert real['drive_acceleration'] == 10.
+    assert real['floor_lidar'] is None
     for name, expected in [('slow', 2.5), ('tdt_first_run', 1.)]:
         override = guard_profile(config / 'real/nav2_params_srm_minco_fakeyaw.yaml', 'dongshao',
                                  'normal', False,

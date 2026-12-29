@@ -389,3 +389,90 @@ def test_receding_fast_car_leaves_a_gap_but_reversal_still_matters():
     braking = risk()
     car.velocity[0] = -3.
     assert receding < braking <= risk()
+
+
+def test_same_scan_floor_keeps_low_obstacles_and_recovers_high_returns():
+    from scipy.spatial.transform import Rotation
+    from cloud_motion import FlatFloor, obstacle_mask
+    grid = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    mount = [.26, -.08, -2.]
+    floor = FlatFloor(dict(link_name='test', xyz=[.1, .1, .21], rpy=mount))
+    pose = Rotation.from_euler('z', .7) * Rotation.from_euler('xyz', mount)
+    origin = [.1, .1, .33]
+    plane = floor.plane(origin, pose.as_quat())
+    xy = np.array(list(itertools.product(np.arange(10)*.08, np.arange(10)*.08))) + 1.
+    level = np.column_stack([xy, np.full(len(xy), .12)])
+    xyz = np.vstack([level, [[1., 1., .16], [1., 1., .32], [1., 1., .45],
+                             [1., 1., .56], [np.nan, 1., .30], [np.inf, 1., .2]]])
+    original = xyz.copy()
+    stats = {}
+    mask = obstacle_mask(xyz, grid, plane, stats)
+    assert not mask[:len(level)].any()
+    assert mask[len(level):].tolist() == [True, True, True, False, False, False]
+    np.testing.assert_equal(xyz, original)
+    assert stats == dict(floor_support=100, floor_removed=100, floor_recovered=1)
+    assert obstacle_mask(level[:49], grid, plane).all()
+    line = level.copy()
+    line[:, 0] = 1.
+    assert obstacle_mask(line, grid, plane).all()
+    assert obstacle_mask(level, grid).all()
+    assert floor.plane(origin, [0.]*4) is None
+    assert floor.plane(origin, [0., np.nan, 0., 1.]) is None
+    assert floor.plane(origin, [0., 0., 0., 1.]) is None
+    assert floor.plane([0., 0., .71], pose.as_quat()) is None
+    assert floor.plane([np.inf, 0., .21], pose.as_quat()) is None
+
+
+def test_floor_requires_correct_frames_and_exact_stamp_and_resets():
+    from collections import deque
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import PointCloud2, PointField
+    from cloud_motion import FlatFloor
+    from cloud_avoidance import CloudAvoidance
+    from predictive_guard import PredictiveGuard
+    node = object.__new__(CloudAvoidance)
+    node.planes = deque(maxlen=6)
+    node.floor = FlatFloor(dict(link_name='test', xyz=[0., 0., .2], rpy=[0.]*3))
+    node.guard = PredictiveGuard()
+    node.terrain_heights = node.committed = False
+    node.trusted = True
+    node.reset()
+    node.motion, node.markers, node.report = Mock(), Mock(), Mock()
+    node.markers.get_subscription_count.return_value = 0
+    node.report.get_subscription_count.return_value = 0
+    node.position, node.pose_stamp = np.zeros(2), 1.
+    node.epoch = 1
+    node.transform = (0., 0., 0.)
+    node.field = FloorMap(np.zeros((240, 240)), .05, [-6., -6.])
+    msg = Odometry()
+    msg.header.stamp.sec = 1
+    msg.header.frame_id = 'odom'
+    msg.pose.pose.position.z = .3
+    msg.pose.pose.orientation.w = 1.
+    node.on_lidar(msg)
+    assert not node.planes
+    msg.child_frame_id = 'test'
+    msg.header.stamp.nanosec = 1
+    node.on_lidar(msg)
+    cloud = PointCloud2()
+    cloud.header.frame_id = 'odom'
+    cloud.header.stamp.sec = 1
+    cloud.fields = [PointField(name=k, offset=4*i, count=1, datatype=7) for i, k in enumerate('xyz')]
+    cloud.point_step, cloud.row_step = 12, 1200
+    cloud.width, cloud.height = 100, 1
+    cloud.data = np.array(list(itertools.product(np.arange(10)*.08+1, np.arange(10)*.08+1,
+                                                [.1])), dtype='<f4').tobytes()
+    node.on_cloud(cloud)
+    assert not node.scan_stats['floor_matched']
+    cloud.header.stamp.nanosec = 1
+    node.on_cloud(cloud)
+    assert node.scan_stats['floor_matched'] and node.scan_stats['floor_removed'] == 100
+    node.on_passage(SimpleNamespace(committed=True, under_beam=False))
+    node.on_lidar(msg)
+    assert not node.planes
+    node.on_passage(SimpleNamespace(committed=False, under_beam=False))
+    node.on_lidar(msg)
+    node.reset()
+    assert not node.planes
