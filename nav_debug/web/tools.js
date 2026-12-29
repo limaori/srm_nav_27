@@ -28,7 +28,7 @@ const tools = [
   ['地图：洞位标注', 'passage', '在地图上标注洞中心和通道方向，生成 passage_profile.yaml', '地图'],
   ['地图：语义区标注', 'semantic', '标注补给区、中央控制区和其他语义区域', '地图'],
   ['地图：先验区分度', 'sc', 'check_sc_separability', '地图'],
-  ['系统性能：CPU / 温度 / 内存', 'resources', 'system_monitor', '系统性能'],
+  ['系统性能：CPU / 温度 / 内存 / 进程', 'resources', 'system_monitor', '系统性能'],
   ['系统性能：包信息 / 导出', 'data', '回放时间、话题与诊断样本', '系统性能'],
   ['系统性能：CSV 查看', 'csv', 'debug_tools · 离线 CSV', '系统性能'],
   ['系统性能：截图转换', 'xwd', 'xwd2png', '系统性能'],
@@ -356,6 +356,26 @@ function resourceWaves() {
 function exportResources(rows) {
   csv('host_usage', ['ms', 'cpu_percent', 'memory_percent', 'used_GiB', 'total_GiB', 'cpu_temperature_C', 'sim_time_factor'],
     rows.map(r => [r[0], r[1], r[2], r[3], r[4], r[5] ?? null, r[6] ?? null]));
+}
+function processRows(frame) {
+  if (!Array.isArray(frame?.[1])) return [];
+  return frame[1].filter(p => Array.isArray(p) && p.length >= 8)
+    .sort((a, b) => (b[3] ?? -1) - (a[3] ?? -1) || b[4] - a[4]);
+}
+function exportProcesses(frames) {
+  csv('process_usage', ['ms', 'interval_ms', 'sample_cost_ms', 'pid', 'start_ticks', 'name',
+      'cpu_percent_one_core', 'rss_MiB', 'threads', 'main_voluntary_switches', 'main_involuntary_switches'],
+    frames.flatMap(frame => processRows(frame).map(p => [frame[0], frame[2], frame[3], ...p.slice(0, 8)])));
+}
+function processTable(frame, at) {
+  if (!frame || at - frame[0] > 3000) return note('当前时刻没有近期进程采样。');
+  const rows = processRows(frame);
+  if (!rows.length) return note('当前时刻没有可用进程。');
+  return note('第 ' + fmt(frame[0] / 1000, 1) + ' 秒 · 采样耗时 ' + fmt(frame[3], 2) +
+    ' ms · 间隔 ' + fmt(frame[2], 0) + ' ms') +
+    table(['进程', 'PID', 'CPU %', 'RSS MiB', '线程', '主动切换', '被动切换'],
+      rows.map(([pid, , name, cpu, rss, threads, voluntary, forced]) =>
+        [name, pid, fmt(cpu, 1), fmt(rss, 1), threads, voluntary ?? '—', forced ?? '—']));
 }
 const planningStages = {
   costmap_snapshot_ms: '地图快照',
@@ -2283,6 +2303,11 @@ function renderTool(id) {
     }
     if (mode === 'sim') add(note('仿真倍速按最近约 3 秒的底盘真值时间与现实时间之比估算。1.00× 表示同步，缺少连续真值时留空。'));
     if (!d.resources?.length) add(blank(d.live ? '收到 ROS 数据后开始记录资源曲线。' : '该录制没有整机资源样本。'));
+    if (d.processes?.length) {
+      add('<h3>进程开销</h3>' + note('当前启动组和调试台，按 CPU 排序。100% 表示占满一个逻辑核。RSS 含共享页，切换次数只统计主线程。首次采样和断流时差值留空。') +
+        '<div id="processTable"></div>');
+      download($tools, '导出进程 CSV', () => exportProcesses(d.processes));
+    }
     for (const spec of resourceWaves()) plotWave($tools, spec);
     download($tools, '导出资源 CSV', () => exportResources(d.resources || []));
   } else if (id === 'resources') {
@@ -2388,6 +2413,14 @@ function renderTool(id) {
 }
 function updateTools() {
   positionReadout();
+  if (tool === 'resources' && $('processTable')) {
+    const frame = sample('processes'), host = $('processTable');
+    const stamp = frame && t - frame[0] <= 3000 ? String(frame[0]) : 'missing';
+    if (host.dataset.stamp !== stamp) {
+      host.dataset.stamp = stamp;
+      host.innerHTML = processTable(frame, t);
+    }
+  }
   const el = $('current');
   if (!el) return;
   if (tool === 'speed')

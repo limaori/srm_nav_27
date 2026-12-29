@@ -18,6 +18,7 @@ from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
 
 from nav_debug_clearance import PARAMETERS, estimate_gap
+from nav_debug_resources import ProcessSampler, parse_session
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE_DIR = ROOT / ".nav_debug"
@@ -92,7 +93,7 @@ for prefix in ("referee", "decision_sim"):
 SUFFIXES = sorted(ROUTES, key=len, reverse=True)
 LIMITS = {"decisionTree": 1, "decision": 12, **{key: 3 for key, _, kind, _ in ROUTES.values() if kind == "referee"},
           "odom": 1200, "odomVel": 300, "truth": 300, "truthVel": 300,
-          "resources": 120, "lidar": 200, "mpc": 100, "planner": 100, "avoidance": 200,
+          "resources": 120, "processes": 12, "lidar": 200, "mpc": 100, "planner": 100, "avoidance": 200,
           "transform": 100, "bridge": 100, "loc": 100, "nav": 100, "matches": 100,
           "terrain": 50, "registered": 50, "imu": 100, "joint": 100, "offset": 100,
           "fake": 200, "body": 200, "controller": 200, "chassis": 200, "sim": 200, "feedback": 200,
@@ -206,10 +207,33 @@ def host_usage(previous):
                            cpu_temperature()]
 
 
+class LiveRow(list):
+    """Append-only live sample. Cache its wire representation until it rolls off."""
+    __slots__ = ('encoded',)
+
+    def as_json(self):
+        if not hasattr(self, 'encoded'):
+            self.encoded = json.dumps(self, ensure_ascii=False, separators=(',', ':'))
+        return self.encoded
+
+
+def encode_live(payload, samples):
+    # Every key and value goes through json.dumps. Only delimiters are assembled here.
+    fields = [json.dumps(k) + ':' + json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+              for k, v in payload.items() if k not in samples]
+    for key, rows in samples.items():
+        fields.append(json.dumps(key) + ':[' + ','.join(r.as_json() for r in rows) + ']')
+    return '{' + ','.join(fields) + '}'
+
+
 def write_json_atomic(path, payload):
+    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def write_text_atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -295,6 +319,7 @@ class Recording:
         self.started_at = started_at
         self.t0 = time.monotonic()
         self.obstacle_generation = None
+        self.launch = {}
         self.samples = {}
         self.paths = {}
         self.events = []
@@ -326,7 +351,7 @@ class Recording:
             # 过洞接管状态只在 600 ms 内有效，不能把上一程的陈旧帧重置成首帧。
             if key in ("passage", "avoidance") and cursor_ms is not None and cursor_ms - rows[-1][0] > 600:
                 continue
-            row = copy.deepcopy(rows[-1])
+            row = copy.deepcopy(list(rows[-1]))
             row[0] = 0
             at = self._take_row(0)
             if at is None:
@@ -417,6 +442,7 @@ class Recording:
         end_ms = max(1, duration_ms)
         data = {
             "kind": "srm27_nav_debug_recording",
+            "launch": self.launch,
             "version": 1,
             "name": "实时录制",
             "staticTF": static_tf,
@@ -527,6 +553,7 @@ class LiveCollector(Node):
         self.record_error = None
         self.boot_wall = time.time()
         self.launch_generation = None
+        self.process_sampler = ProcessSampler()
         self.last_record_status = 0.0
         self.init_record_state()
         self.create_timer(1.0, self.discover)
@@ -619,6 +646,8 @@ class LiveCollector(Node):
         # 系统采样不能延长 ROS 会话，也不能让空录制看起来有导航数据。
         if self.origin is not None and time.monotonic() - self.last_data < ACTIVE_WINDOW_S:
             self.add_sample('resources', self.usage)
+            # Short live view. The recorder keeps every 1 Hz process sample independently.
+            self.add_sample('processes', self.process_sampler.sample())
 
     def capture_pick(self, msg):
         point = msg.pose.position if hasattr(msg, 'pose') else msg.point
@@ -667,7 +696,7 @@ class LiveCollector(Node):
 
     # ---------- sample helpers ----------
     def add_sample(self, key, values, limit=None):
-        row = [self.now_ms(), *values]
+        row = LiveRow([self.now_ms(), *values])
         rows = self.samples.setdefault(key, [])
         rows.append(row)
         cap = limit or LIMITS.get(key, 100)
@@ -1233,6 +1262,7 @@ class LiveCollector(Node):
                 signatures[key] = self.grid_signature(payload)
             recorder = Recording(rid, title, started_at)
             recorder.obstacle_generation = control.get("obstacle_generation")
+            recorder.launch = control.get("launch", {})
             recorder.seed(self.samples, self.paths, self.map_payload, costmaps, cursor_ms=self.now_ms())
             if 'costmap' in costmaps:
                 recorder.add_sample('localBounds', [self.grid_geometry(self.costmap_msgs['costmap'])])
@@ -1335,11 +1365,12 @@ class LiveCollector(Node):
         # Reset even when launches share the same namespace and idle for <5 s.
         # This must precede recorder.seed(), including during Gazebo startup.
         try:
-            generation = json.loads(LAUNCH_SESSION.read_text(encoding="ascii"))
+            generation, identity = parse_session(json.loads(LAUNCH_SESSION.read_text(encoding="ascii")))
         except (OSError, ValueError):
             generation = None
         if generation is not None and generation != self.launch_generation:
             self.launch_generation = generation
+            self.process_sampler = ProcessSampler(identity)
             self.clear_data()
             self.transforms.clear()
             self.tf_received = self.map_payload = self.origin = self.session_wall = None
@@ -1352,16 +1383,21 @@ class LiveCollector(Node):
 
     def flush(self):
         try:
-            if self.origin is None:
-                if self.dirty or time.time() - self.last_write >= 1.0:
-                    write_json_atomic(LIVE_JSON, self.snapshot())
-                    self.last_write = time.time()
-                    self.dirty = False
+            active = self.origin is not None and time.monotonic() - self.last_data < ACTIVE_WINDOW_S
+            # Keep the heartbeat after shutdown without rewriting stale rolling windows.
+            if not self.dirty and time.time() - self.last_write < (.25 if active else 1.0):
                 return
-            if self.dirty or time.time() - self.last_write >= 0.25:
-                write_json_atomic(LIVE_JSON, self.snapshot())
-                self.last_write = time.time()
-                self.dirty = False
+            payload = self.snapshot()
+            if payload['active']:
+                write_text_atomic(LIVE_JSON, encode_live(payload, self.samples))
+            else:
+                for key in self.samples:
+                    payload.pop(key, None)
+                for key in self.paths:
+                    payload.pop(key, None)
+                write_json_atomic(LIVE_JSON, payload)
+            self.last_write = time.time()
+            self.dirty = False
         except Exception as exc:
             print(f"[live] 写实时数据失败: {exc}", file=sys.stderr, flush=True)
 

@@ -1080,6 +1080,20 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(collector.destroy_client.call_count, 4)
         self.assertIsNone(collector.gap_snapshot()['width_m'])
 
+    def test_recording_keeps_launch_settings_without_paths_or_session(self):
+        launch = server.recording_config(dict(mode='sim', rviz=True, gazebo_gui=False,
+            robot_model='dongshao', zloc_prior_map='/tmp/pcd', ul_session='old'))
+        expected = dict(mode='sim', rviz=True, gazebo_gui=False, robot_model='dongshao')
+        self.assertEqual(launch, expected)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(live, 'RECORD_PENDING', Path(tmp)):
+            rec = live.Recording('profile', 'test', time.time())
+            rec.launch = launch
+            rec.add_sample('processes', [[[150, 1, 'foo', None, 2, 1, None, None]], None, 1])
+            rec.finish('sim', {}, {})
+            data = json.loads((Path(tmp) / 'profile.json').read_text())
+            self.assertEqual(data['launch'], expected)
+            self.assertEqual(data['processes'][0][1][0][2], 'foo')
+
     def test_host_usage(self):
         ticks, first = live.host_usage(None)
         self.assertIsNone(first[0])
@@ -1132,10 +1146,39 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(live.simulation_rate(truth, 4000))
         self.assertIsNone(live.simulation_rate([], 4000))
 
+    def test_cached_live_rows_match_uncached_json_and_record_at_new_origin(self):
+        node = object.__new__(live.LiveCollector)
+        node.samples, node.recorder = {}, None
+        node.now_ms = lambda: 900
+        key = 'test"嵌套'
+        node.add_sample(key, [{'a': [0., None, '换行\n']}, 6])
+        payload = {'updated': 1000, 'active': True, 'events': [], **node.samples}
+        first = live.encode_live(payload, node.samples)
+        self.assertEqual(json.loads(first), payload)
+        self.assertEqual(live.encode_live(payload, node.samples), first)
+        rec = live.Recording('cache', 'sim', 0.)
+        rec.seed(node.samples, {}, None)
+        self.assertEqual(rec.samples[key][0][0], 0)
+        self.assertEqual(node.samples[key][0][0], 900)
+        node.add_sample(key, [2], limit=1)
+        self.assertEqual(json.loads(live.encode_live(payload, node.samples))[key], [[900, 2]])
+
+    def test_inactive_heartbeat_skips_history_and_keeps_host_and_picks(self):
+        node = object.__new__(live.LiveCollector)
+        node.samples = {'odom': [[1200, 1.5]]}
+        node.paths = {'plan': [1000, [], 'map']}
+        node.origin, node.last_data, node.last_write, node.dirty = None, 0., 0., False
+        node.snapshot = lambda: dict(active=False, host=[40], picks=[1], **node.samples, **node.paths)
+        with tempfile.TemporaryDirectory() as directory, patch.object(live, 'LIVE_JSON', Path(directory) / 'live.json'):
+            node.flush()
+            self.assertEqual(json.loads(live.LIVE_JSON.read_text()), dict(active=False, host=[40], picks=[1]))
+            self.assertTrue(node.samples and node.paths)
+
     def test_temperature_recording_and_idle_host(self):
         node = object.__new__(live.LiveCollector)
         node.origin = None
         node.samples, node.cpu_ticks = {}, None
+        node.process_sampler = live.ProcessSampler()
         node.recorder = live.Recording('test', 'sim', 0.)
         node.current_mode = lambda: 'sim'
         node.now_ms = lambda: 2000
@@ -1149,6 +1192,8 @@ class CollectorTests(unittest.TestCase):
             node.sample_host()
             self.assertEqual(node.samples['resources'][-1][5:], [66.5, .5])
             self.assertEqual(node.recorder.samples['resources'][-1][5:], [66.5, .5])
+            self.assertEqual(node.samples['processes'][-1][1:], node.recorder.samples['processes'][-1][1:])
+            self.assertTrue(node.samples['processes'][-1][1])
             node.current_mode = lambda: 'real'
             node.sample_host()
             self.assertIsNone(node.usage[5])

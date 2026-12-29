@@ -10,6 +10,9 @@ import atexit, base64, functools, importlib.util, json, math, os, re, select, sh
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+from nav_debug_resources import launch_identity
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - 运行环境没有 PyYAML 时退化为文本计数
@@ -1832,7 +1835,7 @@ def start(c, dry_run=False):
             last_result = "error"
             raise
         proc_started = time.time()
-        _atomic_write_json(LAUNCH_SESSION, proc_started)
+        _atomic_write_json(LAUNCH_SESSION, launch_identity(proc.pid, proc_started))
     # 开始启栈时同时准备实时采集器，这样进入“实时”视图时能接上运行中的栈。
     ensure_live_collector()
     return status()
@@ -2367,6 +2370,16 @@ def _wait_record_status(predicate, timeout):
         time.sleep(0.1)
         status = recording_status()
 
+def recording_config(config):
+    # Save only benchmark settings. Do not export local paths, command lines or session IDs.
+    keys = ('mode', 'task', 'map', 'world', 'robot_model', 'dongshao_mode',
+            'localization_mode', 'localization_frontend', 'localization_backend',
+            'backend_optimization', 'zloc_prior_initialization_only', 'planner_frontend',
+            'planner_backend', 'controller', 'rviz', 'gazebo_gui', 'dynamic_obstacles',
+            'behavior', 'behavior_tree', 'ul_route', 'ul_sim_referee', 'delay_first_match')
+    return {k: config[k] for k in keys if k in config and isinstance(config[k], (str, bool))}
+
+
 def record_start():
     with record_lock:
         current = recording_status()
@@ -2378,7 +2391,8 @@ def record_start():
         title = "实时录制 " + time.strftime("%Y-%m-%d %H:%M:%S")
         obstacle_generation = None
         with lock:
-            if _running_locked() and last_config and last_config.get("behavior"):
+            launch = recording_config(last_config) if _running_locked() and last_config else {}
+            if launch.get("behavior"):
                 tree = last_config.get("behavior_tree") or last_config.get("map")
                 route = ("回家都绕行，第二次起出家过洞" if last_config.get("ul_route") == "passage" else "全程绕行") if tree == "rmul_2027" else ""
                 title = f"{tree} {route} · {title}"
@@ -2386,7 +2400,7 @@ def record_start():
                     obstacle_generation = proc_started
         _write_record_control({
             "action": "start", "id": rid, "title": title, "started_at": time.time(),
-            "obstacle_generation": obstacle_generation,
+            "obstacle_generation": obstacle_generation, "launch": launch,
         })
         status = _wait_record_status(
             lambda s: s.get("id") == rid and s.get("state") in {"recording", "error"},

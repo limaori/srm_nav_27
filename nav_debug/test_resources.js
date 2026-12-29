@@ -50,3 +50,26 @@ test('资源曲线与 CSV 兼容旧录制，温度和仿真倍速独立缺测', 
   assert.equal(rows[1][5], 62.5);
   assert.equal(rows[2][6], .42);
 });
+
+test('进程表按 CPU 排序，保留缺测值、复用 PID 的身份和采样间隔', () => {
+  const ctx = dashboard();
+  ctx.note = String;
+  ctx.table = (head, rows) => JSON.stringify(rows);
+  const first = [1000, [[20, 11, 'node', null, 22, 1, null, null],
+    [21, 10, 'Gazebo', 152, 310, 8, 25, 9]], 1001.5, 2.25];
+  const next = [2000, [[20, 30, 'node', null, 23, 1, null, null]], 999, 3];
+  const original = JSON.stringify(first);
+  assert.equal(ctx.processRows(first)[0][2], 'Gazebo');
+  assert.match(ctx.processTable(first, 1200), /Gazebo.*152.0.*node.*—/);
+  assert.match(ctx.processTable(first, 4200), /没有近期/);
+  assert.equal(JSON.stringify(first), original);
+  assert.equal(ctx.processRows(null).length, 0);
+  ctx.exportProcesses([first, next]);
+  const {header, rows} = ctx.exported;
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every(r => r.length === header.length));
+  assert.equal(rows[0][1], 1001.5);
+  assert.equal(rows[0][6], 152);
+  assert.equal(rows[1][6], null);
+  assert.deepEqual([...rows].filter(r => r[3] === 20).map(r => r[4]), [11, 30]);
+});

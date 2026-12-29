@@ -367,6 +367,7 @@ const liveDataKeys = [
   'prediction',
   'goal',
   'resources',
+  'processes',
   'lidar',
   'bridge',
   'transform',
