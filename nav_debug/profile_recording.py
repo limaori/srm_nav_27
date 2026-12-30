@@ -19,6 +19,14 @@ def command_interval(current, following):
     return dt if 0 < dt <= .1 + 1.e-8 else None
 
 
+def encounter_motion(distance, duration, *, covered):
+    """Pool path length and time before dividing, even across unequal runs."""
+    if not covered:
+        return dict(near_vehicle_m=None, near_vehicle_s=None, near_vehicle_mps=None)
+    return dict(near_vehicle_m=round(distance, 3), near_vehicle_s=round(duration, 3),
+                near_vehicle_mps=round(distance / duration, 3) if duration else None)
+
+
 def distribution(values):
     numbers = []
     for value in values:
@@ -97,9 +105,11 @@ def round_trip(data):
     avoidance = data.get('avoidance', [])
     cars = data.get('ulCars', [])
     causes = Counter()
+    regions = Counter()
     moving = 0.
     length = 0.
     nearest = []
+    near_length = near_time = 0.
     observed_s = contact_s = west_contact_s = west_backtrack = 0.
     episodes = []
     stationary = []
@@ -108,10 +118,12 @@ def round_trip(data):
     last_supply = True
 
     def close():
-        if stationary and sum(t for t, _ in stationary) >= .30 - 1.e-8:
-            episodes.append(sum(t for t, _ in stationary))
-            for dt, cause in stationary:
+        duration = sum(t for t, _, _ in stationary)
+        if duration >= .30 - 1.e-8:
+            episodes.append(duration)
+            for dt, cause, region in stationary:
                 causes[cause] += dt
+                regions[region] += dt
         stationary.clear()
 
     for a, b in zip(segment, segment[1:]):
@@ -123,6 +135,7 @@ def round_trip(data):
         length += distance
         # Fixed red-side RMUL 2027 diagnostic window, in map metres.
         west = x < 2.8 and y > 4.2
+        v = state(ms)
         obs = latest(cars, ms)
         if (obs and obs[0] == ms and len(obs[1]) == 5 and all(len(c) >= 3 for c in obs[1])
                 and {c[0] for c in obs[1]} == {1, 2, 3, 4, 5}):
@@ -135,7 +148,11 @@ def round_trip(data):
                     contact_s += dt
                     if west:
                         west_contact_s += dt
-        v = state(ms)
+                elif nearest[-1] <= 1.5 and active(v):
+                    # Contact can push a stationary robot. Keep these frames
+                    # out of the measured speed during close encounters.
+                    near_length += distance
+                    near_time += dt
         if v.get('mode') == 'control':
             here = bool(v.get('rfid_supply'))
             returns += int(here and not last_supply)
@@ -171,7 +188,8 @@ def round_trip(data):
                 cause = info.get('reason', 'unknown')
             else:
                 cause = 'nonzero_command'
-        stationary.append((dt, cause))
+        region = 'west' if west else ('south' if y < 3. else 'other')
+        stationary.append((dt, cause, region))
     close()
     stops = Counter()
     for a, b in zip(avoidance, avoidance[1:]):
@@ -183,14 +201,17 @@ def round_trip(data):
             if dt is not None:
                 stops[info.get('reason', 'unknown')] += dt
     stamps = [(latest(truth, t) or truth[0])[7] for t in marks]
+    elapsed_s = segment[-1][7] - segment[0][7]
+    covered = observed_s > 0 and math.isclose(observed_s, elapsed_s, abs_tol=1.e-8)
     return dict(complete=len(marks) == 6, milestones_s=[round(t-stamps[0], 3) for t in stamps],
                 arrival_confirmed=confirmed is not None, arrival_ms=confirmed,
                 navigation_timeout=any(v.get('nav_fault') == 'navigation_timeout'
                                        for t, v, *_ in decisions if t >= marks[0]),
-                elapsed_s=round(segment[-1][7]-segment[0][7], 3), travel_s=round(moving, 3),
+                elapsed_s=round(elapsed_s, 3), travel_s=round(moving, 3),
                 path_m=round(length, 3), stop_count=len(episodes), stopped_s=round(sum(episodes), 3),
                 longest_stop_s=round(max(episodes, default=0.), 3),
                 stopped_by_state_s={k: round(v, 3) for k, v in causes.items()},
+                stopped_by_region_s={k: round(v, 3) for k, v in regions.items()},
                 command_stop_s=round(sum(stops.values()), 3),
                 command_by_reason_s={k: round(v, 3) for k, v in stops.items()},
                 exit_reentries=returns, missing_s=round(missed, 3),
@@ -198,8 +219,9 @@ def round_trip(data):
                 contact_frame_s=round(contact_s, 3) if observed_s else None,
                 west_contact_frame_s=round(west_contact_s, 3) if observed_s else None,
                 west_backtrack_m=round(west_backtrack, 3),
-                contact_observed_s=round(observed_s, 3),
+                contact_observed_s=round(observed_s, 3), contact_covered=covered,
                 matched_truth=len(nearest), truth_intervals=len(segment)-1,
+                **encounter_motion(near_length, near_time, covered=covered),
                 contacts=sum(marks[0] <= r[0] <= finish and r[1] == '动态车接触'
                              for r in data.get('events', [])))
 
@@ -278,7 +300,8 @@ def profile(data):
 
 def summarize_trips(recordings):
     """Pool raw samples for timing and count each recording once for mission metrics."""
-    runs, clocks, reasons, causes, commands = [], set(), Counter(), Counter(), Counter()
+    runs, clocks = [], set()
+    reasons, causes, commands, regions = Counter(), Counter(), Counter(), Counter()
     timing, decisions, cpu, rate = [], [], [], []
     launch = None
     for name, data in recordings:
@@ -302,6 +325,7 @@ def summarize_trips(recordings):
             raise ValueError(f'{name} 缺少有效往返片段或真值时钟异常')
         runs.append(dict(file=name, truncated=bool(data.get('truncated')), **trip))
         causes.update(trip['stopped_by_state_s'])
+        regions.update(trip['stopped_by_region_s'])
         commands.update(trip['command_by_reason_s'])
         for ms, info, *_ in data.get('avoidance', []):
             if ms > 0:
@@ -325,15 +349,17 @@ def summarize_trips(recordings):
               'missing_s', 'west_backtrack_m', 'contact_observed_s', 'truth_intervals', 'matched_truth')
     total = totals({key: sum(run[key] for run in runs) for key in summed})
     # Do not turn absent or incomplete vehicle telemetry into a zero-contact run.
-    covered = [r for r in runs if r['contact_frame_s'] is not None
-               and r['contact_observed_s'] == r['elapsed_s']]
+    covered = [r for r in runs if r['contact_covered']]
     total['contact_runs'] = len(covered)
     full_coverage = len(covered) == len(runs)
     for key in ('contacts', 'contact_frame_s', 'west_contact_frame_s'):
         total[key] = round(sum(r[key] for r in covered), 3) if full_coverage else None
     total['nearest_center_m'] = min(r['nearest_center_m'] for r in runs) if full_coverage else None
+    total.update(encounter_motion(sum(r['near_vehicle_m'] for r in covered),
+                                  sum(r['near_vehicle_s'] for r in covered), covered=full_coverage))
     total['longest_stop_s'] = max(r['longest_stop_s'] for r in runs)
     total['stopped_by_state_s'] = totals(causes)
+    total['stopped_by_region_s'] = totals(regions)
     total['command_by_reason_s'] = totals(commands)
     return dict(launch=launch, count=len(runs), totals=total, runs=runs,
                 avoidance=dict(reasons=reasons, elapsed_ms=distribution(timing),

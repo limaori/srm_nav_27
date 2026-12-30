@@ -97,6 +97,7 @@ def test_round_trip_uses_sim_seconds_and_excludes_hold_and_missing_intervals():
     assert trip['complete'] and trip['contacts'] == 1
     assert not trip['arrival_confirmed'] and trip['contact_frame_s'] is None
     assert trip['stop_count'] == 2 and trip['stopped_s'] == .9
+    assert trip['stopped_by_region_s'] == {'south': .9}
     assert trip['command_stop_s'] == 1.1
     assert stats['avoidance']['scans']['tracking_ms']['n'] == 10
     data['ulCars'] = [[t, [[i, i, 0, t == 300 and i <= 2] for i in range(1, 6)]]
@@ -165,6 +166,7 @@ def test_trip_groups_pool_timings_and_track_partial_runs():
     total = summarize_trips([('a', a), ('b', b)])['totals']
     assert total['contact_runs'] == 1 and total['contacts'] is None
     assert total['contact_frame_s'] is None and total['nearest_center_m'] is None
+    assert total['near_vehicle_mps'] is None and total['near_vehicle_s'] is None
     b['ulCars'][2][1][-1][0] = 6  # Five distinct IDs still lack car 5.
     assert summarize_trips([('b', b)])['totals']['contact_runs'] == 0
     b['ulCars'][2][1][-1] = [5, 2., 4., None]
@@ -192,3 +194,26 @@ def test_recording_reader_identifies_invalid_file(tmp_path):
         path.write_text(raw)
         with pytest.raises(ValueError, match='broken.json'):
             list(read_recordings([path]))
+
+
+def test_encounter_uses_active_time_without_contact_and_pools_by_duration():
+    from profile_recording import summarize_trips
+
+    def run(stamp, positions):
+        state = dict(tree='rmul_2027', game_progress=4, mode='control')
+        return dict(started_at=stamp, launch=dict(world='rmul_2027', mode='sim', ul_route='bypass'),
+                    decision=[[0, state], [500, dict(state, rfid_center=True)]],
+                    truth=[[i*100, x, 5., 0., '', [], 0., i/10] for i, x in enumerate(positions)],
+                    ulCars=[[i*100, [[n, x + (2. if i == 4 else 1.), 5., n == 1 and i == 3]
+                                     for n in range(1, 6)]] for i, x in enumerate(positions)])
+
+    # Three stationary intervals, a push, a distant segment and a hold.
+    stopped = run(1, [1., 1., 1., 1., 1.1, 1.2, 1.25])
+    moving = run(2, [1., 1.2])
+    results = summarize_trips([('a', stopped), ('b', moving)])
+    a, b = results['runs']
+    assert a['near_vehicle_mps'] == 0. and b['near_vehicle_mps'] == 2.
+    total = results['totals']
+    assert total['stopped_by_region_s'] == {'west': .3}
+    assert total['near_vehicle_s'] == .4 and total['near_vehicle_m'] == .2
+    assert total['near_vehicle_mps'] == .5
