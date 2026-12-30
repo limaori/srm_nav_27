@@ -1347,13 +1347,17 @@ def test_ul_auto_death_revival_and_input_timeout(ul_auto):
 UL_SIM = Path(__file__).resolve().parents[1] / "params/rmul_2027_sim.yaml"
 HOME, EXIT, CENTER = [1.65, 7.76], [6.10, 7.76], [6.30, 4.30]
 SPAWN = [1.425, 7.225]
-WEST, MID, EAST, APPROACH = [1.60, 1.85], [4.40, 1.85], [6.25, 1.85], [1.50, 4.40]
+WEST, MID, EAST, APPROACH = [1.60, 1.85], [4.40, 1.85], [6.25, 1.85], [1.05, 4.00]
 
 
 @pytest.mark.parametrize("ul_auto", [{"waypoints_file": UL_SIM}], indirect=True)
 @pytest.mark.parametrize("x,y,sector,initial,home", [
     (*SPAWN, 1, [APPROACH, WEST, MID, EAST, CENTER], [HOME]),
-    (1.275, 4.425, 1, [WEST, MID, EAST, CENTER], [HOME]),
+    # Project onto the home-to-approach axis. The first point is 0.455 m
+    # short, the next is inside the 0.45 m band, and the last is beyond it.
+    (1.275, 4.425, 1, [APPROACH, WEST, MID, EAST, CENTER], [HOME]),
+    (1.275, 4.30, 1, [WEST, MID, EAST, CENTER], [HOME]),
+    (1.05, 3.40, 1, [WEST, MID, EAST, CENTER], [APPROACH, HOME]),
     (2.7, 2.15, 2, [MID, EAST, CENTER], [WEST, APPROACH, HOME]),
     # At the same longitudinal progress, preserve the west turn if the robot
     # is still outside the bypass lane and has not reached the middle segment.

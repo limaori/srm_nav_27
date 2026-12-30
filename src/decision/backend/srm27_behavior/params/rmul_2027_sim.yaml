@@ -5,8 +5,9 @@ named_waypoints:
   rmul_supply: {x: 1.65, y: 7.76, yaw: 0.0}
   rmul_passage_exit: {x: 6.10, y: 7.76, yaw: 0.0}
   rmul_center: {x: 6.30, y: 4.30, yaw: 0.0}
-  # 南侧绕行通道途经点沿静态地图自由区中线布置；不改全局规划器。
-  rmul_bypass_approach: {x: 1.50, y: 4.40, yaw: 0.0}
+  # 出发和返家共用西侧引导点，留出会车空间，减少在补给区边缘的反复退行。
+  rmul_bypass_approach: {x: 1.05, y: 4.00, yaw: 0.0}
+  # 南侧转角和中点沿静态地图自由区中线布置。
   rmul_bypass_west: {x: 1.60, y: 1.85, yaw: 0.0}
   rmul_bypass_middle: {x: 4.40, y: 1.85, yaw: 0.0}
   rmul_bypass_east: {x: 6.25, y: 1.85, yaw: 0.0}
