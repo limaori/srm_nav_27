@@ -513,6 +513,7 @@ def test_passage_profile_controls_both_costmaps_and_routes_rotation_through_arbi
     from tempfile import TemporaryDirectory
 
     import yaml
+    from PIL import Image
     from srm27_robot_description import load_geometry
 
     module = _load_launch_module()
@@ -521,6 +522,18 @@ def test_passage_profile_controls_both_costmaps_and_routes_rotation_through_arbi
         "terrain_vehicle_height", geometry["collision"]["overall_height"])
     model = [2.0, 1.0, 4.0, 3.0, 0.35, 0.10, 2.70, 1.30, 1.60]
     with TemporaryDirectory() as tmp:
+        # A semantic mask gives Nav2 a temporary navigation.yaml. The passage
+        # profile must still be validated against the surveyed map name.
+        source_map = Path(tmp) / "rmuc_2027_real.yaml"
+        source_image = source_map.with_suffix(".pgm")
+        Image.new("L", (100, 100), 254).save(source_image)
+        source_map.write_text(yaml.safe_dump({
+            "image": source_image.name, "resolution": 0.05, "origin": [0, 0, 0],
+        }))
+        (Path(tmp) / "semantic_map.yaml").write_text(yaml.safe_dump({"zones": [{
+            "code": "enemy_supply_zone", "type": "forbidden",
+            "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]],
+        }]}))
         profile = Path(tmp) / "passage_profile.yaml"
         profile.write_text(yaml.safe_dump({
             "calibrated": True,
@@ -532,13 +545,20 @@ def test_passage_profile_controls_both_costmaps_and_routes_rotation_through_arbi
         }))
         # 不传 passage_geometry 时自动使用 srm27_robot_description 唯一默认车模。
         _, context, includes, _, _ = _make_context(module, {
-            "map": str(Path(tmp) / "rmuc_2027_real.yaml"),
+            "map": str(source_map),
             "params_file": str(FAKEYAW_PARAMS),
             "passage_profile": str(profile),
         })
         for action in module._resolve_passage_rotation(context):
             action.execute(context)
         nav_args = _include_arguments(includes, context, "nav2_stack_launch.py")
+        masked_map = Path(nav_args["map"])
+        assert masked_map != source_map
+        with Image.open(yaml.safe_load(masked_map.read_text())["image"]) as image:
+            assert image.getpixel((10, 89)) == 0
+            assert image.getpixel((60, 59)) == 254
+        with Image.open(source_image) as image:
+            assert image.getpixel((10, 89)) == 254
         mux_args = _include_arguments(includes, context, "srm_chassis_control.launch.py")
         assert mux_args["spin_topic"] == "passage/rotation_cmd"
         assert mux_args["output_topic"] == "cmd_vel_chassis"
@@ -551,6 +571,23 @@ def test_passage_profile_controls_both_costmaps_and_routes_rotation_through_arbi
             assert layer["model"] == model
             assert abs(layer["static_half_width"] - 0.385) < 1e-6
             assert layer["route_exclusion"] == (name == "global_costmap")
+
+
+def test_slam_does_not_read_a_placeholder_navigation_map():
+    from tempfile import TemporaryDirectory
+
+    module = _load_launch_module()
+    with TemporaryDirectory() as tmp:
+        placeholder = Path(tmp) / "unsurveyed.yaml"
+        _, context, _, _, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "map": str(placeholder), "slam": "True",
+            "odometry_frontend": "point_lio", "use_zlocalization_backend": "False",
+        })
+        for action in module._resolve_passage_rotation(context):
+            action.execute(context)
+        assert context.launch_configurations["map"] == str(placeholder)
+        assert context.launch_configurations["passage_rotation_enabled"] == "False"
+        assert not placeholder.exists()
 
 
 def test_passage_profile_rejects_uncalibrated_or_mismatched_map():

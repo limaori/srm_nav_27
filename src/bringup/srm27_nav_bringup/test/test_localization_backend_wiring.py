@@ -512,6 +512,7 @@ def test_model_localization_and_passage_profiles():
     import os
     from unittest.mock import patch
     import yaml
+    from PIL import Image
     from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
     from srm27_robot_description import model_launch_actions
     from launch import LaunchContext
@@ -557,7 +558,22 @@ def test_model_localization_and_passage_profiles():
                     assert config["ign_sim_pointcloud_tool"]["ros__parameters"]["n_scan"] == (32 if legacy else 48)
                     follow = config["controller_server"]["ros__parameters"]["FollowPath"]
                     assert ("passage" in follow) != legacy
-                    assert ("srm27_clearance_" in args["map"]) == legacy
+                    # Both models need the opposing supply blocked. Only
+                    # legacy is too tall for the two surveyed low passages.
+                    grid = Path(args["map"])
+                    meta = yaml.safe_load(grid.read_text())
+                    ox, oy, yaw = meta["origin"]
+                    assert yaw == 0
+                    scale = meta["resolution"]
+                    with Image.open(grid.parent / meta["image"]) as image:
+                        def pixel(x, y):
+                            return image.getpixel((int((x - ox) / scale),
+                                                   image.height - 1 - int((y - oy) / scale)))
+
+                        assert pixel(11.175, 1.375) == 0
+                        assert pixel(1.425, 7.225) > 200
+                        for opening in ((3.8, 7.76), (8.8, 0.84)):
+                            assert pixel(*opening) == (0 if legacy else 254)
             args = expand("sim_slam_launch.py", "nav_srm_simulation_launch.py", {"world": "rmul_2027"})
             args = expand("nav_srm_simulation_launch.py", "nav2_stack_launch.py", args)
             args = expand("nav2_stack_launch.py", "nav2_slam_launch.py", args)

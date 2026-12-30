@@ -333,8 +333,11 @@ class RealPlannerParams(RewrittenYaml):
             config = yaml.safe_load(stream)
         if profile:
             settings = context.launch_configurations
+            # A semantic mask changes the navigation filename, not the map
+            # against which the operator surveyed the passage geometry.
+            source_map = settings.get("passage_source_map", settings.get("map", ""))
             configure_real_passages(
-                config, profile, settings.get("map", ""), settings.get("robot_model"),
+                config, profile, source_map, settings.get("robot_model"),
                 settings.get("dongshao_mode", "normal"), settings.get("passage_geometry"),
             )
 
@@ -411,17 +414,17 @@ def _resolve_passage_rotation(context):
             SetLaunchConfiguration("selected_spin_topic", upstream),
         ]
     map_file = settings.get("map", "")
-    if map_file:
+    map_actions = []
+    if enabled:
+        map_actions.append(SetLaunchConfiguration("passage_source_map", map_file))
+    # The real SLAM entry point can pass a placeholder for a future survey.
+    if map_file and not _as_bool(settings.get("slam", "False")):
         blocked = apply_semantic_forbidden_zones(map_file)
         if blocked != str(Path(map_file).resolve()):
-            map_action = [SetLaunchConfiguration("map", blocked)]
-        else:
-            map_action = []
-    else:
-        map_action = []
+            map_actions.append(SetLaunchConfiguration("map", blocked))
     if enabled and (not _as_bool(settings["use_chassis_mux"]) or not upstream):
         raise ValueError("实车过洞需要底盘 mux 和独立自转话题")
-    return map_action + [
+    return map_actions + [
         SetLaunchConfiguration("passage_rotation_enabled", str(enabled)),
         SetLaunchConfiguration("selected_spin_topic", "passage/rotation_cmd" if enabled else upstream),
     ]
