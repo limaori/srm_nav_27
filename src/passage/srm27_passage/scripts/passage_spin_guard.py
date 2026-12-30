@@ -21,7 +21,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from srm27_minco_interfaces.msg import PassageState
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
@@ -36,10 +36,12 @@ class PassageSpinGuard(Node):
         self.occupied_region = None
         self.odometry_ready = False
         self.backend_state = None
+        self.defense_until = 0.0
         self.pose_buffer = Buffer(node=self)
         self.pose_listener = TransformListener(self.pose_buffer, self)
         self.create_subscription(Odometry, "lidar_odometry", self.on_odometry, 1)
         self.create_subscription(Twist, upstream, self.on_upstream, 1)
+        self.create_subscription(Bool, "decision/defense_spin", self.on_defense, 1)
         self.create_subscription(PassageState, "passage/state", self.on_passage_state, 1)
         self.create_subscription(PolygonStamped, "passage/occupied_region", self.on_occupied, 1)
         status_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -61,8 +63,13 @@ class PassageSpinGuard(Node):
         self.upstream = (time.monotonic(), msg.angular.z) if math.isfinite(msg.angular.z) else None
         self.publish_selected()
 
+    def on_defense(self, msg):
+        self.defense_until = time.monotonic() + 0.20 if msg.data else 0.0
+        self.publish_selected()
+
     def on_passage_state(self, msg):
-        inhibit = (msg.phase != PassageState.PHASE_IDLE) or bool(msg.under_beam)
+        inhibit = (msg.phase != PassageState.PHASE_IDLE or msg.under_beam or
+                   msg.committed or msg.lower_gimbal_requested)
         self.passage_state = (time.monotonic(), inhibit)
         self.publish_selected()
 
@@ -104,8 +111,10 @@ class PassageSpinGuard(Node):
     def publish_selected(self):
         now = time.monotonic()
         command = Twist()
-        # 后端失去可信位姿时，不能放行小陀螺。
-        if self.backend_state is not None:
+        # 只有决策明确授权的防御转速可在失信时通过。梁下、过洞及首次初始化仍优先。
+        defense = (now < self.defense_until and self.upstream is not None and
+                   self.upstream[1] == 8.0)
+        if self.backend_state is not None and not defense:
             receipt, trusted = self.backend_state
             if not trusted or now - receipt > 0.35:
                 self.output.publish(command)
@@ -118,7 +127,7 @@ class PassageSpinGuard(Node):
         # 过洞预告/对齐/穿行/退洞期间或车体仍处于梁下占用区时，禁止上游小陀螺抢权。
         if self.passage_state is not None:
             receipt, inhibit = self.passage_state
-            if now - receipt <= 0.35 and inhibit:
+            if inhibit and (defense or now - receipt <= 0.35):
                 self.output.publish(command)
                 return
         if self.inside_occupied_region():

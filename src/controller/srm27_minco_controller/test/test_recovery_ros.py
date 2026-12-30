@@ -3,6 +3,8 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
+import shutil
 import signal
 import subprocess
 import time
@@ -15,6 +17,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from action_msgs.msg import GoalStatus
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseStamped, TransformStamped, Twist
+from launch import LaunchContext
 from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import PointCloud2, Imu
 from rclpy.parameter import Parameter
@@ -226,6 +229,14 @@ class Rig:
             bt[key] = bt[key].replace('$(find-pkg-share srm27_nav_bringup)', str(NAV))
         file = self.out / 'params.yaml'
         file.write_text(yaml.safe_dump(config))
+        # Use the production topic-mode planner. The base YAML alone loads
+        # Theta*, which cannot answer FollowPath's MINCO trajectory requests.
+        rewriter = runpy.run_path(str(NAV / 'launch/nav2_stack_launch.py'))['MincoPlannerParams']
+        runtime = Path(rewriter(source_file=str(file), param_rewrites={}).perform(LaunchContext()))
+        try:
+            shutil.copyfile(runtime, file)
+        finally:
+            runtime.unlink()
         for name, package in [('controller_server', 'nav2_controller'), ('planner_server', 'nav2_planner'),
                               ('smoother_server', 'nav2_smoother'), ('behavior_server', 'nav2_behaviors'),
                               ('bt_navigator', 'nav2_bt_navigator')]:

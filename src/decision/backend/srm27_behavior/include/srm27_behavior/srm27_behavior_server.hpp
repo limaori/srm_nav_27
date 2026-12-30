@@ -103,6 +103,17 @@ private:
   bool has_bypass_corners_ = false;
   std::optional<double> bypass_mid_along_;
   void initNavActionStatus();
+  void initNavigationFeedback();
+  std::string ulDefenseReason(bool localization_ready, bool stationary);
+  using SteadyTime = std::chrono::steady_clock::time_point;
+  std::atomic<SteadyTime> last_translation_{};
+  std::atomic<SteadyTime> planner_failed_at_{};
+  std::atomic<SteadyTime> recovery_at_{};
+  std::atomic<SteadyTime> controller_hold_at_{};
+  std::atomic<bool> backup_active_{false};
+  rclcpp::SubscriptionBase::SharedPtr backup_status_;
+  SteadyTime navigation_since_{};
+  int armed_match_{-1};
   void initPassageInputs();
   void refreshInputState();
   void refreshPassageState();
@@ -118,6 +129,7 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr rotation_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr hold_spin_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr permit_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr defense_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedPtr guard_client_;
   rclcpp::Client<rcl_interfaces::srv::SetParameters>::SharedFuture guard_future_;

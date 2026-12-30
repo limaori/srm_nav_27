@@ -2353,7 +2353,7 @@ def _read_json_file(path):
         return None
 
 def _valid_record_id(rid):
-    return isinstance(rid, str) and bool(RECORD_ID_RE.match(rid))
+    return isinstance(rid, str) and bool(RECORD_ID_RE.fullmatch(rid))
 
 def _live_collector_running():
     with live_lock:
@@ -2391,7 +2391,8 @@ def _find_recording(rid):
     for folder, saved in ((RECORD_SAVED, True), (RECORD_PENDING, False)):
         package = folder / f"{rid}.json"
         meta_path = folder / f"{rid}.meta.json"
-        if package.is_file() and meta_path.is_file():
+        if (not folder.is_symlink() and not package.is_symlink() and not meta_path.is_symlink()
+                and package.is_file() and meta_path.is_file()):
             return package, meta_path, saved
     return None
 
@@ -2487,14 +2488,17 @@ def record_stop():
 def recording_list():
     recordings = []
     for folder, saved in ((RECORD_PENDING, False), (RECORD_SAVED, True)):
-        if not folder.is_dir():
+        if folder.is_symlink() or not folder.is_dir():
             continue
         for meta_path in folder.glob("*.meta.json"):
+            if meta_path.is_symlink():
+                continue
             meta = _read_json_file(meta_path)
             if not isinstance(meta, dict):
                 continue
-            rid = clean(meta.get("id")).strip()
-            if not _find_recording(rid):
+            rid = meta.get("id")
+            found = _find_recording(rid)
+            if not found or found[1] != meta_path:
                 continue
             package = folder / f"{rid}.json"
             meta = dict(meta)
@@ -2538,18 +2542,31 @@ def recording_save(rid):
         return meta
 
 def recording_discard(rid):
+    return _remove_recording(rid, saved=False)
+
+
+def recording_delete(rid):
+    return _remove_recording(rid, saved=True)
+
+
+def _remove_recording(rid, *, saved):
     if not _valid_record_id(rid):
         raise ValueError("无效的录制 id")
     with record_lock:
         found = _find_recording(rid)
         if found is None:
             raise ValueError("找不到这个录制")
-        package, meta_path, saved = found
-        if saved:
-            raise ValueError("已保存的录制不能在待保存列表里丢弃")
-        current = recording_status()
+        package, meta_path, is_saved = found
+        if saved != is_saved:
+            raise ValueError("录制保存状态已变化，请刷新回放列表后重试")
+        meta = _read_json_file(meta_path)
+        if not isinstance(meta, dict) or meta.get("id") != rid:
+            raise ValueError("录制元数据与录制 id 不一致")
+        current = _read_json_file(RECORD_STATUS) if RECORD_STATUS.exists() else {}
+        if not isinstance(current, dict):
+            raise ValueError("录制状态异常，请刷新后重试")
         if current.get("id") == rid and current.get("state") in {"recording", "starting", "stopping"}:
-            raise ValueError("录制仍在进行，不能丢弃")
+            raise ValueError("录制仍在进行，不能删除")
         for path in (package, meta_path):
             try:
                 path.unlink()
@@ -2665,8 +2682,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(404)
             package, _, saved = found
             if path.endswith("/download") and not saved:
-                return self.send_error(409, "录制尚未保存")
-            data = package.read_bytes()
+                return self.send_error(409, "Recording has not been saved")
+            try:
+                data = package.read_bytes()
+            except FileNotFoundError:
+                return self.send_error(404)
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -2814,8 +2834,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/record/stop": return self.send_json(record_stop())
             if path == "/api/recordings/save":
                 return self.send_json(recording_save(clean(c.get("id")).strip()))
-            if path == "/api/recordings/discard":
-                return self.send_json(recording_discard(clean(c.get("id")).strip()))
+            if path in ("/api/recordings/delete", "/api/recordings/discard"):
+                host = self.headers.get("Host", "")
+                if (self.client_address[0] != "127.0.0.1"
+                        or host not in (f"localhost:{PORT}", f"127.0.0.1:{PORT}")
+                        or self.headers.get("Origin") != "http://" + host):
+                    raise ValueError("删除录制仅支持本机调试台")
+                if not isinstance(c, dict) or set(c) != {"id"}:
+                    raise ValueError("仅允许指定一个录制 id")
+                remove = recording_delete if path.endswith("/delete") else recording_discard
+                return self.send_json(remove(c["id"]))
             self.send_error(404)
         except Exception as e: self.send_json({"valid":False, "error":str(e)}, 400)
 

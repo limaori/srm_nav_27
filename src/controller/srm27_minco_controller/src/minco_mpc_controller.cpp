@@ -627,6 +627,7 @@ void MincoMpcController::activate()
 {
   path_progress_.reset();
   last_diagnostics_stop_reason_ = "none";
+  last_recovery_active_ = false;
   last_trajectory_invalidation_reason_ = "none";
   active_ = true;
   passage_executor_.activate();
@@ -1150,9 +1151,6 @@ void MincoMpcController::invalidateTrajectory(const std::string & _reason, doubl
 
 bool MincoMpcController::handlePlanningFailure(const State2D & _state, double _now_stamp)
 {
-  if (awaiting_validation_) {
-    return false;
-  }
   if (!_state.valid || !esdf_) {
     return false;
   }
@@ -1197,12 +1195,13 @@ bool MincoMpcController::handlePlanningFailure(const State2D & _state, double _n
     return false;
   }
   if (decision == srm27_minco_core::RecoveryDecision::kNoEscapeDirection) {
+    diagnostics_.recovery_trigger = recovery_decider_.lastTrigger();
     // 没方向就不进脱困：没有方向的脱困等于原地不动，只会把可恢复的卡死变成永久卡死。
     RCLCPP_WARN_THROTTLE(
       (parent_.lock())->get_logger(), *(parent_.lock())->get_clock(), 2000,
       "MincoMpcController: 卡死 (净空 %.3f m < %.2f m) "
       "但距离场给不出逃逸方向，"
-      "保持原状态继续重试（不作脱困、不抛异常）",
+      "保持停车，建轨宽限到期后交给行为树",
       clearance, recovery_stuck_clearance_);
     return false;
   }
@@ -1645,7 +1644,7 @@ void MincoMpcController::refreshExternalTrajectory(
     &external_trajectory_, srm27_minco_interfaces::msg::MincoTrajectory::ConstSharedPtr{});
   if (!message) {
     // 外部规划器仅在求解成功时发布轨迹；若尚未拿到可执行轨迹，每个请求周期按现有净空检查区分“起点被堵”与“前方普通障碍”。
-    if (request_due && !std::atomic_load(&trajectory_)) {
+    if (request_due && !std::atomic_load(&trajectory_) && canAttemptRecovery()) {
       handlePlanningFailure(state, now_stamp);
     }
     return;
@@ -1864,6 +1863,8 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
 
       terminal_stop_.reset();
       recovery_decider_.reset();
+      // Rebuild from a post-revocation costmap before accepting any escape command.
+      esdf_.reset();
       last_local_path_.clear();
       has_planning_path_ = false;
       last_full_revalidation_stamp_ = -1.0;
@@ -1909,7 +1910,7 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
     // 日志才能知道原因， 而 `ros2 topic echo .../diagnostics`
     // 是最顺手的观测入口。
     publishDiagnostics(node, diagnostics_, now_stamp);
-    if (awaiting_validation_) {
+    if (!canAttemptRecovery()) {
       return command;
     }
     if (build_start_stamp_ < 0.0) {
@@ -2135,10 +2136,13 @@ geometry_msgs::msg::TwistStamped MincoMpcController::computeVelocityCommands(
   // （复验会把已经在脱困的轨迹判死、重规划会和工作线程抢算力）。
   {
     geometry_msgs::msg::TwistStamped escape_command;
-    if (!awaiting_validation_ && updateRecovery(state, now_stamp, node, &escape_command)) {
+    if (canAttemptRecovery() && updateRecovery(state, now_stamp, node, &escape_command)) {
       if (guard_) {
         const auto d = gateState();
-        if (d.phase != Gate::Phase::Running || d.execution_epoch != execution_epoch_) {
+        // In arena replan mode the segment and braking path were checked against
+        // this cycle's ESDF. Do not promote the gate to Running or unlock MPC.
+        if (!d.canPlan() || d.execution_epoch != execution_epoch_ ||
+          (!replan_on_recovery_ && d.phase != Gate::Phase::Running)) {
           return hold(d);
         }
       }
@@ -2613,19 +2617,26 @@ void MincoMpcController::publishDiagnostics(
   if (!diagnostics_pub_ || !diagnostics_pub_->is_activated()) {
     return;
   }
-  // A throttled sample can hide a complete stop/replan transition. Emit those
-  // edges immediately.
-  const bool transition = (guard_ && last_gate_reason_ != _diag.localization_gate) ||
+  // A failed escape search is reported only on the actual search cycle.
+  // It already has a cooldown and can disappear between periodic samples.
+  const bool transition = last_recovery_active_ != _diag.recovery_active ||
+    _diag.recovery_trigger == "no_escape_direction" ||
+    (guard_ && last_gate_reason_ != _diag.localization_gate) ||
     last_diagnostics_stop_reason_ != _diag.stop_reason;
   if (!transition && (_now_stamp - last_diagnostics_stamp_) < diagnostics_period_) {
     return;
   }
   last_gate_reason_ = _diag.localization_gate;
+  last_recovery_active_ = _diag.recovery_active;
   last_diagnostics_stop_reason_ = _diag.stop_reason;
   last_diagnostics_stamp_ = _now_stamp;
   const bool healthy = _diag.planning_result == "success" || _diag.planning_result == "idle" ||
                        _diag.planning_result == "external_trajectory";
   ControllerDiagnostics diagnostic = _diag;
+  diagnostic.recovery_enter_count = recovery_enter_count_;
+  diagnostic.recovery_failures = recovery_decider_.consecutiveFailures();
+  diagnostic.recovery_repeat_suppressed_count = recovery_decider_.repeatSuppressedCount();
+  diagnostic.recovery_stale_abort_count = recovery_stale_abort_count_;
   diagnostic.external_validation_result = last_external_validation_result_;
   diagnostic.trajectory_invalidation_reason = last_trajectory_invalidation_reason_;
   diagnostic_msgs::msg::DiagnosticArray array =

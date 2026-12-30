@@ -110,7 +110,7 @@ MINCO 轨迹、位姿/速度、定位与导航状态、诊断、关键事件，�
 - 未保存录制保存在 `.nav_debug/recordings/pending/`，保存后移动到 `.nav_debug/recordings/saved/`；每份录制有
   `<id>.json` 回放包和 `<id>.meta.json` 元数据。元数据包含 `id`、标题、模式、起止时间、时长、大小、行数、
   是否截断等。保存操作只移动文件并更新元数据，不会重新采集。
-- 未保存录制也会出现在“回放包管理 → 服务端录制”，可以打开、保存或丢弃；已保存录制提供“下载”。下载得到的
+- 未保存录制也会出现在“回放包管理 → 服务端录制”，可以打开、保存或丢弃。已保存录制提供“下载”和“删除”。确认删除后同时移除该包和元数据，无法恢复。下载得到的
   `.json` 可以在另一台机器上通过“打开回放包”重新导入。服务端录制不占页面“最多 4 个本地包”的名额。
 - 录制开始时先保存当前画面的地图、最新路径、全局/局部代价图和每个数据流的最新一条样本，保证回放开头就有
   上下文；之后持续追加新样本、路径更新、地图/代价图更新和关键事件。代价图在录制期间限频约 1 Hz，内容不变时
@@ -123,7 +123,7 @@ MINCO 轨迹、位姿/速度、定位与导航状态、诊断、关键事件，�
   调试服务正常退出时也会尝试先结束正在进行的录制。服务端重启后，已保存录制仍可通过“服务端录制”列表打开，
   没有点保存的临时录制仍保留在 `pending/`，可以继续保存或手动丢弃。
 
-相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，决策页按地图版本读取）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`POST /api/waypoints/delete`（`{"file":"文件名"}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`（后两个请求体为 `{"id":"..."}`；下载只允许已保存录制）。
+相关本机接口：`GET /api/version`（程序版本）、`GET /api/live`（实时快照）、`GET /api/live/map`（地图栅格，决策页按地图版本读取）、`POST /api/launch/cleanup`（一键清理栈）；实时接口只在浏览器进入“实时”视图时由页面轮询。航点接口为 `GET /api/waypoints/options`、`GET /api/waypoints/capture?action=start|poll|pose|stop`、`POST /api/waypoints/save`（`{"map":"地图名","points":[[x,y,yaw]]}`）、`POST /api/waypoints/delete`（`{"file":"文件名"}`）、`GET /api/waypoints/status`、`POST /api/waypoints/start`、`POST /api/waypoints/stop`；启动选项里的 PCD/先验包清单位于 `GET /api/launch/options` 的 `pcds`、`pcd_defaults`、`zloc_maps`、`zloc_defaults` 字段。录制接口为 `GET /api/record/status`、`POST /api/record/start`、`POST /api/record/stop`、`GET /api/recordings`、`GET /api/recordings/data?id=...`、`GET /api/recordings/download?id=...`、`POST /api/recordings/save`、`POST /api/recordings/discard`、`POST /api/recordings/delete`。保存、丢弃和删除的请求体均为 `{"id":"..."}`。丢弃只处理待保存录制，删除只处理已保存录制，两者要求本机同源请求。录制中、文件缺失、元数据标识不匹配或软链接均拒绝删除。下载只允许已保存录制。
 
 
 ### 仿真建图键盘控制接口

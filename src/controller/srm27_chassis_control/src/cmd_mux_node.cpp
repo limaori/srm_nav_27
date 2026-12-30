@@ -23,7 +23,8 @@
 ///   <output_topic> 最终执行命令（mux 是唯一发布者）
 ///
 /// `spin_topic` 留空时导航同时拥有平移与 wz。到点后 behavior/hold_spin
-/// 仅在导航已停/超时时接管原地转速；人工停车或决策许可超时清除所有输入。
+/// 仅在导航已停/超时时接管原地转速。双输入的 UL 防御只允许新鲜的 +8 自转，
+/// 不解锁平移或驻点命令。人工停车或决策心跳超时清除所有输入。
 ///
 /// 两路各自计时、互不影响：导航停了决策层还能让底盘原地转，决策层停发导航照常走。
 /// `wz` 还带变化率限制（`wz_ramp`，默认与 MINCO 的 max_angular_accel 同档 4.5 rad/s²），
@@ -134,6 +135,16 @@ public:
         this->hold_wz_ = std::isfinite(msg->data) ? msg->data : 0.0;
         this->hold_watchdog_.markInput(std::chrono::steady_clock::now());
       });
+    this->defense_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+      "decision/defense_spin", qos,
+      [this](const std_msgs::msg::Bool::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        if (!this->stopped_ && msg->data) {
+          this->defense_watchdog_.markInput(std::chrono::steady_clock::now());
+        } else {
+          this->defense_watchdog_.reset();
+        }
+      });
     this->decision_sub_ = this->create_subscription<std_msgs::msg::Bool>(
       "decision/motion_permit", qos,
       [this](const std_msgs::msg::Bool::SharedPtr msg) {
@@ -144,8 +155,10 @@ public:
           this->nav_ = geometry_msgs::msg::Twist();
           this->nav_watchdog_.reset();
           this->hold_watchdog_.reset();
-          this->spin_watchdog_.reset();
-          this->spin_wz_ = 0.0;
+          if (!this->defenseOnly(std::chrono::steady_clock::now())) {
+            this->spin_watchdog_.reset();
+            this->spin_wz_ = 0.0;
+          }
         }
       });
     if (this->dual_input_) {
@@ -226,6 +239,12 @@ private:
     return decision_required_ && (!decision_permit_ || decision_watchdog_.expired(now));
   }
 
+  bool defenseOnly(TwistWatchdog::TimePoint now) const
+  {
+    return dual_input_ && decision_required_ && !decision_permit_ &&
+           !decision_watchdog_.expired(now) && !defense_watchdog_.expired(now);
+  }
+
   void onNavCommand(const geometry_msgs::msg::Twist & _msg)
   {
     const auto now = std::chrono::steady_clock::now();
@@ -266,7 +285,7 @@ private:
     bool rejected = false;
     {
       std::lock_guard<std::mutex> lock(this->mutex_);
-      if (this->stopped_ || this->decisionBlocked(now)) {
+      if (this->stopped_ || (this->decisionBlocked(now) && !this->defenseOnly(now))) {
         this->spin_wz_ = 0.0;
         this->spin_watchdog_.reset();
         return;
@@ -293,6 +312,7 @@ private:
   {
     std::lock_guard<std::mutex> lock(this->mutex_);
     this->stopped_ = true;
+    this->defense_watchdog_.reset();
     this->nav_ = geometry_msgs::msg::Twist();
     this->spin_wz_ = 0.0;
     this->nav_watchdog_.reset();
@@ -331,6 +351,7 @@ private:
       const bool required = this->get_parameter("decision_required").as_bool();
       if (required != this->decision_required_) {
         this->decision_required_ = required;
+        this->defense_watchdog_.reset();
         this->spin_watchdog_.reset();
         this->spin_wz_ = 0.0;
         this->nav_ = geometry_msgs::msg::Twist();
@@ -341,7 +362,10 @@ private:
       MixInput input;
       bool navExpired = false;
       bool spinExpired = false;
-      const bool stopped = this->stopped_ || this->decisionBlocked(now);
+      const bool defense = this->defenseOnly(now);
+      // A zero from passage arbitration always wins. Never synthesize wz here.
+      const bool stopped = this->stopped_ || (this->decisionBlocked(now) &&
+        !(defense && !this->spin_watchdog_.expired(now) && this->spin_wz_ == 8.0));
       if (stopped) {
         this->nav_ = geometry_msgs::msg::Twist();
         this->nav_watchdog_.reset();
@@ -349,7 +373,7 @@ private:
         this->spin_watchdog_.reset();
         this->spin_wz_ = 0.0;
       } else {
-        navExpired = this->nav_watchdog_.expired(now);
+        navExpired = defense || this->nav_watchdog_.expired(now);
         if (!navExpired) {
           input.nav_vx = this->nav_.linear.x;
           input.nav_vy = this->nav_.linear.y;
@@ -364,7 +388,7 @@ private:
         const bool nav_still = std::abs(input.nav_vx) < 1e-6 &&
           std::abs(input.nav_vy) < 1e-6 &&
           (this->dual_input_ || std::abs(input.nav_wz) < 1e-6);
-        if (nav_still && !this->hold_watchdog_.expired(now) && this->hold_wz_ != 0.0) {
+        if (!defense && nav_still && !this->hold_watchdog_.expired(now) && this->hold_wz_ != 0.0) {
           if (this->dual_input_) {
             input.spin_valid = true;
             input.spin_wz = this->hold_wz_;
@@ -538,6 +562,7 @@ private:
       addKeyValue("stopped", this->stopped_ ? "true" : "false");
       addKeyValue("decision_required", this->decision_required_ ? "true" : "false");
       addKeyValue("decision_permit", this->decision_permit_ ? "true" : "false");
+      addKeyValue("defense_only", this->defenseOnly(std::chrono::steady_clock::now()) ? "true" : "false");
       addKeyValue("decision_expired", this->decision_watchdog_.expired(
         std::chrono::steady_clock::now()) ? "true" : "false");
     }
@@ -598,6 +623,8 @@ private:
 
   TwistWatchdog nav_watchdog_{0.3};
   TwistWatchdog decision_watchdog_{0.5};
+  TwistWatchdog defense_watchdog_{0.20};
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr defense_sub_;
   bool decision_required_{true};
   bool decision_permit_{false};
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr decision_sub_;

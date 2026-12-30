@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Audit one red-side RMUL 2027 nav_debug recording offline. No ROS graph is touched."""
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 import csv
 from itertools import groupby
@@ -84,9 +85,23 @@ def contacts(directory, *, clock_range=None):
     return result
 
 
+def defense_authorized(v):
+    return (v.get('spin_mode') == 'DEFENSE' and v.get('wz') == 8.
+            and v.get('defense_reason') in ('localization', 'recovery', 'planning', 'retry', 'no_translation')
+            and v.get('game_type') == 4 and v.get('game_progress') == 4
+            and 0 < v.get('remain_time', 0) <= 300 and v.get('hp', 0) > 0
+            and all(v.get(key) is True for key in ('status_valid', 'referee_ready', 'chassis_enabled',
+                                                   'guard_ready', 'waypoints_calibrated'))
+            and v.get('passage_phase') == 0 and all(v.get(key) is False for key in (
+                'passage_under_beam', 'passage_lower_gimbal', 'passage_committed', 'dry_run'))
+            and (v.get('defense_reason') != 'localization' or v.get('motion_permit') is False))
+
+
 def untrusted_output(data):
     """Decision permission and the interlocked chassis command are separate signals."""
     samples = []
+    decisions = data.get('decision', [])
+    times = [r[0] for r in decisions]
     output = series(data['sim'], 4) if data.get('sim') else None
     for trusted, group in groupby(data.get('loc', []), key=lambda r: len(r) < 3 or str(r[2]).lower() != 'false'):
         if trusted:
@@ -97,8 +112,20 @@ def untrusted_output(data):
             continue
         # Allow for transport and the two independent subscriber sampling rates.
         commands = [] if output is None else output[(output[:, 0] >= start + 150) & (output[:, 0] <= end)]
-        samples.append(dict(start_ms=start, end_ms=end, n=len(commands), max_abs_cmd=(
-            float(np.max(np.abs(commands[:, 1:]))) if len(commands) else None)))
+        report = dict(start_ms=start, end_ms=end, n=len(commands), max_abs_cmd=(
+            float(np.max(np.abs(commands[:, 1:]))) if len(commands) else None))
+        for t, vx, vy, wz in commands:
+            if max(abs(vx), abs(vy), abs(wz)) <= .01:
+                continue
+            i = bisect_right(times, t) - 1
+            v = decisions[i][1] if i >= 0 else {}
+            # Include the mux angular ramp. Authorization never permits translation here.
+            if (i < 0 or t - times[i] >= 200 or not defense_authorized(v)
+                    or v.get('motion_permit') is not False or v.get('defense_reason') != 'localization'
+                    or math.hypot(vx, vy) > .01 or not 0 <= wz <= 8.):
+                report['unsafe'] = True
+                break
+        samples.append(report)
     return samples
 
 
@@ -201,6 +228,8 @@ def audit(data):
     cycles = []
     for t, v in rows:
         hp, mode, spin = v['hp'], v['mode'], v['spin_mode']
+        if spin == 'DEFENSE' and not defense_authorized(v):
+            issues.append('invalid defense authorization')
         if v['status_valid'] and not (v['max_hp'] > 0 and 0 <= hp <= v['max_hp']):
             issues.append('invalid HP range')
         if v['route'] != route or route not in ('passage', 'bypass'):
@@ -285,7 +314,7 @@ def audit(data):
     if nav['single']:
         issues.append('unexpected single-pose navigation')
     inhibited = untrusted_output(data)
-    if any(s['n'] and s['max_abs_cmd'] > .01 for s in inhibited):
+    if any(s.get('unsafe') for s in inhibited):
         issues.append('nonzero chassis command while localization untrusted')
     return dict(route=route, cycles=cycles, transitions=changes, crossings=passes, spin_rad_s=speeds,
                 untrusted_output=inhibited,

@@ -332,6 +332,11 @@ private:
   rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr guard_action_subscription_;
   std::uint64_t execution_epoch_{0};
   bool awaiting_validation_{false};
+  // Called only after canPlan() and epoch checks. The arena gate permits a
+  // separately validated escape and bounded BT fallback while waiting for MPC.
+  // The strict localization experiment still requires a validated trajectory first.
+  bool canAttemptRecovery() const { return !awaiting_validation_ || replan_on_recovery_; }
+  bool last_recovery_active_{false};
   std::string last_gate_reason_;
   std::mutex path_mutex_{};
   nav_msgs::msg::Path raw_path_{};

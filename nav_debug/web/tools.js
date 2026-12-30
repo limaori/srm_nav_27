@@ -2664,7 +2664,7 @@ $('evalBase').onchange = async () => {
   $('evalStatus').textContent = '正在读取基准包…';
   try {
     const other = await dataFor(entry);
-    if (serial !== review.request || page !== 'perf') return;
+    if (serial !== review.request || page !== 'perf' || !library.includes(entry)) return;
     if (!sameScenario(other))
       throw Error('场地、车型或运行模式不同，请选择相同条件的回放包');
     review.baseline = entry;

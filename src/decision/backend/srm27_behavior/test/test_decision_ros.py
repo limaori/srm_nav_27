@@ -20,11 +20,14 @@ import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
 from rcl_interfaces.srv import SetParameters, SetParametersAtomically
 from ament_index_python.packages import get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
 from action_msgs.srv import CancelGoal
+from action_msgs.msg import GoalStatus, GoalStatusArray
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist
 from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
 from nav_msgs.msg import Odometry
@@ -148,7 +151,8 @@ class Arena:
             overrides.setdefault("waypoints_file", Path(__file__).resolve().with_name("ul_waypoints.yaml"))
         self.spawn("server", ["ros2", "run", "srm27_behavior", "srm27_behavior_server", "--ros-args",
                               "--params-file", str(params_dir / "sentry_behavior.yaml"), "-r", "__node:=srm27_behavior_server",
-                              *guard_remap, "-p", "use_sim_time:=false", "-p", "status_topic:=test/referee_identity",
+                              *guard_remap, "-r", "cmd_vel_nav_body:=cmd_vel_test_nav",
+                              "-p", "use_sim_time:=false", "-p", "status_topic:=test/referee_identity",
                               "-p", "dry_run:=false", "-p", "waypoints_calibrated:=true"] +
                    [part for key, value in overrides.items() for part in ("-p", f"{key}:={value}")])
         self.client = ActionClient(self.node, ExecuteTree, "srm27_behavior")
@@ -1194,6 +1198,7 @@ def test_mux_all_inputs_obey_decision_lease(spin_topic):
     spin = node.create_publisher(Twist, 'rotation_cmd', 1)
     hold = node.create_publisher(Float64, 'behavior/hold_spin', 1)
     permit = node.create_publisher(Bool, 'decision/motion_permit', 1)
+    defense = node.create_publisher(Bool, 'decision/defense_spin', 1)
     subscription = node.create_subscription(Twist, 'lease/output', outputs.append, 10)
     with (out / 'mux.log').open('w') as log:
         process = subprocess.Popen([
@@ -1202,11 +1207,13 @@ def test_mux_all_inputs_obey_decision_lease(spin_topic):
             '-p', "spin_topic:='rotation_cmd'" if spin_topic else "spin_topic:=''",
             '-p', 'wz_max:=9.0', '-p', 'wz_ramp:=25.0'],
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        def pump(seconds, allowed=None, command=None, rotation=None, stationary=None):
+        def pump(seconds, allowed=None, command=None, rotation=None, stationary=None, defending=None):
             end = time.monotonic() + seconds
             while time.monotonic() < end:
                 if allowed is not None:
                     permit.publish(Bool(data=allowed))
+                if defending is not None:
+                    defense.publish(Bool(data=defending))
                 if command is not None:
                     nav.publish(command)
                 if rotation is not None:
@@ -1236,6 +1243,18 @@ def test_mux_all_inputs_obey_decision_lease(spin_topic):
             assert abs(outputs[-1].angular.z - 7.) < .01  # stationary lease wins
             pump(.1, False, command, 5., 7.)
             stopped()  # permission close bypasses the angular ramp
+            pump(.4, False, command, 8., 7.)
+            stopped()  # ordinary 8 rad/s alone must never bypass a closed gate
+            pump(.4, False, command, 8., 7., True)
+            assert outputs[-1].linear.x == outputs[-1].linear.y == 0.
+            assert outputs[-1].angular.z == (8. if spin_topic else 0.)
+            pump(.3, False, command, 8., 7.)
+            stopped()  # a stale defense heartbeat cannot be renewed by the spin guard
+            for wz in (0., 5., -8., 8.1):
+                pump(.1, False, command, wz, 8., True)
+                stopped()
+            pump(.1, False, command, 8., 7., False)
+            stopped()
             pump(.4, True, command, 5., 0.)
             pump(.65, None, command, 5., 7.)
             stopped()  # decision freeze closes translation, spin and stationary hold
@@ -1486,7 +1505,7 @@ def test_ul_auto_passage_committed_defers_low_hp(ul_auto):
 
 
 @pytest.mark.parametrize("ul_auto", [{"ul.require_localization": "true"}], indirect=True)
-def test_ul_auto_backend_gate_cuts_translation_and_both_spin_leases(ul_auto):
+def test_ul_auto_backend_loss_allows_only_defense_spin(ul_auto):
     a = ul_auto
     pub = a.node.create_publisher(String, "backend_node/localization_state", 1)
     a.game.game_progress = 4
@@ -1494,9 +1513,13 @@ def test_ul_auto_backend_gate_cuts_translation_and_both_spin_leases(ul_auto):
     wait_for(lambda: a.reports and a.outputs and pub.get_subscription_count(), "projection listener")
     assert not a.reports[-1]["motion_permit"] and a.reports[-1]["localization_required"]
 
-    def stopped():
+    assert a.outputs[-1].angular.z == 0.  # No spin before first acquisition.
+
+    def defending():
         return (not a.reports[-1]["motion_permit"] and not a.reports[-1]["localization_ready"]
-                and a.outputs[-1].linear.x == 0. and a.outputs[-1].angular.z == 0.)
+                and a.reports[-1]["spin_mode"] == "DEFENSE" and a.reports[-1]["wz"] == 8.
+                and a.reports[-1]["defense_reason"] == "localization"
+                and a.outputs[-1].linear.x == a.outputs[-1].linear.y == 0. and a.outputs[-1].angular.z == 8.)
 
     state = ["status=NORMAL;pose_trusted=true;tf_frozen=false;tf_published=true"]
     stamp = [None]
@@ -1508,23 +1531,131 @@ def test_ul_auto_backend_gate_cuts_translation_and_both_spin_leases(ul_auto):
     timer = a.node.create_timer(.04, update)
     wait_for(lambda: a.outputs[-1].linear.x > 0, "no movement with a fresh projection")
     stamp[0] = a.node.get_clock().now().nanoseconds
-    wait_for(stopped, "duplicate projection stamps kept the command alive")
+    wait_for(defending, "duplicate projection stamps did not revoke translation")
     stamp[0] = None
     wait_for(lambda: a.outputs[-1].linear.x > 0, "no projection recovery")
     good = state[0]
     state[0] = "status=LOST;pose_trusted=false;tf_frozen=true;tf_published=false"
-    wait_for(stopped, "LOST during translation kept the mux enabled")
+    wait_for(defending, "LOST did not switch to rotation only")
+    a.manual_stop()
+    wait_for(lambda: a.outputs[-1].angular.z == 0., "manual stop lost to defense")
+    a.manual_stop(False)
+    wait_for(defending, "fresh defense did not resume")
+    os.killpg(a.processes[1].pid, signal.SIGSTOP)
+    try:
+        wait_for(lambda: a.outputs[-1].angular.z == 0., "frozen defense did not expire", timeout=1)
+        assert a.outputs[-1].linear.x == 0.
+    finally:
+        os.killpg(a.processes[1].pid, signal.SIGCONT)
+    wait_for(defending, "defense did not resume after watchdog")
     state[0] = good
     # The stationary 8 rad/s expectation below models arrival inside the
     # central control area, so provide the same RFID signal used in production.
     a.rfid.center_gain_point_rmul = 1
     a.x, a.y, a.succeed = 4.5, -3.2, True
-    wait_for(lambda: a.outputs[-1].angular.z > 7.9, "no stationary spin")
+    wait_for(lambda: a.reports[-1]['finished'] and a.reports[-1]['spin_mode'] == 'ARRIVED_FAST'
+             and a.reports[-1]['motion_permit'] and a.outputs[-1].angular.z > 7.9, "no stationary spin")
     state[0] = good.replace("tf_published=true", "tf_published=false")
-    wait_for(stopped, "status-only heartbeat renewed the hold lease")
+    wait_for(defending, "status-only heartbeat renewed the hold lease")
     state[0] = good
-    wait_for(lambda: a.outputs[-1].angular.z > 7.9, "no hold recovery")
+    wait_for(lambda: a.reports[-1]['motion_permit'] and a.outputs[-1].angular.z > 7.9, "no hold recovery")
     timer.cancel()
-    wait_for(stopped, "missing projections kept the hold lease alive")
+    wait_for(defending, "missing projections kept the hold lease alive")
     assert len(a.accepted()) == 1
+    a.status.current_hp = 0
+    wait_for(lambda: a.outputs[-1].angular.z == 0. and a.reports[-1]['spin_mode'] == 'MATCH_STOP',
+             "death did not revoke defense")
     a.check("backend_trust_and_stamp_guard")
+
+
+@pytest.mark.parametrize("ul_auto", [{"input_timeout_sec": .45}], indirect=True)
+def test_ul_auto_pose_loss_keeps_referee_and_chassis_interlocks(ul_auto):
+    a = ul_auto
+
+    def stationary(wz, spin):
+        report = a.reports[-1]
+        output = a.outputs[-1]
+        return (not report['motion_permit'] and report['spin_mode'] == spin
+                and report['wz'] == wz and output.angular.z == wz
+                and output.linear.x == output.linear.y == 0.)
+
+    a.game.game_progress = 4
+    a.goal(4.5, -3.2)
+    wait_for(lambda: a.outputs and a.outputs[-1].linear.x > 0, 'no initial travel')
+    a.suspended.add('pose')
+    wait_for(lambda: stationary(8., 'DEFENSE') and a.reports[-1]['referee_ready']
+             and not a.reports[-1]['inputs_ready'] and a.reports[-1]['defense_reason'] == 'localization',
+             'pose-only timeout should permit spin alone')
+    a.suspended.add('game')
+    wait_for(lambda: stationary(0., 'MATCH_STOP') and not a.reports[-1]['referee_ready'],
+             'referee timeout did not stop defense')
+    a.suspended.remove('game')
+    wait_for(lambda: a.reports[-1]['referee_ready'], 'referee did not resume')
+    time.sleep(.25)
+    assert stationary(0., 'MATCH_STOP'), 're-armed without a fresh pose'
+    a.suspended.remove('pose')
+    wait_for(lambda: a.outputs[-1].linear.x > 0, 'pose recovery did not resume travel')
+    a.suspended.add('velocity')
+    wait_for(lambda: a.reports[-1]['defense_reason'] == 'no_translation'
+             and a.outputs[-1].angular.z == 8., 'missing command did not activate defense')
+    a.chassis_enabled = False
+    wait_for(lambda: stationary(0., 'MATCH_STOP'), 'chassis disable did not stop defense')
+    a.chassis_enabled = True
+    wait_for(lambda: a.outputs[-1].angular.z == 8., 'no defense after re-enable')
+    a.game.game_progress = 5
+    wait_for(lambda: stationary(0., 'MATCH_STOP'), 'match end did not stop defense')
+    a.check("ul_pose_loss_referee_and_chassis_interlocks")
+
+
+def test_ul_auto_planning_escape_backup_and_resume(ul_auto):
+    a = ul_auto
+    planner = a.node.create_publisher(DiagnosticArray, 'planning/diagnostics', 1)
+    controller = a.node.create_publisher(DiagnosticArray, 'FollowPath/diagnostics', 1)
+    backup = a.node.create_publisher(GoalStatusArray, 'backup/_action/status', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    passage = a.node.create_publisher(PassageState, 'passage/state', 1)
+
+    def send(pub, **fields):
+        values = [KeyValue(key=k, value=v) for k, v in fields.items()]
+        pub.publish(DiagnosticArray(status=[DiagnosticStatus(values=values)]))
+
+    def mode(reason, wz):
+        return (a.reports[-1]['defense_reason'] == reason and a.spin_requests[-1] == wz
+                and a.outputs[-1].angular.z == wz)
+
+    a.game.game_progress = 4
+    a.goal(4.5, -3.2)
+    wait_for(lambda: a.outputs and a.spin_requests and mode('', 2.5), 'travel')
+    wait_for(lambda: all(p.get_subscription_count() for p in (planner, controller, backup, passage)),
+             'navigation feedback subscriptions')
+    send(planner, planning_result='no_path', terminal_reason='blocked')
+    wait_for(lambda: mode('planning', 8.), 'no defense on blocked plan')
+    send(controller, command_owner='navigation', recovery_active='false')
+    time.sleep(.12)
+    assert mode('planning', 8.), 'tracking an older trajectory hid a fresh planning failure'
+    send(controller, command_owner='recovery', recovery_active='true')
+    wait_for(lambda: mode('recovery', 8.) and a.outputs[-1].linear.x > 0., 'escape translation lost')
+    send(planner, planning_result='success')
+    send(controller, command_owner='stop', planning_result='localization_hold')
+    wait_for(lambda: mode('localization', 8.) and not a.reports[-1]['motion_permit']
+             and a.outputs[-1].linear.x == 0., 'MPC localization hold did not revoke translation')
+    send(controller, command_owner='navigation', recovery_active='false')
+    wait_for(lambda: mode('', 2.5), 'did not resume on healthy tracking')
+    backup.publish(GoalStatusArray(status_list=[GoalStatus(status=GoalStatus.STATUS_EXECUTING)]))
+    wait_for(lambda: mode('recovery', 8.), 'Nav2 backup did not activate defense')
+    msg = PassageState(phase=PassageState.PHASE_PREVIEW, under_beam=True, committed=True)
+    timer = a.node.create_timer(.05, lambda: passage.publish(msg))
+    wait_for(lambda: a.reports[-1]['spin_mode'] == 'PASSAGE_ALIGN' and mode('', 0.), 'spin under beam')
+    timer.cancel()
+    passage.publish(PassageState())
+    backup.publish(GoalStatusArray())
+    wait_for(lambda: mode('', 2.5), 'backup release')
+    backup.publish(GoalStatusArray(status_list=[GoalStatus(status=GoalStatus.STATUS_EXECUTING)]))
+    wait_for(lambda: mode('recovery', 8.), 'second backup')
+    a.node.destroy_publisher(backup)
+    wait_for(lambda: mode('', 2.5), 'disconnected backup action remained active')
+    a.suspended.add('velocity')
+    wait_for(lambda: mode('no_translation', 8.) and a.outputs[-1].linear.x == 0., 'no command timeout')
+    a.suspended.remove('velocity')
+    wait_for(lambda: mode('', 2.5), 'normal translation did not release defense')
+    assert len(a.accepted()) == 1
+    a.check("ul_defense_feedback")

@@ -20,6 +20,7 @@ class GimbalSpinGateTests(unittest.TestCase):
         gate.get_logger = Mock()
         gate._publish = Mock()
         gate.spinning = True
+        gate.scan_initialized, gate.defense_until, gate.last_tick = False, 0., None
         gate.spin_rate = -1.
         gate.tf_buffer = None
         gate.messages, gate.min_messages = 100, 10
@@ -70,6 +71,29 @@ class GimbalSpinGateTests(unittest.TestCase):
         self.check_rate(0.)
         self.gate._on_odometry(None)
         self.check_rate(-1.)
+
+    def test_defense_only_preserves_an_initialized_scan(self):
+        gate = self.gate
+        gate._on_defense(Mock(data=True))
+        gate.messages = 0
+        self.check_rate(0.)
+        gate.messages = 100
+        self.check_rate(-1.)
+        self.now += 1.1
+        self.check_rate(-1.)
+        gate.spin_rate = 0.
+        self.check_rate(0.)
+        gate.spin_rate = -1.
+        gate.defense_until = 0.
+        self.check_rate(0.)
+        gate._on_defense(Mock(data=True))
+        self.check_rate(0.)
+
+    def test_defense_cannot_bypass_clock_reset(self):
+        self.check_rate(-1.)
+        self.gate._on_defense(Mock(data=True))
+        self.now -= .1
+        self.check_rate(0.)
 
 
 if __name__ == '__main__':

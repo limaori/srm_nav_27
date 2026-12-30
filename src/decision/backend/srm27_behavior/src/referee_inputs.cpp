@@ -395,12 +395,15 @@ void SentryBehaviorServer::refreshInputState()
   auto bb = globalBlackboard();
   const auto now = std::chrono::steady_clock::now();
   bool ready = true;
-  for (const auto & key : {"referee_gameStatus", "referee_identity", "nav_mapPose"}) {
+  for (const auto & key : {"referee_gameStatus", "referee_identity"}) {
     std::chrono::steady_clock::time_point received;
     ready = bb->get(std::string(key) + "_received", received) &&
             std::chrono::duration<double>(now - received).count() < input_timeout_sec_ && ready;
   }
-  bb->set("inputs_ready", ready);
+  bb->set("referee_ready", ready);
+  std::chrono::steady_clock::time_point pose_received;
+  bb->set("inputs_ready", ready && bb->get("nav_mapPose_received", pose_received) &&
+    std::chrono::duration<double>(now - pose_received).count() < input_timeout_sec_);
   std::chrono::steady_clock::time_point identity_received;
   if (!bb->get("referee_identity_received", identity_received) ||
       std::chrono::duration<double>(now - identity_received).count() >= input_timeout_sec_) {

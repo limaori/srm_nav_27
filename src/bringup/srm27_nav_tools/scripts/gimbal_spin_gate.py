@@ -31,7 +31,7 @@ LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而这两�
   * LIO 还没开始时，持续发 0（把云台锁住，不会自由漂）；
   * 收到足够多的 LIO 里程计、稳定运行 `settle_sec` 并满足 TF 检查后，才允许扫头。
   * 按启动时指定的带符号角速度连续转动，常态洞哨的对地补偿和过洞接管由仿真插件完成。
-  * 里程计一旦中断（>`odom_timeout`），立刻回 0，避免"没有定位还在转"。
+  * 里程计中断时通常回 0。已完成初始化且 UL 防御心跳有效时，维持原扫头速度。
 
 命令怎么到 Gazebo
 =================
@@ -47,6 +47,7 @@ LIO 把"雷达 + IMU 所在的那块刚体"当作自己的机体系，而这两�
 
 import signal
 import sys
+import time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -57,7 +58,7 @@ from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener
 
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Float64
+from std_msgs.msg import Bool, Float64
 
 
 class GimbalSpinGate(Node):
@@ -93,6 +94,10 @@ class GimbalSpinGate(Node):
         self.first_stamp = None
         self.last_recv = None
         self.spinning = False
+        self.defense_until = 0.
+        self.scan_initialized = False
+        self.last_tick = None
+        self.create_subscription(Bool, "decision/defense_spin", self._on_defense, 1)
         self.publisher = self.create_publisher(Float64, command_topic, 10)
         self.subscription = self.create_subscription(
             Odometry, odom_topic, self._on_odometry, qos_profile_sensor_data
@@ -106,6 +111,9 @@ class GimbalSpinGate(Node):
 
     def _now(self):
         return self.get_clock().now().nanoseconds * 1e-9
+
+    def _on_defense(self, msg):
+        self.defense_until = time.monotonic() + .20 if msg.data else 0.
 
     def _on_odometry(self, msg: Odometry):
         del msg
@@ -134,7 +142,14 @@ class GimbalSpinGate(Node):
         self.publisher.publish(msg)
 
     def _on_timer(self):
-        want = self._should_spin() and self.spin_rate != 0.0
+        now = self._now()
+        if self.last_tick is not None and now < self.last_tick:
+            self.scan_initialized = False
+            self.defense_until = 0.
+        self.last_tick = now
+        ready = self._should_spin()
+        self.scan_initialized = ready or (self.scan_initialized and time.monotonic() < self.defense_until)
+        want = self.scan_initialized and self.spin_rate != 0.0
         if want != self.spinning:
             self.spinning = want
             if want:

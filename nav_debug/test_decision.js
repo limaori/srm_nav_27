@@ -58,6 +58,25 @@ test('决策回放只读，游标使用当时的车位、反馈和行为树', ()
   assert.doesNotMatch($('dcNodes').innerHTML, /转速|返家/);
 });
 
+test('防御回放分别显示原因、平移许可、扫头和实际出口', () => {
+  const {$, data, state, render} = desk();
+  Object.assign(state, {spin_mode: 'DEFENSE', defense_reason: 'localization',
+    motion_permit: false, localization_ready: false, inputs_ready: true});
+  data.loc = [[950, 'LOST', 'false']];
+  data.sim = [[950, 0, 0, 7.8]];
+  data.gimbalCommand = [[950, -Math.PI * 5 / 6]];
+  data.mpc = [[950, {command_owner: 'stop', recovery_enter_count: '2', recovery_trigger: 'no_escape_direction'}]];
+  data.planner = [[950, {planning_result: 'no_path'}]];
+  render();
+  assert.match($('dcStats').innerHTML, /防御自转.*定位不可信/);
+  assert.match($('dcFacts').innerHTML, /平移许可.*是 \/ 否.*LOST.*0.00 m\/s · 7.80 rad\/s.*-150.0/);
+  assert.match($('dcFacts').innerHTML, /no_path.*MPC 脱困次数<\/dt><dd>2/);
+  assert.match($('dcFacts').innerHTML, /无安全方向/);
+  state.defense_reason = 'recovery';
+  render();
+  assert.match($('dcStats').innerHTML, /防御自转.*正在脱困/);
+});
+
 test('混合路线按游标显示本程方向和实际选路，兼容旧录制', () => {
   const {ctx, $, data, state, render} = desk();
   Object.assign(state, {route: 'passage', sortie: 1, active_route: 'bypass', bypass_sector: 1});

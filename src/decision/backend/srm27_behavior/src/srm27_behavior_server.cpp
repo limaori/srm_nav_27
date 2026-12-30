@@ -29,6 +29,7 @@
 
 #include "action_msgs/msg/goal_status.hpp"
 #include "action_msgs/msg/goal_status_array.hpp"
+#include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
@@ -58,6 +59,9 @@ void SentryBehaviorServer::initBlackboardDefaults()
   bb->set("robot_id", 0);
   bb->set("chassis_enabled", false);
   bb->set("inputs_ready", false);
+  bb->set("referee_ready", false);
+  bb->set("ul_spin_mode", std::string("MATCH_STOP"));
+  bb->set("ul_spin_wz", 0.0);
   bb->set("needs_supply", false);
   bb->set("supply_exit_allowed", false);
   bb->set("supply_cooling", false);
@@ -273,6 +277,7 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   rotation_pub_ = node()->create_publisher<geometry_msgs::msg::Twist>("rotation_cmd", 1);
   hold_spin_pub_ = node()->create_publisher<std_msgs::msg::Float64>("behavior/hold_spin", 1);
   permit_pub_ = node()->create_publisher<std_msgs::msg::Bool>("decision/motion_permit", 1);
+  defense_pub_ = node()->create_publisher<std_msgs::msg::Bool>("decision/defense_spin", 1);
   status_pub_ = node()->create_publisher<std_msgs::msg::String>("decision/status", 10);
   tree_pub_ = node()->create_publisher<std_msgs::msg::String>(
     "decision/tree", rclcpp::QoS(1).transient_local());
@@ -404,6 +409,7 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
   }
   initRefereeInputs();
   initNavActionStatus();
+  initNavigationFeedback();
   initPassageInputs();
 }
 
@@ -492,6 +498,92 @@ void SentryBehaviorServer::initNavActionStatus()
     }));
 }
 
+void SentryBehaviorServer::initNavigationFeedback()
+{
+  using Diagnostics = diagnostic_msgs::msg::DiagnosticArray;
+  using Status = action_msgs::msg::GoalStatus;
+  // Observe the post-avoidance translation. An accepted Nav2 action alone
+  // does not tell us whether the robot is actually being driven.
+  subscriptions_.push_back(node()->create_subscription<geometry_msgs::msg::Twist>(
+    "cmd_vel_nav_body", 1, [this](geometry_msgs::msg::Twist::ConstSharedPtr msg) {
+      const auto speed = std::hypot(msg->linear.x, msg->linear.y);
+      if (std::isfinite(speed) && speed > 0.02) {
+        last_translation_.store(std::chrono::steady_clock::now());
+      }
+    }));
+  subscriptions_.push_back(node()->create_subscription<Diagnostics>(
+    "planning/diagnostics", 1, [this](Diagnostics::ConstSharedPtr msg) {
+      for (const auto & status : msg->status) {
+        for (const auto & field : status.values) {
+          if (field.key == "planning_result") {
+            const bool ok = field.value == "success" || field.value == "already_at_goal";
+            planner_failed_at_.store(ok ? SteadyTime{} : std::chrono::steady_clock::now());
+          }
+        }
+      }
+    }));
+  subscriptions_.push_back(node()->create_subscription<Diagnostics>(
+    "FollowPath/diagnostics", 1, [this](Diagnostics::ConstSharedPtr msg) {
+      for (const auto & status : msg->status) {
+        bool escape = false, hold = false, controller = false;
+        for (const auto & field : status.values) {
+          if (field.key == "recovery_active") {
+            controller = true;
+            escape |= field.value == "true";
+          }
+          if (field.key == "command_owner") {
+            controller = true;
+            escape |= field.value == "recovery";
+          }
+          if (field.key == "planning_result") { hold = field.value == "localization_hold"; }
+        }
+        if (!controller && !hold) { continue; }
+        const auto now = std::chrono::steady_clock::now();
+        recovery_at_.store(escape ? now : SteadyTime{});
+        controller_hold_at_.store(hold ? now : SteadyTime{});
+      }
+    }));
+  backup_status_ = node()->create_subscription<action_msgs::msg::GoalStatusArray>(
+    "backup/_action/status", rclcpp::QoS(1).transient_local(),
+    [this](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
+      backup_active_.store(std::any_of(msg->status_list.begin(), msg->status_list.end(),
+        [](const auto & s) { return s.status == Status::STATUS_EXECUTING; }));
+    });
+}
+
+std::string SentryBehaviorServer::ulDefenseReason(bool localization_ready, bool stationary)
+{
+  auto bb = globalBlackboard();
+  const auto now = std::chrono::steady_clock::now();
+  if (!localization_ready || !bb->get<bool>("inputs_ready")) { return "localization"; }
+  if (stationary) {
+    navigation_since_ = {};
+    return {};
+  }
+  if (navigation_since_ == SteadyTime{}) { navigation_since_ = now; }
+  // The diagnostics period is 0.5 simulated seconds. Edges are published
+  // immediately. Bound a missed edge and ignore samples from a previous leg.
+  const auto recent = [this, now](SteadyTime stamp) {
+    return stamp >= navigation_since_ && now - stamp < std::chrono::seconds(2);
+  };
+  // Action status is event driven. A server that exits mid-backup cannot
+  // send the terminal status. Don't keep its EXECUTING state forever.
+  if (backup_active_.load() && backup_status_->get_publisher_count() == 0) {
+    backup_active_.store(false);
+  }
+  if (backup_active_.load() || recent(recovery_at_.load())) { return "recovery"; }
+  if (recent(planner_failed_at_.load())) { return "planning"; }
+  if (!bb->get<std::string>("nav_fault").empty()) { return "retry"; }
+  // Covers a failed global plan, no FollowPath at all, or an avoidance stop.
+  // Ignore the initial request and short pauses between successive commands.
+  if (now - std::max(navigation_since_, last_translation_.load()) >
+    std::chrono::milliseconds(500))
+  {
+    return "no_translation";
+  }
+  return {};
+}
+
 void SentryBehaviorServer::stopOutputs()
 {
   spin_tracker_->clearGoal();
@@ -503,6 +595,7 @@ void SentryBehaviorServer::stopOutputs()
   }
   if (!rclcpp::ok() || globalBlackboard()->get<bool>("dry_run")) { return; }
   rotation_pub_->publish(geometry_msgs::msg::Twist{});
+  defense_pub_->publish(std_msgs::msg::Bool{});
   hold_spin_pub_->publish(std_msgs::msg::Float64{});
   if (!globalBlackboard()->get<bool>("dry_run")) {
     permit_pub_->publish(std_msgs::msg::Bool{});
@@ -562,6 +655,8 @@ void SentryBehaviorServer::publishTree(BT::Tree & tree)
 
 void SentryBehaviorServer::onTreeCreated(BT::Tree & tree)
 {
+  armed_match_ = -1;
+  navigation_since_ = {};
   globalBlackboard()->set<BT::TreeNode *>("navigation_owner", nullptr);
   if (use_cout_logger_) {
     logger_cout_ = std::make_shared<BT::StdCoutLogger>(tree);
@@ -624,30 +719,73 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   // bypass maps without a passage guard. Keep the current crossing goal intact.
   const auto projection = ul_projection_ns_.load();
   const auto ros_now = node()->now().nanoseconds();
-  const bool localization_ready = !require_ul_localization_ ||
+  const bool ul = tree_id_ == "rmul_2027";
+  const auto controller_hold = controller_hold_at_.load();
+  const bool holding = ul && controller_hold != SteadyTime{} &&
+    std::chrono::steady_clock::now() - controller_hold < std::chrono::seconds(2);
+  const bool localization_ready = !holding && (!require_ul_localization_ ||
     (projection > 0 && projection <= ros_now && ros_now - projection <= 350000000 &&
-    std::chrono::steady_clock::now() < ul_projection_until_.load());
-  const bool enabled = localization_ready && !dry_run && bb->get<bool>("guard_ready") &&
-    bb->get<bool>("motion_allowed") &&
-    bb->get<bool>("inputs_ready") && bb->get<bool>("status_valid") && bb->get<bool>("chassis_enabled") &&
+    std::chrono::steady_clock::now() < ul_projection_until_.load()));
+  const bool match = !dry_run && bb->get<bool>("guard_ready") &&
+    bb->get<bool>("referee_ready") && bb->get<bool>("status_valid") && bb->get<bool>("chassis_enabled") &&
     bb->get<int>("hp") > 0 && bb->get<int>("game_progress") == 4 && bb->get<int>("remain_time") > 0;
-  if (enabled) {
+  const bool enabled = match && localization_ready && bb->get<bool>("motion_allowed") &&
+    bb->get<bool>("inputs_ready");
+  const bool passage = bb->get<bool>("passage_active") || bb->get<bool>("passage_under_beam") ||
+    bb->get<bool>("passage_committed") || bb->get<bool>("passage_lower_gimbal");
+  std::string defense_reason;
+  geometry_msgs::msg::Twist rotation;
+  {
     std::lock_guard<std::mutex> lock(spin_tracker_->mutex);
+    if (ul) {
+      spin_tracker_->last_spin_mode = bb->get<std::string>("ul_spin_mode");
+      spin_tracker_->last_cmd_wz = bb->get<double>("ul_spin_wz");
+    }
     const bool reached = spin_tracker_->nav_goal_finished && spin_tracker_->nav_arrived;
     const bool supplying = (spin_tracker_->last_spin_mode == "SUPPLY_HOLD" ||
       spin_tracker_->last_spin_mode == "RETURN_HOME") &&
       !spin_tracker_->has_active_goal && bb->get<bool>("rfid_supply");
-    if ((reached || supplying) && spin_tracker_->last_spin_mode != "MATCH_STOP") {
-      stationary = true;
+    stationary = enabled && (reached || supplying) && spin_tracker_->last_spin_mode != "MATCH_STOP";
+    if (ul) {
+      // A first acquisition is not a loss. Arm only after the match and
+      // localization gates have both opened in this match.
+      const auto epoch = bb->get<int>("match_epoch");
+      const bool safe = match && bb->get<int>("game_type") == 4 &&
+        bb->get<int>("remain_time") <= 300 && bb->get<bool>("waypoints_calibrated");
+      if (!safe) {
+        armed_match_ = -1;
+        navigation_since_ = {};
+      } else if (enabled) {
+        armed_match_ = epoch;
+      }
+      if (safe && armed_match_ == epoch && !passage) {
+        defense_reason = ulDefenseReason(localization_ready, stationary);
+      }
+      if (!defense_reason.empty()) {
+        spin_tracker_->last_spin_mode = "DEFENSE";
+        spin_tracker_->last_cmd_wz = 8.0;
+      } else if (!safe || !enabled || passage) {
+        spin_tracker_->last_spin_mode = safe && passage ? "PASSAGE_ALIGN" : "MATCH_STOP";
+        spin_tracker_->last_cmd_wz = 0.0;
+      }
+      rotation.angular.z = spin_tracker_->last_cmd_wz;
+    }
+    if (stationary && !ul) {
       hold.data = spin_tracker_->last_cmd_wz;
     }
   }
+  // UL publishes rotation_cmd even at rest. Its hold lease must not override
+  // a zero from passage/rotation_cmd. A loss never grants translation.
   const bool permit = enabled && (bb->get<bool>("navigation_ready") || stationary);
   if (!dry_run) {
+    std_msgs::msg::Bool defense;
+    defense.data = !defense_reason.empty();
+    defense_pub_->publish(defense);
     std_msgs::msg::Bool allowed;
     allowed.data = permit;
     permit_pub_->publish(allowed);
     hold_spin_pub_->publish(hold);
+    if (ul) { rotation_pub_->publish(rotation); }
   }
   for (size_t i = 0; i < trace_nodes_.size(); ++i) {
     if (tick_states_[i] == '0') {
@@ -664,7 +802,9 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
   json << std::boolalpha << "{\"mode\":\"" << bb->get<std::string>("decision_mode")
        << "\",\"reason\":\"" << bb->get<std::string>("decision_reason")
        << "\",\"dry_run\":" << dry_run << ",\"motion_permit\":" << permit
+       << ",\"defense_reason\":" << std::quoted(defense_reason)
        << ",\"guard_ready\":" << bb->get<bool>("guard_ready")
+       << ",\"referee_ready\":" << bb->get<bool>("referee_ready")
        << ",\"localization_ready\":" << localization_ready
        << ",\"localization_required\":" << require_ul_localization_
        << ",\"inputs_ready\":" << bb->get<bool>("inputs_ready")
@@ -707,9 +847,8 @@ std::optional<BT::NodeStatus> SentryBehaviorServer::onLoopAfterTick(BT::NodeStat
        << ",\"distance\":" << bb->get<double>("dist_to_goal");
   {
     std::lock_guard<std::mutex> lock(spin_tracker_->mutex);
-    const bool gated = tree_id_ == "rmul_2027" && !enabled;
-    json << ",\"spin_mode\":" << std::quoted(gated ? "MATCH_STOP" : spin_tracker_->last_spin_mode)
-         << ",\"wz\":" << (gated ? 0.0 : spin_tracker_->last_cmd_wz);
+    json << ",\"spin_mode\":" << std::quoted(spin_tracker_->last_spin_mode)
+         << ",\"wz\":" << spin_tracker_->last_cmd_wz;
     if (spin_tracker_->has_active_goal) {
       std::vector<geometry_msgs::msg::PoseStamped> route;
       if (bb->get("nav_route", route) && !route.empty()) {

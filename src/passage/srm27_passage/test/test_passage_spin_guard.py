@@ -14,7 +14,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from srm27_minco_interfaces.msg import PassageState
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from tf2_ros import TransformBroadcaster
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -39,6 +39,7 @@ def test_spin_guard_gates_on_localization_passage_state_and_occupied_region():
     executor.add_node(source)
     try:
         upstream = source.create_publisher(Twist, "rotation_cmd", 1)
+        defense = source.create_publisher(Bool, "decision/defense_spin", 1)
         odometry = source.create_publisher(Odometry, "lidar_odometry", 1)
         state_pub = source.create_publisher(PassageState, "passage/state", 1)
         occupied = source.create_publisher(PolygonStamped, "passage/occupied_region", 1)
@@ -67,8 +68,13 @@ def test_spin_guard_gates_on_localization_passage_state_and_occupied_region():
             tf_pub.sendTransform(tf)
 
         # 1. 定位未就绪时抑制自转
-        publish_spin(2.5)
+        assert _spin_until(executor, lambda: all(p.get_subscription_count() for p in (
+            upstream, defense, odometry, state_pub, occupied, localization_state)))
+        defense.publish(Bool(data=True))
+        publish_spin(8.0)
+        assert _spin_until(executor, lambda: guard.upstream and guard.defense_until > time.monotonic())
         assert _spin_until(executor, lambda: len(received) > 0 and received[-1] == 0.0)
+        defense.publish(Bool(data=False))
 
         odom = Odometry()
         odom.header.stamp = source.get_clock().now().to_msg()
@@ -103,7 +109,32 @@ def test_spin_guard_gates_on_localization_passage_state_and_occupied_region():
         publish_spin(7.0)
         assert _spin_until(executor, lambda: any(math.isclose(v, 7.0, abs_tol=1e-3) for v in received))
 
-        # 5. 控制器离线兜底：若车仍处于 occupied_region 梁下，仍强制禁转
+        # 失信时必须同时有防御授权与指定自转请求。常规驻守也用 8，不能单独放行。
+        localization_state.publish(String(data="status=LOST;pose_trusted=false"))
+        assert _spin_until(executor, lambda: guard.backend_state[1] is False and received[-1] == 0.)
+        publish_spin(8.)
+        assert _spin_until(executor, lambda: guard.upstream[1] == 8.)
+        received.clear()
+        assert _spin_until(executor, lambda: len(received) >= 2)
+        assert not any(received)
+        defense.publish(Bool(data=True))
+        assert _spin_until(executor, lambda: received[-1] == 8.)
+        publish_spin(5.)
+        assert _spin_until(executor, lambda: received[-1] == 0.)
+        publish_spin(8.)
+        defense.publish(Bool(data=True))
+        assert _spin_until(executor, lambda: received[-1] == 8.)
+        timer = source.create_timer(.03, lambda: publish_spin(8.))
+        assert _spin_until(executor, lambda: time.monotonic() > guard.defense_until and received[-1] == 0.)
+        assert time.monotonic() - guard.upstream[0] < .1
+        lease = source.create_timer(.04, lambda: defense.publish(Bool(data=True)))
+        assert _spin_until(executor, lambda: received[-1] == 8.)
+        state_pub.publish(PassageState(phase=PassageState.PHASE_PREVIEW))
+        assert _spin_until(executor, lambda: received[-1] == 0.)
+        state_pub.publish(PassageState())
+        assert _spin_until(executor, lambda: received[-1] == 8.)
+
+        # 控制器离线兜底：若车仍处于 occupied_region 梁下，防御也必须禁转。
         publish_pose(2.0, 1.0)
         region = PolygonStamped()
         region.header.stamp = source.get_clock().now().to_msg()
@@ -114,9 +145,12 @@ def test_spin_guard_gates_on_localization_passage_state_and_occupied_region():
             pt.y = float(y)
             region.polygon.points.append(pt)
         occupied.publish(region)
+        assert _spin_until(executor, lambda: guard.occupied_region is not None and received[-1] == 0.)
         received.clear()
-        publish_spin(7.0)
-        assert _spin_until(executor, lambda: len(received) > 0 and received[-1] == 0.0)
+        assert _spin_until(executor, lambda: len(received) >= 4)
+        assert not any(received)
+        lease.cancel()
+        timer.cancel()
     finally:
         executor.shutdown()
         source.destroy_node()

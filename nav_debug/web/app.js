@@ -287,7 +287,7 @@ async function load(entry) {
   const serial = ++loading;
   pause();
   const data = await dataFor(entry);
-  if (serial !== loading) return;
+  if (serial !== loading || !library.includes(entry)) return;
   clockSourceData = data;
   clockMap = entry.simClockMap || createSimulationClock(data);
   if (clockMap) entry.simClockMap = clockMap;
@@ -1231,7 +1231,7 @@ function listBags() {
     .filter(({ e }) => !e.serverId)
     .map(
       ({ e, i }) =>
-        `<div class="pack"><button data-open="${i}">${esc(e.title)}<small>${e.mode === 'sim' ? '仿真' : '实车'} · ${sec(e.end)} s · ${e.raw ? '内置示例' : '本地导入'}</small></button>${e === active ? '<small>当前</small>' : e.raw ? '' : `<button data-remove="${i}" class="plain">移除</button>`}</div>`,
+        `<div class="pack"><button data-open="${i}">${esc(e.title)}<small>${e.mode === 'sim' ? '仿真' : '实车'} · ${sec(e.end)} s · ${e.raw ? '内置示例' : '本地导入'}</small></button>${e === active ? '<small>当前</small>' : ''}${e.raw ? '' : `<button data-remove="${i}" class="plain" title="仅从本页移除，保留本地文件">移除</button>`}</div>`,
     )
     .join('');
 }
@@ -1244,16 +1244,7 @@ $('libraryList').onclick = (e) => {
     load(library[+b.dataset.open]);
   } else {
     const removed = library[+b.dataset.remove];
-    const wasActive = active === removed;
-    library.splice(+b.dataset.remove, 1);
-    if (remembered[removed.mode] === removed) delete remembered[removed.mode];
-    listBags();
-    if (wasActive) {
-      active = null;
-      replayEntry = null;
-      if (library.length) load(library[0]);
-    } else if (active) load(active);
-    else if (library.length) load(library[0]);
+    if (removed && !removed.raw && !removed.serverId) removeReplayEntry(removed);
   }
 };
 $('openBag').onclick = () => {
@@ -1346,7 +1337,7 @@ function renderServerRecordings(error) {
       const id = esc(rec.id);
       const title = esc(rec.title || rec.id);
       const actions = rec.saved
-        ? `<button data-server-download="${id}" class="plain">下载</button>`
+        ? `<button data-server-download="${id}" class="plain">下载</button><button data-server-delete="${id}" class="plain danger">删除</button>`
         : `<button data-server-save="${id}" class="plain">保存</button><button data-server-discard="${id}" class="plain">丢弃</button>`;
       return `<div class="pack"><button data-server-open="${id}">${title}<small>${esc(serverRecordingLabel(rec))}</small></button><div class="flex">${actions}</div></div>`;
     })
@@ -1436,34 +1427,42 @@ async function saveServerRecording(id) {
   return j;
 }
 
-async function discardServerRecording(id) {
-  await apiJson('/api/recordings/discard', {
+async function removeServerRecording(id, saved) {
+  await apiJson(saved ? '/api/recordings/delete' : '/api/recordings/discard', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id }),
   });
-  const wasActive = !!active && active.serverId === id;
   for (let i = serverRecordings.length - 1; i >= 0; i--) {
     if (serverRecordings[i].id === id) serverRecordings.splice(i, 1);
   }
-  for (let i = library.length - 1; i >= 0; i--) {
-    const entry = library[i];
-    if (entry.serverId !== id) continue;
-    if (remembered[entry.mode] === entry) delete remembered[entry.mode];
-    library.splice(i, 1);
-  }
   renderServerRecordings();
-  if (wasActive) {
+  const entry = library.find((item) => item.serverId === id);
+  if (entry) await removeReplayEntry(entry);
+}
+
+async function removeReplayEntry(entry) {
+  const index = library.indexOf(entry);
+  if (index < 0 || entry.raw) return;
+  library.splice(index, 1);
+  if (remembered[entry.mode] === entry) delete remembered[entry.mode];
+  if (replayEntry === entry) replayEntry = null;
+  if (review.baseline === entry) review.baseline = null;
+  if (entry.serverId && new URLSearchParams(location.search).get('decision') === entry.serverId) {
+    history.replaceState(null, '', '?decision');
+  }
+  if (active === entry) {
     active = null;
-    replayEntry = null;
     if (library.length) {
       if (page !== 'desk') setPage('desk');
       await load(library[0]);
     }
   } else {
     rebuildSceneOptions(active);
-    listBags();
+    if (page === 'perf') performancePage();
+    if (page === 'tools' && tool === 'overlay') showTool(tool);
   }
+  listBags();
   updateRecordingBar();
 }
 
@@ -1618,7 +1617,7 @@ $('discardRecording').onclick = async () => {
   if (!confirm('丢弃这段尚未保存的实时录制？')) return;
   serverActionBusy = true;
   try {
-    await discardServerRecording(active.serverId);
+    await removeServerRecording(active.serverId, false);
   } catch (e) {
     alert('丢弃录制失败：' + e.message);
   } finally {
@@ -1640,10 +1639,16 @@ $('serverList').onclick = async (e) => {
   }
   if (serverActionBusy) return;
   if (b.dataset.serverDiscard && !confirm('丢弃这段尚未保存的实时录制？')) return;
+  const id = b.dataset.serverDelete;
+  if (id) {
+    const rec = serverRecordings.find((r) => r.id === id && r.saved);
+    if (!rec || !confirm(`确定永久删除服务端录制「${rec.title || id}」？\n将同时删除回放包和元数据，无法恢复。已下载的文件不受影响。`)) return;
+  }
   serverActionBusy = true;
   try {
     if (b.dataset.serverSave) await saveServerRecording(b.dataset.serverSave);
-    else if (b.dataset.serverDiscard) await discardServerRecording(b.dataset.serverDiscard);
+    else if (b.dataset.serverDiscard) await removeServerRecording(b.dataset.serverDiscard, false);
+    else if (id) await removeServerRecording(id, true);
   } catch (e) {
     alert('服务端录制操作失败：' + e.message);
   } finally {

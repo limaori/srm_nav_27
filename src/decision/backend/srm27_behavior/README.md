@@ -24,7 +24,9 @@
 - 绕行可标定补给区入口 `rmul_bypass_approach`、走廊中点 `rmul_bypass_middle`，以及成对的家侧、中央侧转角 `rmul_bypass_west`、`rmul_bypass_east`。两转角在同一地图坐标系下相距至少 1 m，中点应落在它们之间。按方向轴投影判断当前位于家侧、两转角之间或中央侧。出发和返家沿相反次序取点，中途掉血时只发返程剩余的点。未标定的可选点不参与导航。红方仿真使用南侧两转角，五车模式额外开启基于点云的转向预测、减速和提前脱困。
 - 红方 RMUL 2027 仿真绕行时，出发和返家共用西侧引导点 (1.05, 4.00) m。在家侧沿补给点到引导点的方向投影，距引导点前后 0.45 m 内不再补发该点。已经过西侧转角向中央行驶时，返家仍按反向顺序通过引导点。五车交错对照中西侧退行和接触减少，复测时仍会发生反复退行和南侧短停。
 - `--ul-sim-referee` 仅用于红方单机 Gazebo 训练。仿真自动加载 `params/rmul_2027_sim.yaml`。实车须为当前地图和己方颜色独立标定。过洞另需地图旁的通道配置和决策参数文件。调试台启动和回放见[验收记录](../../../../docs/records/2026-12-28_RMUL2027自动决策.md)。
-- 两个启动脚本在启用 Z-Localization 时同时开启 `ul_require_localization:=true`。若分开启动，请按所用后端配置此开关。定位不可信、TF 冻结、投影无效或超过 350 ms 时，撤销 mux 的平移和自转许可，保留导航目标。状态心跳与重复时间戳不能续期。恢复后仍需满足比赛和底盘门控。
+- 两个启动脚本在启用 Z-Localization 时同时开启 `ul_require_localization:=true`。若分开启动，请按所用后端配置此开关。定位不可信、TF 冻结、投影无效、超过 350 ms 或控制器报告定位暂停时，撤销平移许可。状态心跳与重复时间戳不能延长投影有效期。
+- 同一局在首次放行之后，失信时进入防御自转，底盘请求 +8 rad/s，禁止平移。规划失败、MPC 脱困、Nav2 BackUp、导航重试或行进中连续 0.5 s 缺少有效平移指令也会触发防御。定位可信时保留经导航安全检查的脱困平移。正常到点和补给驻留使用原定转速。
+- 防御通过 `decision/defense_spin` 每个 tick 续期，消息超过 0.20 s 失效。双输入 mux 在 `decision/motion_permit=false` 时只放行有效防御下的 +8 rad/s 请求，仍执行限速与角加速度约束。急停、战亡、比赛结束、裁判断流和过洞保护优先。通过 `decision/status` 查看 `spin_mode=DEFENSE` 和 `defense_reason`。
 - `decision/tree` 发布可持久订阅的节点拓扑，`decision/status` 每 tick 发布对应的 `states`、模式、锁存、赛况、终点、出家次数 `sortie`、当前路线 `active_route`、本程途经点 `waypoints`、转速和过洞状态。`bypass_sector` 的 0、1、2、3 分别表示未启用转角、家侧、两转角之间、中央侧。调试台可按时间轴回看行为树、当前规划和 MPC 执行状态，点「本帧链接」保存查看位置。旧 UL 入口为 `rmul_2027_tactical`，UC 入口为 `rmuc_2027`。
 
 ## 运行与改策略
@@ -50,7 +52,7 @@ ros2 launch srm27_behavior srm27_behavior_launch.py target_tree:=rmul_2027 use_s
 
 随包参数当前为 `dry_run=false`、`waypoints_calibrated=true`，会允许输出运动请求；观察策略时显式设置 `dry_run: true`，未完成场地标定时设置 `waypoints_calibrated: false`。先在自有 `params_file` 中按当前场地/己方颜色标定并设置 `waypoints_calibrated: true`，旁观确认后再设 `dry_run: false`。使用复制式安装时修改源码配置后须重新构建；推荐 symlink-install，或向 launch 传绝对路径 `params_file:=...`。
 
-导航栈与 `srm_cmd_mux` 必须可用；决策不包含串口/定位/建图启动。赛前、战亡、错误赛种、零剩余时间、裁判或定位超时均取消导航并停止 mux。没有独立的哨兵建图阶段。**主动取消 ExecuteTree 后保持停止**，重新发送树目标或重启 launch 才重新执行。
+导航栈与 `srm_cmd_mux` 必须可用；决策不包含串口/定位/建图启动。赛前、战亡、错误赛种、零剩余时间和裁判超时均停止运动。定位超时会撤销导航平移许可，自动 UL 在本局已放行后可进入防御自转。没有独立的哨兵建图阶段。**主动取消 ExecuteTree 后保持停止**，重新发送树目标或重启 launch 才重新执行。
 
 | 要改什么 | 位置 |
 | --- | --- |
@@ -111,7 +113,7 @@ flowchart TD
 
 从原转速平滑进入，并在窗口结束后平滑回到恒速目标；过渡时允许低于 6 rad/s，启动和安全停车允许为零，正常变速不反转。语义区禁转、低血回补和运动门控继续优先，安全归零不等待平滑过渡。参数 `spin.evasion_period` 已由加速度/加加速度约束取代，`oscillation_period` 节点端口改为 `randomize`；UC、UL 均使用新参考，不保留正弦模式。随机转速上下限、`spin.evasion_duration_ms` 均可热改；下限在下次抽样时使用，持续时间在下次掉血时使用，正在进行的过渡保持连续。加速度、加加速度和 `spin.seed` 为启动参数，修改需重启。种子与 `match_epoch` 合成，便于复现实验，不用于保密或保证不可预测。
 
-这些参数约束的是 `rotation_cmd` 请求。实际出口仍受 mux 的 `wz_max/wz_ramp` 限制：生产配置为 `12.0 rad/s`、`25 rad/s²`，mux 单独启动的缺省限坡为 `4.5 rad/s²`。实车还须验收负载、打滑和跟随误差，不能用参考曲线平滑代替底盘能力标定。
+这些参数约束的是 `rotation_cmd` 请求。实际出口仍受 mux 的 `wz_max/wz_ramp` 限制：当前仿真和实车配置为 `10.0 rad/s`、`30 rad/s²`，mux 单独启动的缺省限坡为 `4.5 rad/s²`。实车还须验收负载、打滑和跟随误差，不能用参考曲线平滑代替底盘能力标定。
 
 受击方向接口继续使用 `RobotStatus.damage_info_valid/is_attacked/armor_id/hp_deduction_reason` 和现有 `IsAttacked` 插件；聚合字段转发及断流失效已补齐。当前串口没有有效装甲伤害来源，云台没有执行接口，故不装配自动云台对齐，也不根据 HP 差分编造方向。
 
@@ -132,7 +134,7 @@ flowchart TD
 - `navigation_completion_tolerance=0.8m` 独立于自转到点/离点滞回，按 Nav2 XY 容差与栅格端点误差标定，不能大到把远处的假成功接受为到点。
 - MINCO 终点停车使用 Nav2 的实际 TF 位姿，与 GoalChecker 同源，避免里程计外推提前锁住停车。轨迹跟踪仍使用原有外推状态。
 - 云台系入口的 `OmniStoppedGoalChecker` 支持现有 `stateful=true` 配置：同一目标先捕获 XY，再等平动刹停，避免漂出容差几毫米就无法完成；reset/目标改变会清除捕获。
-- 行进转速通过 `rotation_cmd` 直接进入 mux；MINCO 在云台系只输出平移。到点 Action 已完成或补给 RFID 驻留时，通过 `behavior/hold_spin` (`std_msgs/Float64`) 向 mux 续租原地自转；只有导航输入为零/超时时可接管 wz，覆盖行进自转请求、绝不提供平移。租约 0.2 秒失效，`stop_all` 和决策许可门控同时清除所有输入。
+- 自动 UL 在行进和驻点时均通过 `rotation_cmd` 请求转速，有过洞保护时经 `passage/rotation_cmd` 仲裁后进入 mux。MINCO 只输出平移。其他策略在到点 Action 已完成或补给 RFID 驻留时，通过 `behavior/hold_spin` (`std_msgs/Float64`) 向 mux 续租原地自转；只有导航输入为零/超时时可接管 wz，覆盖行进自转请求、绝不提供平移。租约 0.2 秒失效，`stop_all` 和决策许可门控同时清除所有输入。
 - 自动 UL 驻守为 +8 rad/s。旧 UL 战术树与 UC 默认 `spin.moving_speed=2.5`、`arrived_speed=7.0`，到点/离点半径默认 `0.35/0.55 m`；Nav2 成功时记录实际停车点，兼容栅格端点与 Nav2 容差；之后仍检查离点漂移。底盘转速受 mux 与硬件限幅。
 
 ```bash

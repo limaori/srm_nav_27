@@ -1650,7 +1650,8 @@ summary {
   overflow-wrap: anywhere;
   color: var(--muted);
 }
-.missionManageRow .danger {
+.missionManageRow .danger,
+#serverList .danger {
   color: #a23b36;
   border-color: #e2a5a1;
   white-space: nowrap;

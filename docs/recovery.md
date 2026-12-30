@@ -9,6 +9,19 @@
 
 默认单点树是 `navigate_to_pose_w_replanning_and_recovery.xml`，默认多点树是 `navigate_through_poses_route_aware.xml`。旧的多点树仍可显式选用，三份树的恢复预算保持一致：外层重试 10 次、规划子任务重试 3 次、跟踪子任务重试 10 次；BackUp 最多移动 0.6 m，速度 0.2 m/s，期限 5 s。预算耗尽时导航返回失败，取消立即停止当前动作。
 
+## 定位恢复后起点被堵
+
+仿真场地开启 `localization_guard.replan_on_recovery` 时，定位失信会清除旧轨迹、距离场和脱困方向，暂停建轨计时。定位恢复后，控制器收到连续的新投影，重新检查路径、里程计和代价图。若仍未取得已验证的轨迹，且车心净空过小，可以启动 ESDF 脱困。脱困命令须通过整段净空和制动检查，发出前再次核对定位状态与执行代数。正常 MPC 仍需通过新轨迹验证。没有安全方向时保持零平移，建轨宽限到期由 Nav2 重试。严格定位实验模式仍需先验证轨迹。
+
+`rmul_2027` 自动控区在比赛已放行的情况下独立请求 +8 rad/s 防御自转，失信时只允许自转。诊断中 `localization_gate=await_validated_trajectory` 与 `command_owner=recovery` 可以同时出现。`recovery_enter_count` 表示脱困进入次数，`recovery_trigger=no_escape_direction` 表示当前没有通过检查的方向。
+
+可在已加载环境、其他导航实例均已退出后执行以下隔离回归。默认使用合成地图，也可以设置 `SRM_ESCAPE_RECORDING`、`SRM_ESCAPE_MS` 读取调试台录制的局部代价图、当时的位姿和路线。用 `SRM_ESCAPE_EXPECT=blocked` 指明所选帧没有安全方向。平面运动模型不模拟轮胎打滑与动态车后续运动。
+
+```bash
+ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=158 python3 -m pytest -q \
+  src/controller/srm27_minco_controller/test/test_relocalization_escape_ros.py
+```
+
 ## 安全约束
 
 - 方向和速度都必须注明其坐标系。控制器恢复与正常 MPC 输出共用 `velocityInCommandFrame()`；fakeyaw 链只在 `fake_vel_transform` 旋转一次。BackUp 选择的方向保存在地图系，每周期再转换到 `robot_base_frame` 发布。

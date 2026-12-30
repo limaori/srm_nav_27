@@ -38,24 +38,24 @@
     </KeepRunningUntilFailure>
   </BehaviorTree>
   <BehaviorTree ID="Sub_UlSpin">
+    <!-- 本树只选择正常转速。服务端在本 tick 导航结果和安全检查完成后统一发布一次。 -->
     <Fallback name="底盘自转">
       <Sequence name="门洞接管">
         <ScriptCondition code="@passage_active || @passage_under_beam"/>
         <ControlPassage _successIf="@dry_run" action="ALLOW" inhibit_spin="true"
                         lower_gimbal="true" topic_name="passage/decision_command"/>
-        <PublishRotationCmd _successIf="@dry_run" spin_speed="0.0" spin_mode="PASSAGE_ALIGN" topic_name="rotation_cmd"/>
+        <Script code="@ul_spin_mode := 'PASSAGE_ALIGN'; @ul_spin_wz := 0.0"/>
       </Sequence>
       <Sequence name="返家与补给 5 rad/s">
         <ScriptCondition code="@ul_heading_home"/>
-        <PublishRotationCmd _successIf="@dry_run" spin_speed="{@spin_return_home_speed}" spin_mode="RETURN_HOME" topic_name="rotation_cmd"/>
+        <Script code="@ul_spin_mode := 'RETURN_HOME'; @ul_spin_wz := @spin_return_home_speed"/>
       </Sequence>
       <Sequence name="中心驻守 8 rad/s">
         <!-- RFID 直接表示底盘已进入中央控制区。导航尚未结束时也立即升到 8 rad/s。 -->
         <ScriptCondition code="!@ul_heading_home &amp;&amp; !@ul_home_goal &amp;&amp; @rfid_center"/>
-        <PublishRotationCmd _successIf="@dry_run" spin_speed="8.0" spin_mode="ARRIVED_FAST" topic_name="rotation_cmd"/>
+        <Script code="@ul_spin_mode := 'ARRIVED_FAST'; @ul_spin_wz := 8.0"/>
       </Sequence>
-      <PublishRotationCmd name="导航自转 2.5 rad/s" _successIf="@dry_run" spin_speed="{@spin_moving_speed}"
-                          spin_mode="MOVING_SLOW" topic_name="rotation_cmd"/>
+      <Script name="导航自转 2.5 rad/s" code="@ul_spin_mode := 'MOVING_SLOW'; @ul_spin_wz := @spin_moving_speed"/>
     </Fallback>
   </BehaviorTree>
 </root>

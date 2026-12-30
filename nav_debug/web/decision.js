@@ -7,7 +7,9 @@ function passagePhaseName(phase) {
   const leagues = { ul: 'UL', uc: 'UC', test: 'test' };
   const states = ['未执行', '运行中', '成功', '失败', '跳过'];
   const spins = { MOVING_SLOW: '导航中', ARRIVED_FAST: '到点驻守', SUPPLY_HOLD: '补给驻留', RETURN_HOME: '返家补血',
-    PASSAGE_ALIGN: '过洞接管', MATCH_STOP: '停止', TEST_CONSTANT_SPIN: '恒速自转' };
+    PASSAGE_ALIGN: '过洞接管', MATCH_STOP: '停止', TEST_CONSTANT_SPIN: '恒速自转', DEFENSE: '防御自转' };
+  const defenseReasons = { localization: '定位不可信', recovery: '正在脱困', planning: '规划失败',
+    retry: '导航重试', no_translation: '持续无平移指令' };
   const modes = { wait: '等待放行', recover: '返家补血', control: '前往中央' };
   const post = (path, body) => apiJson('/api/' + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -282,12 +284,16 @@ function passagePhaseName(phase) {
       ? String(location[2]) === 'true' : null;
     const command = output && t - output[0] < 500 && output.slice(1, 4).every(Number.isFinite) && output.length >= 4
       ? fmt(Math.hypot(output[1], output[2])) + ' m/s · ' + fmt(output[3]) + ' rad/s' : '—';
+    const defense = fresh && auto && v.spin_mode === 'DEFENSE';
+    const cause = defenseReasons[v.defense_reason] || v.defense_reason || '原因未记录';
     const action = !fresh ? (status ? '数据陈旧' : '等待数据') :
       auto && v.hp === 0 && v.status_valid ? '等待复活' :
+      defense ? spins.DEFENSE :
       trusted === false || v.localization_ready === false ? '定位不可信' :
       auto && v.spin_mode === 'ARRIVED_FAST' ? (v.arrived === false ? '中央区内行进' : '中央驻守') :
       league !== 'test' && v.mode === 'wait' ? '等待放行' : spins[v.spin_mode] || v.spin_mode || modes[v.mode] || v.mode;
-    const why = auto && v.returning && v.mode === 'control' && (v.passage_committed || v.passage_under_beam) ? '出洞后返家' :
+    const why = defense ? cause :
+      auto && v.returning && v.mode === 'control' && (v.passage_committed || v.passage_under_beam) ? '出洞后返家' :
       leg || (v.mode === 'recover' ? '返家补血' : route);
     const speed = sample('feedback');
     // In this Gazebo model chassis_odometry_gt tracks gimbal_yaw. Subtract the
@@ -338,8 +344,9 @@ function passagePhaseName(phase) {
     const groundRate = absolute?.[5]?.endsWith('gimbal_yaw') && t - absolute[0] < 500 ? yawDegrees(absolute[3]) : '—';
     const navName = nav?.[2] === 'navigate_through_poses' ? '整程' : nav?.[2] === 'navigate_to_pose' ? '单点' : '导航';
     fields('dcFacts', [
-      ['行为模式', action === '中央驻守' ? action : modes[v.mode] || v.mode],
-      ['输入就绪 / 决策许可', flag(v.inputs_ready) + ' / ' + flag(v.motion_permit)],
+      ['行为模式', defense || action === '中央驻守' ? action : modes[v.mode] || v.mode],
+      ...(defense ? [['防御原因', cause]] : []),
+      ['输入就绪 / 平移许可', flag(v.inputs_ready) + ' / ' + flag(v.motion_permit)],
       ['定位状态 / 可信', (location?.[1] || '—') + ' / ' + flag(trusted)],
       ...(v.localization_required ? [['定位放行', flag(v.localization_ready)]] : []),
       ['底盘出口', command],
@@ -348,9 +355,12 @@ function passagePhaseName(phase) {
       ['Nav2 动作', nav ? navName + ' · ' + (actions[nav[1]] || '未知') +
         (nav[3] ? ' · ' + String(nav[3]).slice(0, 8) : '') : '—'],
       ...(v.waypoints?.length ? [['路线', (v.waypoints.length - 1) + ' 个途经点 + 终点']] : []),
+      ...(plan?.planning_result ? [['规划结果', plan.planning_result]] : []),
       ...(plan ? [['规划耗时 / 动态目标', fmt(Number(plan.planning_time_ms)) + ' ms / ' +
         fmt(Number(plan.velocity_field_targets), 0)]] : []),
       ...(mpc ? [['MPC 指令来源', mpc.command_owner], ['停车原因', mpc.stop_reason === 'none' ? '—' : mpc.stop_reason]] : []),
+      ...(mpc?.recovery_enter_count != null ? [['MPC 脱困次数', mpc.recovery_enter_count]] : []),
+      ...(mpc?.recovery_trigger === 'no_escape_direction' ? [['脱困检查', '无安全方向，等待重试']] : []),
       ['导航完成 / 到点', flag(v.finished) + ' / ' + flag(v.arrived)],
       ['返家锁存', auto ? flag(v.returning) : '—'],
       ['补给 / 中央 RFID', flag(v.rfid_supply) + ' / ' + flag(v.rfid_center)],

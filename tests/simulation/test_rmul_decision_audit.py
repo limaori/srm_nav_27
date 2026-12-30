@@ -175,6 +175,31 @@ def test_localization_interlock_measures_actual_chassis_output():
     assert 'nonzero chassis command while localization untrusted' in audit.audit(data)['issues']
 
 
+@pytest.mark.parametrize('change', [
+    {'motion_permit': True}, {'spin_mode': 'ARRIVED_FAST'}, {'passage_under_beam': True},
+    {'passage_committed': True}, {'passage_phase': 2}, {'passage_lower_gimbal': True},
+    {'chassis_enabled': False}, {'guard_ready': False}, {'hp': 0}, {'referee_ready': False},
+    {'remain_time': 0}, {'wz': 7.5}, {'defense_reason': 'planning'}, {'dry_run': True},
+])
+def test_defense_needs_fresh_specific_permission_and_no_translation(change):
+    data = cycle()
+    v = dict(data['decision'][0][1], spin_mode='DEFENSE', defense_reason='localization', game_type=4,
+             remain_time=209, chassis_enabled=True, guard_ready=True, referee_ready=True, dry_run=False,
+             passage_phase=0, passage_committed=False, passage_lower_gimbal=False, waypoints_calibrated=True,
+             localization_ready=False, motion_permit=False)
+    data['decision'].insert(1, [650, v])
+    data.update(loc=[[600, 'SUSPECT', 'false'], [1000, 'LOST', 'false']],
+                sim=[[760, 0., 0., 3.5], [800, 0., 0., 8.]])
+    assert not audit.untrusted_output(data)[0].get('unsafe')
+    for last in ([860, 0., 0., 8.], [800, .1, 0., 8.], [800, 0., .5, 0.],
+                 [800, 0., 0., -8.], [800, 0., 0., 8.1]):
+        data['sim'][-1] = last
+        assert audit.untrusted_output(data)[0]['unsafe']
+    data['sim'][-1] = [800, 0., 0., 8.]
+    v.update(change)
+    assert 'nonzero chassis command while localization untrusted' in audit.audit(data)['issues']
+
+
 def test_wall_distance_includes_edges_and_ignores_non_map_plans():
     data = cycle()
     # Both endpoints clear, but the line cuts through the island west of centre.
