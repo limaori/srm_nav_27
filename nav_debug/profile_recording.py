@@ -8,6 +8,17 @@ from pathlib import Path
 from statistics import fmean
 
 
+def command_interval(current, following):
+    """Only integrate consecutive samples on one continuous simulation clock."""
+    if current.get('epoch') != following.get('epoch'):
+        return None
+    before, after = current.get('t'), following.get('t')
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (before, after)):
+        return None
+    dt = after - before
+    return dt if 0 < dt <= .1 + 1.e-8 else None
+
+
 def distribution(values):
     numbers = []
     for value in values:
@@ -89,7 +100,7 @@ def round_trip(data):
     moving = 0.
     length = 0.
     nearest = []
-    observed_s = contact_s = 0.
+    observed_s = contact_s = west_contact_s = west_backtrack = 0.
     episodes = []
     stationary = []
     missed = 0.
@@ -110,15 +121,20 @@ def round_trip(data):
             continue
         distance = math.hypot(b[1]-x, b[2]-y)
         length += distance
+        # Fixed red-side RMUL 2027 diagnostic window, in map metres.
+        west = x < 2.8 and y > 4.2
         obs = latest(cars, ms)
-        if obs and obs[0] == ms and len(obs[1]) == 5:
+        if (obs and obs[0] == ms and len(obs[1]) == 5 and all(len(c) >= 3 for c in obs[1])
+                and {c[0] for c in obs[1]} == {1, 2, 3, 4, 5}):
             nearest.append(min(math.hypot(x-p, y-q) for _, p, q, *_ in obs[1]))
             # The recorder latches even a single 50 Hz hit onto the nearest
             # truth frame. Count an interval once even for simultaneous hits.
-            if dt <= .20 + 1.e-8 and all(len(car) >= 4 for car in obs[1]):
+            if dt <= .20 + 1.e-8 and all(len(car) >= 4 and isinstance(car[3], bool) for car in obs[1]):
                 observed_s += dt
                 if any(car[3] for car in obs[1]):
                     contact_s += dt
+                    if west:
+                        west_contact_s += dt
         v = state(ms)
         if v.get('mode') == 'control':
             here = bool(v.get('rfid_supply'))
@@ -133,6 +149,9 @@ def round_trip(data):
         if not active(v):
             close()
             continue
+        if west and v.get('active_route', v.get('route')) == 'bypass':
+            # Positive y leads back to supply, negative y towards the first bend.
+            west_backtrack += max(0., (b[2]-y) * (1 if v['mode'] == 'control' else -1))
         moving += dt
         if distance/dt >= .15:
             close()
@@ -149,7 +168,7 @@ def round_trip(data):
             elif (info.get('input') or 0.) < .15:
                 cause = 'upstream'
             elif (info.get('output') or 0.) < .15:
-                cause = info['reason']
+                cause = info.get('reason', 'unknown')
             else:
                 cause = 'nonzero_command'
         stationary.append((dt, cause))
@@ -159,10 +178,10 @@ def round_trip(data):
         ms, info = a[:2]
         if not marks[0] <= ms < finish or not active(state(ms)):
             continue
-        if (info.get('input') or 0.) >= .05 and (info.get('output') or 0.) < .05:
-            dt = b[1].get('t', 0) - info.get('t', 0)
-            if 0 < dt <= .1 + 1.e-8:
-                stops[info['reason']] += dt
+        if (info.get('input') or 0.) >= .05 and info.get('output') is not None and info['output'] < .05:
+            dt = command_interval(info, b[1])
+            if dt is not None:
+                stops[info.get('reason', 'unknown')] += dt
     stamps = [(latest(truth, t) or truth[0])[7] for t in marks]
     return dict(complete=len(marks) == 6, milestones_s=[round(t-stamps[0], 3) for t in stamps],
                 arrival_confirmed=confirmed is not None, arrival_ms=confirmed,
@@ -177,6 +196,8 @@ def round_trip(data):
                 exit_reentries=returns, missing_s=round(missed, 3),
                 nearest_center_m=round(min(nearest), 3) if nearest else None,
                 contact_frame_s=round(contact_s, 3) if observed_s else None,
+                west_contact_frame_s=round(west_contact_s, 3) if observed_s else None,
+                west_backtrack_m=round(west_backtrack, 3),
                 contact_observed_s=round(observed_s, 3),
                 matched_truth=len(nearest), truth_intervals=len(segment)-1,
                 contacts=sum(marks[0] <= r[0] <= finish and r[1] == '动态车接触'
@@ -231,14 +252,12 @@ def profile(data):
         recovered_points=sum(a.get('floor_recovered', 0) for a in floor))
     result['round_trip'] = round_trip(data)
     result['avoidance']['reasons'] = Counter(row[1].get('reason', 'unknown') for row in avoidance)
+
     def next_interval(i, item):
-        if i + 1 == len(avoidance) or 't' not in item:
+        if i + 1 == len(avoidance):
             return None
-        after = avoidance[i+1][1]
-        if 't' not in after or after.get('epoch') != item.get('epoch'):
-            return None
-        dt = after['t'] - item['t']
-        return round(dt, 6) if 0 < dt <= .1 + 1.e-8 else None
+        dt = command_interval(item, avoidance[i+1][1])
+        return round(dt, 6) if dt is not None else None
 
     result['avoidance']['slow_or_deadline'] = [
         dict(ms=t, reason=item.get('reason'), elapsed_ms=item.get('elapsed_ms'),
@@ -257,19 +276,101 @@ def profile(data):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description='离线统计调试台 JSON 录制，排除零时刻的快照')
-    parser.add_argument('files', type=Path, nargs='+')
-    args = parser.parse_args()
-    for path in args.files:
+def summarize_trips(recordings):
+    """Pool raw samples for timing and count each recording once for mission metrics."""
+    runs, clocks, reasons, causes, commands = [], set(), Counter(), Counter(), Counter()
+    timing, decisions, cpu, rate = [], [], [], []
+    launch = None
+    for name, data in recordings:
+        config = data.get('launch', {})
+        if (config.get('world') != 'rmul_2027' or config.get('mode') != 'sim'
+                or config.get('ul_route') not in ('bypass', 'passage')):
+            raise ValueError(f'{name} 不是 RMUL 2027 仿真往返录制')
+        if launch is not None and config != launch:
+            raise ValueError(f'{name} 启动配置不同，请分组统计')
+        launch = config
+        stamp = data.get('started_at')
+        if (isinstance(stamp, bool) or not isinstance(stamp, (float, int))
+                or not math.isfinite(stamp) or stamp in clocks):
+            raise ValueError(f'{name} 缺少起录时间或重复录制')
+        clocks.add(stamp)
+        try:
+            trip = round_trip(data)
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+            raise ValueError(f'{name} 往返记录格式错误。{exc}') from exc
+        if 'elapsed_s' not in trip:
+            raise ValueError(f'{name} 缺少有效往返片段或真值时钟异常')
+        runs.append(dict(file=name, truncated=bool(data.get('truncated')), **trip))
+        causes.update(trip['stopped_by_state_s'])
+        commands.update(trip['command_by_reason_s'])
+        for ms, info, *_ in data.get('avoidance', []):
+            if ms > 0:
+                reasons[info.get('reason', 'unknown')] += 1
+                timing.append(info.get('elapsed_ms'))
+                decisions.append(info.get('decision_ms'))
+        for sample in data.get('resources', []):
+            if len(sample) > 1 and sample[0] > 0:
+                cpu.append(sample[1])
+                if len(sample) > 6:
+                    rate.append(sample[6])
+
+    if not runs:
+        raise ValueError('至少需要一场录制')
+
+    def totals(values):
+        return {key: round(value, 3) for key, value in values.items()}
+
+    summed = ('complete', 'arrival_confirmed', 'navigation_timeout', 'truncated', 'elapsed_s',
+              'travel_s', 'path_m', 'stop_count', 'stopped_s', 'command_stop_s', 'exit_reentries',
+              'missing_s', 'west_backtrack_m', 'contact_observed_s', 'truth_intervals', 'matched_truth')
+    total = totals({key: sum(run[key] for run in runs) for key in summed})
+    # Do not turn absent or incomplete vehicle telemetry into a zero-contact run.
+    covered = [r for r in runs if r['contact_frame_s'] is not None
+               and r['contact_observed_s'] == r['elapsed_s']]
+    total['contact_runs'] = len(covered)
+    full_coverage = len(covered) == len(runs)
+    for key in ('contacts', 'contact_frame_s', 'west_contact_frame_s'):
+        total[key] = round(sum(r[key] for r in covered), 3) if full_coverage else None
+    total['nearest_center_m'] = min(r['nearest_center_m'] for r in runs) if full_coverage else None
+    total['longest_stop_s'] = max(r['longest_stop_s'] for r in runs)
+    total['stopped_by_state_s'] = totals(causes)
+    total['command_by_reason_s'] = totals(commands)
+    return dict(launch=launch, count=len(runs), totals=total, runs=runs,
+                avoidance=dict(reasons=reasons, elapsed_ms=distribution(timing),
+                               decision_ms=distribution(decisions)),
+                host=dict(cpu_percent=distribution(cpu), simulation_rate=distribution(rate)))
+
+
+def read_recordings(paths):
+    for path in paths:
         try:
             with path.open(encoding='utf-8') as stream:
                 data = json.load(stream)
-            if data.get('kind') != 'srm27_nav_debug_recording':
-                parser.error(f'{path} 不是调试台 JSON 录制')
-            print(json.dumps(profile(data), ensure_ascii=False, indent=2))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
-            parser.error(f'{path} 读取失败。{exc}')
+        except ValueError as exc:
+            raise ValueError(f'{path} 无法解析 JSON。{exc}') from exc
+        if not isinstance(data, dict) or data.get('kind') != 'srm27_nav_debug_recording':
+            raise ValueError(f'{path} 不是调试台 JSON 录制')
+        yield str(path), data
+        del data
+
+
+def main():
+    parser = argparse.ArgumentParser(description='离线统计调试台 JSON 录制，排除零时刻的快照')
+    parser.add_argument('files', type=Path, nargs='+')
+    parser.add_argument('--summary', action='store_true', help='汇总启动配置相同的 RMUL 2027 往返录制')
+    args = parser.parse_args()
+    try:
+        recordings = read_recordings(args.files)
+        if args.summary:
+            print(json.dumps(summarize_trips(recordings), ensure_ascii=False, indent=2))
+        else:
+            for name, data in recordings:
+                try:
+                    print(json.dumps(profile(data), ensure_ascii=False, indent=2))
+                except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+                    raise ValueError(f'{name} 录制格式错误。{exc}') from exc
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        parser.error(f'录制读取失败。{exc}')
 
 
 if __name__ == '__main__':

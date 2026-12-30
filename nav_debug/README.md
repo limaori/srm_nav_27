@@ -106,6 +106,16 @@
 - 至少两项有足够样本才显示模块分，按有效指标等权平均。分数只用于调参参考；展开「评分依据与数据限制」可看阈值、来源和样本要求。只有同来源、同一组有效指标才比较模块分数。
 - 仿真同系真值按记录时间配对，含采集延迟和可能的后端修正，并非独立前端验收；实车或缺可用真值时定位只评记录和状态稳定性。路径净空按静态地图的中心线估计，不代替车体碰撞检查。局部轨迹折角不是 Jerk。没有可用横向诊断时只测同系里程计到局部轨迹的几何偏差。
 
+### RMUL 2027 多场往返
+
+在仓库根目录运行 `python3 nav_debug/profile_recording.py --summary 场次一.json 场次二.json`。工具按起录时间检查重复，要求启动配置相同，保留未到达和截断场次。比较不同版本时请分组调用。代码版本、航点、开赛相位和车流种子需要另行记录。
+
+- `complete` 表示完成两次中央读卡和中途补血。`elapsed_s` 从开赛控制计到第二次中央读卡，未完成时计至最后真值帧。另外查看 `arrival_confirmed` 确认到达，`navigation_timeout` 统计中途出现过导航超时的场次。
+- `stopped_s` 统计任务运动期间实车连续至少 0.30 秒低于 0.15 m/s 的时间。`command_stop_s` 统计上游指令至少 0.05 m/s 且保护器输出低于 0.05 m/s 的时间。避障耗时分位数合并各录制全部正时间戳的原始样本。
+- 任一场没有完整覆盖任务的 1 至 5 号车接触标志时，整组接触与最小中心距留空。红方西侧窗口为 x < 2.8 m、y > 4.2 m，`west_backtrack_m` 累加绕行运动时出家向北、回家向南的位移，包含被推和避让。
+
+用 `python3 tests/simulation/replay_rmul_corridors.py --corridor west --approach 1.50 4.40 场次一.json` 对照西侧双向引导点。省略 `--approach` 时沿用历史回放端点 (1.50, 4.00)，不会自动读取当前地图航点。固定车流回放的包络重叠只用于筛选，物理接触需核对仿真录制。
+
 ## 数据和依赖
 
 `examples.js` 是演示数据快照，原包不随页面分发。内置 `v6_default`、`v0_baseline` 来自 `.diag_tmp/ab2/bags/`，实车段为 `.tmp_bags/real_zloc_1127_172451_clean`，均使用 `227to219_1125` 底图。其余三段来自 `.cache/nav-accept/{smoke2/gap1,smoke/first,topic50/seed1}`。算法评测直接计算所选回放包，不使用历史性能表。独立分析样例为 `topic50/resources.jsonl`、`backend_tilt_live_events.csv`、`gimbal_cloud_20261124_005740/analysis/pairs.csv`、`227to219_1125` 的 Scan Context 距离抽样；不代表当前导入包。点云示例图引用仓库 `web/example_gimbal_cloud_overlay.png`。

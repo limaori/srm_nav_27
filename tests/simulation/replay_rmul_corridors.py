@@ -25,6 +25,16 @@ WARMUP = 10
 TICKS = 220
 
 
+def corridor(name, approach=None):
+    """Keep both directions tied to the same western approach point."""
+    uid, outbound, inbound = CORRIDORS[name]
+    if approach is None:
+        return uid, outbound, inbound
+    if name != 'west' or len(approach) != 2 or not np.isfinite(approach).all():
+        raise ValueError('approach requires a finite X Y pair on the west corridor')
+    return uid, (outbound[0], tuple(approach)), (tuple(approach), inbound[1])
+
+
 def vehicle_path(data, uid):
     """Only interpolate paired observations with continuous simulation time."""
     if data.get('truncated') or data.get('launch', {}).get('world') != 'rmul_2027':
@@ -108,13 +118,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files', type=Path, nargs='+')
     parser.add_argument('--corridor', choices=CORRIDORS, default='west')
+    parser.add_argument('--approach', type=float, nargs=2, metavar=('X', 'Y'),
+                        help='override the western approach point in both directions (map metres)')
     parser.add_argument('--seed', type=int, default=3911)
     parser.add_argument('--phases', type=int, default=12)
     parser.add_argument('--details', action='store_true')
     args = parser.parse_args()
     if args.phases <= 0:
         parser.error('phases must be positive')
-    uid, outbound, inbound = CORRIDORS[args.corridor]
+    try:
+        uid, outbound, inbound = corridor(args.corridor, args.approach)
+    except ValueError as exc:
+        parser.error(str(exc))
     grid = rmul_grid()
     results = []
     for file in args.files:

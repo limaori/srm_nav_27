@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from compare_predictive_guard import rmul_grid
-from replay_rmul_corridors import CORRIDORS, simulate, summarize, vehicle_path
+from replay_rmul_corridors import CORRIDORS, corridor, simulate, summarize, vehicle_path
 
 
 def recording():
@@ -12,6 +12,19 @@ def recording():
         data['truth'].append([i*110, 0., 0., 0., None, None, None, i*.1])
         data['ulCars'].append([i*110, [[2, 3., 1.5], [1, 1.8, 5.1]]])
     return data
+
+
+def test_approach_override_preserves_endpoints_and_default_route():
+    assert corridor('west') == CORRIDORS['west']
+    uid, outbound, inbound = corridor('west', [1.05, 4.])
+    assert uid == 1
+    assert outbound == ((1.425, 7.225), (1.05, 4.))
+    assert inbound == ((1.05, 4.), (1.65, 7.55))
+    assert corridor('west')[1][1] == (1.50, 4.)
+    with pytest.raises(ValueError, match='west'):
+        corridor('south', [1., 4.])
+    with pytest.raises(ValueError, match='finite'):
+        corridor('west', [np.nan, 4.])
 
 
 def test_vehicle_path_uses_simulation_stamps_and_vehicle_identity():

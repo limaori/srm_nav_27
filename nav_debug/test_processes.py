@@ -99,7 +99,7 @@ def test_round_trip_uses_sim_seconds_and_excludes_hold_and_missing_intervals():
     assert trip['stop_count'] == 2 and trip['stopped_s'] == .9
     assert trip['command_stop_s'] == 1.1
     assert stats['avoidance']['scans']['tracking_ms']['n'] == 10
-    data['ulCars'] = [[t, [[i, i, 0, t == 300 and i < 2] for i in range(5)]]
+    data['ulCars'] = [[t, [[i, i, 0, t == 300 and i <= 2] for i in range(1, 6)]]
                       for t in range(0, 1900, 100)]
     trip = round_trip(data)
     assert trip['contact_frame_s'] == .1 and trip['contact_observed_s'] == 1.8
@@ -127,3 +127,68 @@ def test_floor_counters_and_deadline_intervals_stay_in_epoch():
     stats = profile(dict(avoidance=rows))['avoidance']
     assert stats['floor'] == dict(reported=2, matched=2, corrected=2, removed_points=14, recovered_points=22)
     assert [a['next_command_s'] for a in stats['slow_or_deadline']] == [.02, None, None, None, None]
+
+
+def test_trip_groups_pool_timings_and_track_partial_runs():
+    import pytest
+    from profile_recording import summarize_trips
+
+    def run(stamp, direction='bypass'):
+        launch = dict(mode='sim', world='rmul_2027', ul_route=direction, dynamic_obstacles=True)
+        state = dict(tree='rmul_2027', mode='control', active_route=direction, game_progress=4)
+        times = range(0, 501, 100)
+        return dict(launch=launch, started_at=stamp,
+                    decision=[[0, state], [200, dict(state, rfid_center=True)],
+                              [300, dict(state, mode='recover')]],
+                    truth=[[t, 1., 5. + min(t, 500-t)/1000., 0., '', [], 0., t/1000.] for t in times],
+                    ulCars=[[t, [[i, 2., 4., t == 300] for i in range(1, 6)]] for t in times],
+                    events=[[300, '动态车接触']],
+                    resources=[[100, 45., None, None, None, None, .8]],
+                    avoidance=[[0, dict(reason='deadline', elapsed_ms=99.)],
+                               [100, dict(reason='clear', elapsed_ms=2.)]])
+
+    a, b = run(10), run(20)
+    b['avoidance'].append([200, dict(reason='deadline', elapsed_ms=23.)])
+    b['truncated'] = True
+    combined = summarize_trips(iter([('a', a), ('b', b)]))
+    assert combined['count'] == 2
+    assert combined['avoidance']['elapsed_ms']['mean'] == 9.
+    assert combined['avoidance']['reasons'] == {'clear': 2, 'deadline': 1}
+    total = combined['totals']
+    assert total['complete'] == total['arrival_confirmed'] == 0
+    assert total['truncated'] == 1 and total['elapsed_s'] == 1.
+    assert total['contacts'] == 2 and total['contact_runs'] == 2
+    assert total['contact_frame_s'] == total['west_contact_frame_s'] == .2
+    assert total['west_backtrack_m'] == .8
+    assert combined['host']['simulation_rate']['mean'] == .8
+    b['ulCars'][2][1][-1][0] = 1  # Missing car 5, duplicate car 1.
+    total = summarize_trips([('a', a), ('b', b)])['totals']
+    assert total['contact_runs'] == 1 and total['contacts'] is None
+    assert total['contact_frame_s'] is None and total['nearest_center_m'] is None
+    b['ulCars'][2][1][-1][0] = 6  # Five distinct IDs still lack car 5.
+    assert summarize_trips([('b', b)])['totals']['contact_runs'] == 0
+    b['ulCars'][2][1][-1] = [5, 2., 4., None]
+    assert summarize_trips([('b', b)])['totals']['contact_frame_s'] is None
+    with pytest.raises(ValueError, match='重复'):
+        summarize_trips([('a', a), ('copy', a)])
+    with pytest.raises(ValueError, match='配置'):
+        summarize_trips([('a', a), ('b', run(12, 'passage'))])
+    with pytest.raises(ValueError, match='真值'):
+        summarize_trips([('bad', dict(a, truth=[]))])
+
+    a['avoidance'] = [[0, dict(reason='brake', t=1., epoch=3, input=1., output=0.)],
+                      [80, dict(reason='upstream', t=1.08, epoch=4)]]
+    assert summarize_trips([('a', a)])['totals']['command_stop_s'] == 0.
+    a['avoidance'][1][1].update(t=None, epoch=3)
+    assert summarize_trips([('a', a)])['totals']['command_stop_s'] == 0.
+
+
+def test_recording_reader_identifies_invalid_file(tmp_path):
+    import pytest
+    from profile_recording import read_recordings
+
+    path = tmp_path / 'broken.json'
+    for raw in ('{', 'null', '{}'):
+        path.write_text(raw)
+        with pytest.raises(ValueError, match='broken.json'):
+            list(read_recordings([path]))
