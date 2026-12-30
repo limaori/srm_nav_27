@@ -95,11 +95,35 @@ def test_round_trip_uses_sim_seconds_and_excludes_hold_and_missing_intervals():
     stats = profile(data)
     trip = stats['round_trip']
     assert trip['complete'] and trip['contacts'] == 1
+    assert not trip['arrival_confirmed'] and trip['contact_frame_s'] is None
     assert trip['stop_count'] == 2 and trip['stopped_s'] == .9
     assert trip['command_stop_s'] == 1.1
     assert stats['avoidance']['scans']['tracking_ms']['n'] == 10
+    data['ulCars'] = [[t, [[i, i, 0, t == 300 and i < 2] for i in range(5)]]
+                      for t in range(0, 1900, 100)]
+    trip = round_trip(data)
+    assert trip['contact_frame_s'] == .1 and trip['contact_observed_s'] == 1.8
+    data['decision'].append(state(1850, hp=400, rfid_center=True, arrived=True,
+                                  motion_permit=True, nav_fault='navigation_timeout'))
+    assert not round_trip(data)['arrival_confirmed']
+    data['decision'].append(state(1900, hp=400, rfid_center=True, arrived=True, motion_permit=True))
+    trip = round_trip(data)
+    assert trip['arrival_confirmed'] and trip['navigation_timeout'] and trip['arrival_ms'] == 1900
+    assert trip['elapsed_s'] == 1.8
     del data['truth'][14:17]
     assert round_trip(data)['missing_s'] == .4
     data['truth'][-1][-1] = 0.
     assert 'error' in round_trip(data)
     assert not round_trip({}) and not round_trip({'truth': [[1, 2]]})
+
+
+def test_floor_counters_and_deadline_intervals_stay_in_epoch():
+    from profile_recording import profile
+
+    first = dict(epoch=1, scan_t=2., reason='deadline', floor_matched=True,
+                 floor_support=65, floor_removed=7, floor_recovered=11)
+    rows = [[i, dict(first, epoch=epoch, t=t)] for i, (epoch, t) in enumerate(
+        [(1, 2.), (1, 2.02), (2, 2.04), (2, 2.3), (2, 2.29)], 1)]
+    stats = profile(dict(avoidance=rows))['avoidance']
+    assert stats['floor'] == dict(reported=2, matched=2, corrected=2, removed_points=14, recovered_points=22)
+    assert [a['next_command_s'] for a in stats['slow_or_deadline']] == [.02, None, None, None, None]

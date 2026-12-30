@@ -72,6 +72,14 @@ def round_trip(data):
     if not marks:
         return {}
     finish = marks[5] if len(marks) == 6 else truth[-1][0]
+    # Recording can end as soon as the card is read, even during a timeout.
+    # Keep that endpoint for comparisons and report the later confirmation separately.
+    confirmed = next((ms for ms, v, *_ in decisions
+                      if ms >= finish and v.get('game_progress') == 4
+                      and v.get('mode') == 'control' and v.get('rfid_center')
+                      and v.get('arrived') and v.get('motion_permit')
+                      and not v.get('nav_fault') and v.get('hp', 0) >= 380), None
+                     ) if len(marks) == 6 else None
     segment = [r for r in truth if marks[0] <= r[0] <= finish]
     if len(segment) < 2:
         return {}
@@ -81,6 +89,7 @@ def round_trip(data):
     moving = 0.
     length = 0.
     nearest = []
+    observed_s = contact_s = 0.
     episodes = []
     stationary = []
     missed = 0.
@@ -104,6 +113,12 @@ def round_trip(data):
         obs = latest(cars, ms)
         if obs and obs[0] == ms and len(obs[1]) == 5:
             nearest.append(min(math.hypot(x-p, y-q) for _, p, q, *_ in obs[1]))
+            # The recorder latches even a single 50 Hz hit onto the nearest
+            # truth frame. Count an interval once even for simultaneous hits.
+            if dt <= .20 + 1.e-8 and all(len(car) >= 4 for car in obs[1]):
+                observed_s += dt
+                if any(car[3] for car in obs[1]):
+                    contact_s += dt
         v = state(ms)
         if v.get('mode') == 'control':
             here = bool(v.get('rfid_supply'))
@@ -150,6 +165,9 @@ def round_trip(data):
                 stops[info['reason']] += dt
     stamps = [(latest(truth, t) or truth[0])[7] for t in marks]
     return dict(complete=len(marks) == 6, milestones_s=[round(t-stamps[0], 3) for t in stamps],
+                arrival_confirmed=confirmed is not None, arrival_ms=confirmed,
+                navigation_timeout=any(v.get('nav_fault') == 'navigation_timeout'
+                                       for t, v, *_ in decisions if t >= marks[0]),
                 elapsed_s=round(segment[-1][7]-segment[0][7], 3), travel_s=round(moving, 3),
                 path_m=round(length, 3), stop_count=len(episodes), stopped_s=round(sum(episodes), 3),
                 longest_stop_s=round(max(episodes, default=0.), 3),
@@ -158,6 +176,8 @@ def round_trip(data):
                 command_by_reason_s={k: round(v, 3) for k, v in stops.items()},
                 exit_reentries=returns, missing_s=round(missed, 3),
                 nearest_center_m=round(min(nearest), 3) if nearest else None,
+                contact_frame_s=round(contact_s, 3) if observed_s else None,
+                contact_observed_s=round(observed_s, 3),
                 matched_truth=len(nearest), truth_intervals=len(segment)-1,
                 contacts=sum(marks[0] <= r[0] <= finish and r[1] == '动态车接触'
                              for r in data.get('events', [])))
@@ -191,7 +211,8 @@ def profile(data):
     for key, fields in [('avoidance', ['elapsed_ms', 'decision_ms', 'rollout_ms', 'predict_ms',
                                       'sweep_ms', 'preference_ms', 'parking_ms', 'static_ms',
                                       'nearby', 'blind', 'rollouts', 'prediction_points']),
-                        ('mpc', ['total_control_time_ms', 'mpc_solve_time_pass1_ms', 'mpc_solve_time_pass2_ms']),
+                        ('mpc', ['total_control_time_ms', 'mpc_solve_time_pass1_ms', 'mpc_solve_time_pass2_ms',
+                                 'qp_iterations', 'max_constraint_violation', 'missed_deadline_count']),
                         ('planner', ['planning_time_ms', 'costmap_snapshot_ms', 'esdf_build_ms',
                                      'frontend_time_ms', 'pre_time_ms', 'finely_time_ms', 'validation_time_ms'])]:
         result[key] = {field: distribution(row[1].get(field) for row in frames(key)) for field in fields}
@@ -202,16 +223,33 @@ def profile(data):
     result['avoidance']['scans'] = {
         key: distribution(a.get(key) for a in seen.values())
         for key in ('scan_points', 'detections', 'tracking_ms', 'detection_ms')}
+    floor = [a for a in seen.values() if 'floor_matched' in a]
+    result['avoidance']['floor'] = dict(
+        reported=len(floor), matched=sum(bool(a['floor_matched']) for a in floor),
+        corrected=sum(a.get('floor_support', 0) > 0 for a in floor),
+        removed_points=sum(a.get('floor_removed', 0) for a in floor),
+        recovered_points=sum(a.get('floor_recovered', 0) for a in floor))
     result['round_trip'] = round_trip(data)
     result['avoidance']['reasons'] = Counter(row[1].get('reason', 'unknown') for row in avoidance)
+    def next_interval(i, item):
+        if i + 1 == len(avoidance) or 't' not in item:
+            return None
+        after = avoidance[i+1][1]
+        if 't' not in after or after.get('epoch') != item.get('epoch'):
+            return None
+        dt = after['t'] - item['t']
+        return round(dt, 6) if 0 < dt <= .1 + 1.e-8 else None
+
     result['avoidance']['slow_or_deadline'] = [
         dict(ms=t, reason=item.get('reason'), elapsed_ms=item.get('elapsed_ms'),
+             next_command_s=next_interval(i, item),
              input=item.get('input'), output=item.get('output'),
              details={key: value for key, value in item.items()
                       if key.endswith('_ms') or key in ('target', 'tracks', 'nearby', 'blind', 'scan_points',
                                                        'rollouts', 'prediction_points', 'map_cells',
                                                        'trajectory_points', 'selected_gap', 'brake_gap')})
-        for t, item, *_ in avoidance if item.get('reason') == 'deadline' or (item.get('elapsed_ms') or 0) > 20
+        for i, (t, item, *_) in enumerate(avoidance)
+        if item.get('reason') == 'deadline' or (item.get('elapsed_ms') or 0) > 20
     ]
     result['localization'] = Counter(row[1] for row in frames('loc'))
     result['passage_phases'] = Counter(row[1].get('phase') for row in frames('passage'))
