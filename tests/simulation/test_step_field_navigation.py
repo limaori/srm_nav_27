@@ -47,15 +47,17 @@ class StepFieldProjectionTest(unittest.TestCase):
                   "srm27_sentry_geometry.yaml")
         args = Namespace(geometry=None, vehicle_height=None, clearance_radius=None,
                          max_slope_deg=None, max_cell_rise=None)
-        with patch.dict("os.environ", {"SRM27_SENTRY_GEOMETRY": str(legacy)}):
-            params = projection_parameters(args)
         cos = legacy.with_name("srm27_sentry_cos_geometry.yaml")
-        collision = yaml.safe_load(cos.read_text())["collision"]
-        self.assertEqual(params["vehicle_height_m"], collision["terrain_vehicle_height"])
-        self.assertEqual(params["clearance_radius_m"], collision["envelope_radius"])
-        self.assertEqual(params["geometry_file"], legacy.name)
-        self.assertEqual(params["geometry_sha256"], hashlib.sha256(cos.read_bytes()).hexdigest())
-        self.assertEqual(params["overrides"], {})
+        for geometry in (legacy, cos):
+            with self.subTest(geometry=geometry.name), patch.dict("os.environ", {
+                    "SRM27_ROBOT_MODEL": "", "SRM27_SENTRY_GEOMETRY": str(geometry)}):
+                params = projection_parameters(args)
+                collision = yaml.safe_load(geometry.read_text())["collision"]
+                self.assertEqual(params["vehicle_height_m"], collision["terrain_vehicle_height"])
+                self.assertEqual(params["clearance_radius_m"], collision["envelope_radius"])
+                self.assertEqual(params["geometry_file"], geometry.name)
+                self.assertEqual(params["geometry_sha256"], hashlib.sha256(geometry.read_bytes()).hexdigest())
+                self.assertEqual(params["overrides"], {})
 
         args.geometry = legacy
         args.vehicle_height = 0.20
