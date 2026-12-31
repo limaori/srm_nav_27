@@ -106,6 +106,21 @@ def rmuc_collision_mesh():
     return np.fromfile(arena / 'simulation/field_collision.stl', dtype=triangle, offset=84)
 
 
+def test_rmuc_wander_clears_the_ridge_side_seam():
+    # With seeds 2700 and 3071 the third car used to lift and slide off the
+    # lane when crossing a 1 mm mesh seam near (19.6, 9.4) at 3 m/s.
+    _, lo, hi, _ = OBSTACLE_PROFILES['wander']['rmuc_2027'][2]
+    points = rmuc_collision_mesh()['vertices']
+    y = points[:, :, 1]
+    dz = points[:, :, 2] - .02619 * np.minimum(y, 16.003 - y)
+    seams = points[(dz.max(axis=1) > .0005) & (dz.max(axis=1) <= .005)]
+    # Cover the full lane width and the 35 cm chassis margin toward the ridge.
+    near = seams[(seams[:, :, 0].max(axis=1) >= lo[0] - .35)
+                 & (seams[:, :, 0].min(axis=1) <= hi[0] + .35)
+                 & (seams[:, :, 1].min(axis=1) < 9.5)]
+    assert not len(near) or near[:, :, 1].max() + .35 < lo[1]
+
+
 def test_rmuc_cars_clear_steps_in_the_collision_mesh():
     # The navigation grid allows traversable platforms 20 cm above the carpet.
     # An obstacle car only follows the carpet slope. Keep its full 66 cm footprint

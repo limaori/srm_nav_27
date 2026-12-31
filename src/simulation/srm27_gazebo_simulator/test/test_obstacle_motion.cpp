@@ -110,3 +110,27 @@ TEST(ObstacleMotion, NarrowPatrolStaysWithinTheRmulCentreLane)
     }
   }
 }
+
+TEST(ObstacleMotion, AlignsWithCarpetAfterRollWithoutDrivingYaw)
+{
+  using ignition::math::Quaterniond;
+  using ignition::math::Vector3d;
+  for (const auto mode : {"patrol", "wander", "stop_go"}) {
+    ObstacleMotion car(mode, 2702, {0, 0}, {1, 3}, 3.);
+    for (double slope : {0., -.02619, .02619}) {
+      const auto level = Quaterniond(std::atan(slope), 0., 0.) * Quaterniond(0., 0., 1.7);
+      EXPECT_LT(car.levelingRate(level, slope).Length(), 1.e-9);
+      auto pose = level * Quaterniond(-.35, .17, 0.);
+      for (int i = 0; i < 500; ++i) {
+        const auto rate = car.levelingRate(pose, slope);
+        ASSERT_LE(rate.Length(), 1.5 + 1.e-9);
+        ASSERT_DOUBLE_EQ(rate.Z(), 0.);
+        pose *= Quaterniond(rate.Normalized(), .002 * rate.Length());
+      }
+      const auto up = pose.RotateVector(Vector3d::UnitZ);
+      EXPECT_LT(up.Distance(level.RotateVector(Vector3d::UnitZ)), 1.e-4);
+    }
+  }
+  ObstacleMotion classic("classic", 2702, {0, 0}, {1, 3}, 3.);
+  EXPECT_EQ(classic.levelingRate(Quaterniond(.2, 0., 0.), .02619), Vector3d::Zero);
+}

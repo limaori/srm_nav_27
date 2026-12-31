@@ -7,6 +7,7 @@
 #include <random>
 #include <string>
 #include <ignition/math/Vector2.hh>
+#include <ignition/math/Quaternion.hh>
 
 namespace srm27::gazebo::systems
 {
@@ -25,6 +26,20 @@ public:
   ObstacleMotion(const std::string & mode, unsigned seed, const Vec & lo, const Vec & hi,
     double speed)
   : mode_(mode), rng_(seed), lo_(lo), hi_(hi), speed_(speed) {}
+
+  // A zero angular velocity leaves the residual roll of each wheel impact
+  // locked in. Align the body Z axis with the local carpet normal instead.
+  // Both the error and Gazebo's angular command are in the link frame.
+  ignition::math::Vector3d levelingRate(
+    const ignition::math::Quaterniond & attitude, double slope_y) const
+  {
+    using Vec3 = ignition::math::Vector3d;
+    if (mode_ == "classic") {return Vec3::Zero;}
+    const auto up = attitude.RotateVectorReverse(Vec3(0., -slope_y, 1.).Normalized());
+    const auto error = Vec3::UnitZ.Cross(up);
+    // Bound recovery from large disturbances. No rotation about the body Z axis.
+    return error * (12. / std::max(1., 8. * error.Length()));
+  }
 
   Vec step(const Vec & pos, double dt)
   {

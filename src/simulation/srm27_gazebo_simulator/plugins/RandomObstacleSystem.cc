@@ -87,7 +87,7 @@ public:
     // Follow the carpet tangent, including downhill, without changing XY speed.
     link.SetLinearVelocity(ecm, pose.Rot().RotateVectorReverse(
       {velocity.X(), velocity.Y(), velocity.Y() * slope_y_}));
-    link.SetAngularVelocity(ecm, ignition::math::Vector3d::Zero);
+    link.SetAngularVelocity(ecm, motion_->levelingRate(pose.Rot(), slope_y_));
   }
 
 private:
