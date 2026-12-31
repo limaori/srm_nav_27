@@ -3,6 +3,7 @@
 
 #include "srm27_nav_planner/yastar_path.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -22,6 +23,34 @@ Eigen::Vector2d gridPoint(
 }
 
 }  // namespace
+
+bool isPassageDetour(
+  const srm27_passage::Passage & lane, const std::vector<Eigen::Vector2f> & path)
+{
+  if (path.size() < 2) {
+    return false;
+  }
+  auto a = lane.project(path.front().cast<double>());
+  const auto goal = lane.project(path.back().cast<double>());
+  // Preserve intentional crossings and recovery from within the portal.
+  if (!(std::max(a.x(), goal.x()) < lane.portal_begin ||
+    std::min(a.x(), goal.x()) > lane.portal_end))
+  {
+    return false;
+  }
+  const double mid = 0.5 * (lane.portal_begin + lane.portal_end);
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    const auto b = lane.project(path[i].cast<double>());
+    if ((a.x() < mid) != (b.x() < mid)) {
+      const double u = (mid - a.x()) / (b.x() - a.x());
+      if (std::abs(a.y() + u * (b.y() - a.y())) <= lane.half_width) {
+        return true;
+      }
+    }
+    a = b;
+  }
+  return false;
+}
 
 float yastarObstaclePenalty(float distance, float influence_radius)
 {

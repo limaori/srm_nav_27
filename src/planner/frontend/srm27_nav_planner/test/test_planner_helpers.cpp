@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -47,6 +48,25 @@ Point center(int x, int y) {
 }
 
 } // namespace
+
+TEST(PlannerHelpers, RejectsSameSideTunnelDetourOnSparseSegments) {
+  using srm27_nav_planner::isPassageDetour;
+  const auto lane = srm27_passage::parsePassages(
+      {2.55, 7.76, 5.05, 7.76, .35, .39, 2.11, 1.075, 1.425}).front();
+  std::vector<Point> path{{1.41f, 7.23f}, {2.48f, 7.78f}, {5.12f, 7.78f},
+                          {6.28f, 6.78f}, {5.62f, 2.08f}, {1.05f, 4.f}};
+  EXPECT_TRUE(isPassageDetour(lane, path));
+  std::reverse(path.begin(), path.end());
+  EXPECT_TRUE(isPassageDetour(lane, path));
+  EXPECT_FALSE(isPassageDetour(lane, {{1.41f, 7.23f}, {2.28f, 5.38f}, {1.05f, 4.f}}));
+  EXPECT_FALSE(isPassageDetour(lane, {{1.65f, 7.76f}, {6.1f, 7.76f}}));
+  EXPECT_FALSE(isPassageDetour(lane, {{3.7f, 7.76f}, {6.1f, 7.76f}}));
+  EXPECT_FALSE(isPassageDetour(lane, {{6.f, 2.f}, {2.f, 2.f}, {6.f, 4.f}}));
+  EXPECT_FALSE(isPassageDetour(lane, {}));
+  const auto rotated = srm27_passage::parsePassages(
+      {1., 1., 1., 5., .35, .5, 3.5, 1.8, 2.2}).front();
+  EXPECT_TRUE(isPassageDetour(rotated, {{1.f, 6.f}, {1.f, 1.f}, {5.f, 6.f}}));
+}
 
 TEST(PlannerHelpers, ObstaclePotentialHonorsConfiguredInfluenceRadius) {
   using srm27_nav_planner::yastarObstaclePenalty;

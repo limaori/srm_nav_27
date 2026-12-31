@@ -78,11 +78,13 @@ std::vector<Eigen::Vector2d> TrajectoryInitializer::cleanAndResample(
     return cleaned;
   }
 
-  // 1) 丢弃非有限点与重复点。
+  // 1) 丢弃非有限点与重复点，末端的一组近邻保留最后一个有效位置。
+  Eigen::Vector2d last_finite = Eigen::Vector2d::Zero();
   for (const Eigen::Vector2d & point : _polyline) {
     if (!point.allFinite()) {
       continue;
     }
+    last_finite = point;
     if (!cleaned.empty() && (point - cleaned.back()).norm() < _duplicate_epsilon) {
       continue;
     }
@@ -91,6 +93,8 @@ std::vector<Eigen::Vector2d> TrajectoryInitializer::cleanAndResample(
   if (cleaned.size() < 2) {
     return {};
   }
+
+  cleaned.back() = last_finite;
 
   // 2) 丢弃“短小折返/共线抖动”：中间点到其相邻点连线的距离小于阈值时删除该点。
   bool removed = true;
@@ -129,7 +133,7 @@ std::vector<Eigen::Vector2d> TrajectoryInitializer::cleanAndResample(
     const Eigen::Vector2d a = cleaned[i];
     const Eigen::Vector2d b = cleaned[i + 1];
     const double segment = (b - a).norm();
-    if (segment < _duplicate_epsilon) {
+    if (segment <= 0.0 || segment < _duplicate_epsilon) {
       continue;
     }
     const Eigen::Vector2d direction = (b - a) / segment;
@@ -142,6 +146,9 @@ std::vector<Eigen::Vector2d> TrajectoryInitializer::cleanAndResample(
   }
   if ((resampled.back() - cleaned.back()).norm() > _duplicate_epsilon) {
     resampled.push_back(cleaned.back());
+  } else if (resampled.size() > 1) {
+    // 接近整步时保留原边界位置，避免多一段极短的多项式。
+    resampled.back() = cleaned.back();
   }
   if (resampled.size() < 2) {
     return {};

@@ -53,6 +53,9 @@ install(
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
 
+  ament_add_gtest(test_passage_rows test/test_passage_rows.cpp)
+  target_link_libraries(test_passage_rows ${PROJECT_NAME})
+
   ament_add_gtest(test_passage_preview test/test_passage_preview.cpp)
   target_link_libraries(test_passage_preview ${PROJECT_NAME})
 

@@ -7,6 +7,12 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.transform import Rotation
 
 
+try:
+    import _srm27_guard as geometry
+except ModuleNotFoundError:
+    geometry = None
+
+
 class FloorMap:
     """Static geometry separates known walls/ledges from objects on the floor."""
 
@@ -78,6 +84,16 @@ def obstacle_mask(xyz, field, plane=None, stats=None):
     return (valid & ~ground) | recovered
 
 
+def components(cells):
+    """Label occupied 8 cm bins in scan order. The range filter leaves a three-cell border."""
+    if geometry is not None:
+        return geometry.components(cells)
+    mask = np.zeros((145, 145), dtype=bool)
+    mask[cells[:, 0], cells[:, 1]] = True
+    labels, _ = ndimage.label(ndimage.maximum_filter(mask, size=3))
+    return labels[cells[:, 0], cells[:, 1]]
+
+
 def detect(xyz, position, field, *, plane=None, stats=None):
     """Group fresh above-ground returns and fit the visible face of a chassis."""
     valid = obstacle_mask(xyz, field, plane, stats)
@@ -90,15 +106,20 @@ def detect(xyz, position, field, *, plane=None, stats=None):
         return []
     # Raster components keep runtime bounded even at very short range.
     cells = np.floor((xy - position) / .08).astype(int) + 72
-    mask = np.zeros((145, 145), dtype=bool)
-    mask[cells[:, 0], cells[:, 1]] = True
-    labels, _ = ndimage.label(ndimage.maximum_filter(mask, size=3))
-    groups = labels[cells[:, 0], cells[:, 1]]
+    groups = components(cells)
+    precision = xy.dtype if xy.dtype.kind == 'f' else float
+    if geometry is not None:
+        # Accumulate the small least-squares systems in double precision.
+        # Preserve the input scan precision at the tracker boundary.
+        fitted = geometry.centres(xy, groups, position).astype(precision, copy=False)
+        return list(fitted[field.clearance(fitted) > .28]) if len(fitted) else []
     centres = []
-    for label in np.unique(groups):
-        points = xy[groups == label]
+    # Count singletons once. Ignore sparse speckles before scanning the point
+    # array for each label. Preserve acquisition order within each group.
+    for label in np.flatnonzero(np.bincount(groups) >= 4):
+        points = xy[groups == label].astype(float, copy=False)
         span = np.linalg.norm(np.ptp(points, axis=0))
-        if len(points) < 4 or not .08 < span < .93:
+        if not .08 < span < .93:
             continue
         # Centre of a partial arc is biased towards the sensor. Fit with a
         # fixed chassis radius and a small prior for nearly edge-on returns.
@@ -112,6 +133,7 @@ def detect(xyz, position, field, *, plane=None, stats=None):
             step = np.linalg.solve(jac.T @ jac + .08 * len(points) * np.eye(2),
                                    jac.T @ (.274 - length))
             centre += step
+        centre = centre.astype(precision, copy=False)
         if field.clearance(centre) > .28:
             centres.append(centre)
     return centres
@@ -223,13 +245,19 @@ class MovingFootprint:
     radius: float = .275
 
 
-def velocity_field(tracks, stamp):
+def velocity_field(tracks, stamp, *, static_map=None):
     """Velocity sources at one odom acquisition, shared by MINCO and the guard."""
     sources = {}
     for tr in tracks:
         age = stamp - tr.stamp
-        if tr.hits < 3 or not 0. <= age < .55 or np.linalg.norm(tr.velocity) < .40:
+        if tr.hits < 3 or not 0. <= age < .55:
             continue
+        if np.linalg.norm(tr.velocity) < .40:
+            # MINCO also needs a footprint at a reversal. Keep persistent
+            # stationary returns only in open space, away from mapped walls.
+            if static_map is None or (tr.cruise < .40 and
+                                      (tr.hits < 5 or static_map.clearance(tr.centre) < .52)):
+                continue
         # The fitted arc was observed roughly half a sweep before the end stamp.
         sources[tr.uid] = MovingFootprint(tr.forecast(stamp + .035), tr.velocity.copy(),
                                           tr.confidence(stamp), age)
@@ -258,6 +286,11 @@ def turn_risk(paths, nearby, measured, now, sample_times=None):
         # Measure the distance to the reachable interval along the recent
         # travel axis. A fast car cannot instantly travel at cruise speed
         # in reverse. Widen back to both directions if the estimate fades.
+        if geometry is not None:
+            risk = np.maximum(risk, geometry.turn_risk(
+                paths, sample_times, centre, tr.axis, tr.cruise, tr.velocity @ tr.axis,
+                tr.confidence(now), now - tr.stamp))
+            continue
         offset = paths - centre
         along = offset @ tr.axis
         lateral = np.abs(offset @ np.array([-tr.axis[1], tr.axis[0]]))

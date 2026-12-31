@@ -38,6 +38,20 @@ namespace srm27_minco_pipeline
 /// \brief 一次规划任务的输入（不可变快照）。
 struct PlanningRequest
 {
+  // Compact evidence from the most recent uninterrupted observation of a
+  // live vehicle. Used for side selection, never as a permanent obstacle.
+  struct MotionSpan
+  {
+    Eigen::Vector2d point;
+    Eigen::Vector2d axis;
+    double length;
+    double speed;
+    double radius;
+    double confidence;
+    std::size_t target_index{0};
+    // Forward displacement over the latest continuous 0.12--0.28 s.
+    Eigen::Vector2d recent{Eigen::Vector2d::Zero()};
+  };
   /// \brief 版本集合（目标会话 / 路径 / 地图 / 限速）。
   srm27_minco_core::VersionSet versions{};
   /// \brief 局部参考折线（规划坐标系，m）。调用方已完成裁剪与坐标系转换。
@@ -88,6 +102,20 @@ struct PlanningRequest
   std::vector<double> warm_durations{};
   /// \brief 规划类型（诊断用）。
   int replan_type{0};
+
+  // Per-request snapshot. Only the route owner retains the previous seed.
+  bool adaptive_avoidance{false};
+  double avoidance_reference_ratio{0.075};
+  double avoidance_release{0.0};
+  double previous_approach_offset{0.0};
+  // Unit approach tangent before the progress tracker removes the last
+  // segment. A zero direction means no information about the final road.
+  Eigen::Vector2d terminal_direction{Eigen::Vector2d::Zero()};
+  std::vector<Eigen::Vector2d> previous_detour{};
+  std::vector<MotionSpan> observed_motion{};
+  // Known free footprint centres on the surveyed road. Only a side
+  // preference, never a substitute for the live ESDF.
+  std::shared_ptr<const srm27_map_core::GridSnapshot> road_space{};
 };
 
 /// \brief 一次规划任务的结果。
@@ -138,6 +166,10 @@ struct PlanningResult
   /// 用于诊断"车不沿全局红线走"：把它和全局路径、MINCO 曲线一起在 RViz 里对比，
   /// 就能分清是"规划器拿到的局部路径就不对（抓取/坐标系问题）"还是"轨迹对但跟踪不上"。
   std::vector<Eigen::Vector2d> local_path{};
+  bool reference_conflict{false};
+  bool detour_seed{false};
+  double observed_approach_offset{0.0};
+  double min_reference_scale{1.0};
 };
 
 /// \brief 后台规划线程：MINCO 前端 + 优化 + 独立验证。

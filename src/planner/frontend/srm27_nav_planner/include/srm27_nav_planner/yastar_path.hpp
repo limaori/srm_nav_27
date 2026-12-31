@@ -8,9 +8,15 @@
 #include <vector>
 
 #include "srm27_map_core/grid_snapshot.hpp"
+#include "srm27_passage/passage.hpp"
 
 namespace srm27_nav_planner
 {
+
+/// Detect a portal crossing on a waypoint leg that starts and ends on
+/// the same side of the portal. Check whole segments after simplification.
+bool isPassageDetour(
+  const srm27_passage::Passage & lane, const std::vector<Eigen::Vector2f> & path);
 
 /// Obstacle potential is zero outside its configured metric influence radius.
 float yastarObstaclePenalty(float distance, float influence_radius);

@@ -17,6 +17,7 @@
 #include "nav2_core/global_planner.hpp"
 #include "srm27_minco_interfaces/msg/minco_path_request.hpp"
 #include "srm27_minco_interfaces/msg/minco_trajectory.hpp"
+#include "../src/motion_change.hpp"
 
 TEST(MincoPlannerPluginlib, LoadsByClassName)
 {
@@ -164,4 +165,49 @@ TEST(MincoPlannerPluginlib, PublishesNewVersionBeforePeriodicTick)
   EXPECT_EQ(trajectory.terminal_reason, "planning_horizon");
   planner->deactivate();
   planner->cleanup();
+}
+
+TEST(MincoPlannerPluginlib, TimelyNearbyTurnInterruptsPeriodicPlanning)
+{
+  srm27_minco_interfaces::msg::VelocityField before;
+  before.epoch = 3;
+  before.header.stamp.sec = 2;
+  before.header.frame_id = "odom";
+  auto & target = before.obstacles.emplace_back();
+  target.id = 7;
+  target.x = 1.8;
+  target.vx = -2.;
+  target.radius = 0.275;
+  target.confidence = 0.9;
+  auto now = before;
+  now.header.stamp.nanosec = 50000000;
+  auto & changed = now.obstacles.front();
+  const auto trigger = [&]() {
+    return srm27_minco_planner::motionChanged(before, now, 0., 0., 3.);
+  };
+  changed.x = 1.7;
+  EXPECT_FALSE(trigger());
+  changed.vx = -1.86;
+  EXPECT_FALSE(trigger());
+  changed.vx = 1.5;
+  EXPECT_TRUE(trigger());
+  changed.age = 0.05;
+  EXPECT_FALSE(trigger());
+  changed.age = 0.;
+  changed.x = 4.0;
+  EXPECT_FALSE(trigger());
+  changed.x = 1.7;
+  changed.confidence = 0.33;
+  EXPECT_FALSE(trigger());
+  changed.confidence = 0.9;
+  changed.vx = -2.;
+  changed.id = 8;
+  EXPECT_TRUE(trigger());
+  now.epoch++;
+  EXPECT_FALSE(trigger());
+  now.epoch = before.epoch;
+  now.header.stamp.sec++;
+  EXPECT_FALSE(trigger());
+  now.header.stamp = before.header.stamp;
+  EXPECT_FALSE(trigger());
 }

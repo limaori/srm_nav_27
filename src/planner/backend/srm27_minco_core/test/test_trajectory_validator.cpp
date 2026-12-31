@@ -913,3 +913,28 @@ TEST(TrajectoryValidatorTest, MovingHorizonCannotUseStationaryTailCoverage)
     validator.validate(trajectory, MakeWallEsdf(kStamp), MakeState(-2, -3, 0), kStamp, report));
   EXPECT_FALSE(report.coverage_ok);
 }
+
+TEST(TrajectoryValidatorTest, DiagnosticsKeepFirstViolationAndIncludeTheLastPose)
+{
+  auto config = MakeConfig();
+  config.sample_dt = 0.1;
+  config.max_sample_spacing = 0.02;
+  config.max_linear_speed = 1.;
+  minco::TrajectoryValidator validator;
+  ASSERT_TRUE(validator.configure(config));
+  const auto esdf = MakeWallEsdf(kStamp);
+  auto trajectory = MakeConstantVelocityTrajectory(P(-0.72, 0.), P(0.8, 0.), 0.47);
+  trajectory.generated_stamp = kStamp;
+  double prefix_clearance = 0.;
+  double first = 0.;
+  ASSERT_FALSE(validator.checkCollision(trajectory, esdf, 0., 0.47, prefix_clearance, first));
+  EXPECT_GT(first, 0.);
+  EXPECT_LT(first, 0.47);
+  minco::TrajectoryValidationReport report;
+  ASSERT_FALSE(validator.validate(trajectory, esdf, MakeState(-0.72, 0., 0.8), kStamp, report));
+  EXPECT_EQ(report.reason, "trajectory collides with the raw obstacle set");
+  EXPECT_DOUBLE_EQ(report.first_violation_time, first);
+  EXPECT_LT(report.min_clearance, prefix_clearance);
+  EXPECT_DOUBLE_EQ(report.min_clearance_time, 0.47);
+  EXPECT_NEAR(report.min_clearance, esdf.query(trajectory.endPosition().x(), 0.).distance, 1.e-9);
+}

@@ -85,6 +85,80 @@ TEST(PathProgress, NearbyReturnBranchCannotCaptureNewOrStationaryRequest)
   EXPECT_NEAR(tracker.progress(), 0.3, 1e-8);
 }
 
+TEST(PathProgress, InsideTurnAfterSidestepTracksTheAdjacentLeg)
+{
+  const Path route{Point(4.4, 1.85), Point(6.25, 1.85), Point(6.25, 1.85), Point(6.30, 4.30)};
+  pipeline::PathProgressTracker tracker;
+  // The turn is still 0.6 m ahead of the first orthogonal projection.
+  // The chassis has already turned and continues along the outgoing leg.
+  tracker.update(route, Point(5.65, 1.85), 1, 1);
+  for (int i = 1; i <= 12; ++i) {
+    tracker.update(route, Point(5.65, 1.85 + i * 0.1), 1, 1);
+  }
+  const auto suffix = tracker.update(route, Point(5.65, 3.1), 1, 1);
+  ASSERT_EQ(suffix.size(), 2u);
+  EXPECT_GT(suffix.front().y(), 3.0);
+  EXPECT_NEAR(suffix.front().x(), 6.275, 0.01);
+  EXPECT_TRUE(suffix.back().isApprox(route.back()));
+}
+
+TEST(PathProgress, InsideSmoothBendRecoversProgressAcrossMultipleSegments)
+{
+  const Path turn{
+    Point(1.27, 4.16), Point(1.28, 3.85), Point(1.30, 3.54), Point(1.33, 3.24),
+    Point(1.37, 2.95), Point(1.42, 2.68), Point(1.48, 2.43), Point(1.55, 2.20),
+    Point(1.63, 1.99), Point(1.73, 1.80), Point(2.00, 1.46), Point(2.34, 1.26),
+    Point(2.73, 1.21), Point(3.17, 1.30), Point(3.64, 1.51), Point(4.0, 1.74)};
+  pipeline::PathProgressTracker tracker;
+  tracker.update(turn, Point(1.40, 3.10), 1, 1);
+  tracker.update(turn, Point(1.45, 2.80), 1, 1);
+  // We have moved to the inside lane to pass a crossing vehicle.
+  for (int i = 0; i < 14; ++i) {
+    tracker.update(turn, Point(1.5 + 0.1 * i, 2.35), 1, 1);
+  }
+  const auto suffix = tracker.update(turn, Point(2.9, 2.35), 1, 1);
+  ASSERT_FALSE(suffix.empty());
+  EXPECT_GT(suffix.front().x(), 2.5);
+  EXPECT_LT(suffix.front().y(), 1.6);
+  EXPECT_TRUE(suffix.back().isApprox(turn.back()));
+}
+
+TEST(PathProgress, InsideSmoothBendFollowsOutgoingLegAfterLateralYield)
+{
+  // Subsampled smooth path and odometry from a pass at the final right-angle bend.
+  // The closest outgoing segment is beyond several adjacent samples, even
+  // though the vehicle has already moved along that segment.
+  const Path turn{
+    Point(3.208, 1.795), Point(4.5, 1.75), Point(5.354, 1.609),
+    Point(5.963, 1.704), Point(6.283, 2.442), Point(6.332, 3.668), Point(6.3, 4.3)};
+  pipeline::PathProgressTracker tracker;
+  tracker.update(turn, Point(3.57, 2.64), 1, 1);
+  tracker.update(turn, Point(4.24, 2.59), 1, 1);
+  tracker.update(turn, Point(4.82, 2.68), 1, 1);
+  tracker.update(turn, Point(5.29, 3.05), 1, 1);
+  const auto suffix = tracker.update(turn, Point(5.35, 3.16), 1, 1);
+  ASSERT_FALSE(suffix.empty());
+  EXPECT_GT(suffix.front().x(), 6.25);
+  EXPECT_NEAR(suffix.front().y(), 3.16, 0.06);
+  EXPECT_TRUE(suffix.back().isApprox(turn.back()));
+}
+
+TEST(PathProgress, InsideTurnDoesNotCaptureHairpinOrStationaryBranch)
+{
+  pipeline::PathProgressTracker tracker;
+  const Path turn{Point(0, 0), Point(2, 0), Point(2, 2)};
+  for (int i = 0; i < 10; ++i) {
+    tracker.update(turn, Point(1.35, 0.9), 1, 1);
+    EXPECT_NEAR(tracker.progress(), 1.35, 1.e-8);
+  }
+  const Path hairpin{Point(0, 0), Point(2, 0), Point(0, 0.6)};
+  tracker.update(hairpin, Point(1.35, 0.), 2, 1);
+  for (int i = 1; i <= 8; ++i) {
+    tracker.update(hairpin, Point(1.35 - 0.05 * i, 0.05 * i), 2, 1);
+    EXPECT_NEAR(tracker.progress(), 1.35, 1.e-8);
+  }
+}
+
 TEST(PathProgress, NewRouteAndNewSessionResetWhileCompletedPointsStayBehind)
 {
   pipeline::PathProgressTracker tracker;
@@ -208,4 +282,25 @@ TEST(PathProgress, RecoveryDirectionKeepsTheSelectedBranch)
   const auto corner = pipeline::upcomingPathDirection(
     {Point(0, 0), Point(0, 0), Point(0, 1)}, Point(0, 0));
   EXPECT_DOUBLE_EQ(corner.y(), 1.0);
+}
+
+TEST(PathProgress, DeepInsideSmoothTurnRecoversWhenExitIsMoreThanTwoMetresAhead)
+{
+  const Path turn{
+    Point(4.400, 1.850), Point(4.887, 1.728), Point(5.337, 1.610),
+    Point(5.726, 1.557), Point(6.034, 1.624), Point(6.250, 1.850),
+    Point(6.388, 2.342), Point(6.414, 2.989), Point(6.375, 3.638),
+    Point(6.323, 4.121), Point(6.300, 4.300)};
+  pipeline::PathProgressTracker tracker;
+  // A lateral emergency manoeuvre pushed the robot around the inside
+  // of the corner. Returning to the approach would reverse progress.
+  tracker.update(turn, Point(4.540, 2.680), 1, 1);
+  tracker.update(turn, Point(4.930, 2.360), 1, 1);
+  tracker.update(turn, Point(5.020, 2.530), 1, 1);
+  tracker.update(turn, Point(5.270, 3.050), 1, 1);
+  const auto suffix = tracker.update(turn, Point(5.370, 3.230), 1, 1);
+  ASSERT_FALSE(suffix.empty());
+  EXPECT_GT(suffix.front().x(), 6.25);
+  EXPECT_GT(suffix.front().y(), 3.19);
+  EXPECT_TRUE(suffix.back().isApprox(turn.back()));
 }

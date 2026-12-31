@@ -1322,3 +1322,96 @@ TEST(MincoOptimizerObjective, RejectsNonFiniteInputs)
   EXPECT_GT(midpoint.x(), 0.0);
   EXPECT_LT(midpoint.x(), 3.0);
 }
+
+TEST(MincoOptimizerGradient, OriginalReferencesCanBeReleasedPerKnot)
+{
+  MincoOptimizer optimizer;
+  auto config = makeGradientConfig();
+  config.w_reference = 135.0;
+  ASSERT_TRUE(optimizer.configure(config));
+  auto guess = makeGradientGuess();
+  const auto limits = makeGradientLimits();
+  ASSERT_EQ(guess.waypoints.size(), 4U);
+  double base, cost;
+  Eigen::VectorXd gradient, adjusted;
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, base, gradient));
+  const std::vector<MincoOptimizer::ReferenceKnot> refs{
+    {guess.waypoints[1] - Eigen::Vector2d(0, 0.50), 0.08},
+    {guess.waypoints[2] - Eigen::Vector2d(0, 0.25), 1.0}};
+  optimizer.setReferenceProfile(refs);
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, cost, adjusted));
+  EXPECT_NEAR(cost - base, 135.0 * (0.08 * 0.25 + 0.0625), 1e-8);
+  EXPECT_NEAR(adjusted[1] - gradient[1], 135.0 * 0.08, 1e-8);
+  EXPECT_NEAR(adjusted[3] - gradient[3], 67.5, 1e-8);
+  const auto check = runGradientCheck(
+    optimizer, guess, limits, config.min_piece_duration, kPositionEpsilon, kTimeEpsilon);
+  EXPECT_LT(check.max_point_error, 1e-6);
+  EXPECT_LT(check.max_time_error, 1e-4);
+  optimizer.setReferenceProfile({});
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, cost, adjusted));
+  EXPECT_DOUBLE_EQ(cost, base);
+  EXPECT_TRUE(adjusted.isApprox(gradient));
+}
+
+TEST(MincoOptimizerGradient, RejectsInvalidReferenceProfiles)
+{
+  MincoOptimizer optimizer;
+  auto config = makeGradientConfig();
+  config.w_reference = 135.0;
+  ASSERT_TRUE(optimizer.configure(config));
+  const auto guess = makeGradientGuess();
+  const auto limits = makeGradientLimits();
+  double cost;
+  Eigen::VectorXd gradient;
+  srm27_minco_core::MincoOptimizeResult result;
+  auto reject = [&]() {
+    EXPECT_FALSE(optimizer.evaluateObjective(guess, limits, cost, gradient));
+    EXPECT_FALSE(optimizer.optimize(guess, limits, result));
+    EXPECT_EQ(result.status, srm27_minco_core::SolveStatus::kInvalidInput);
+  };
+  optimizer.setReferenceProfile({{guess.waypoints[1], 0.5}});
+  reject();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (double scale : {-0.01, 1.01, nan}) {
+    optimizer.setReferenceProfile({{guess.waypoints[1], scale}, {guess.waypoints[2], 1.0}});
+    reject();
+  }
+  optimizer.setReferenceProfile({{Eigen::Vector2d(nan, 0.0), 0.0}, {guess.waypoints[2], 1.0}});
+  reject();
+  optimizer.setReferenceProfile({{guess.waypoints[1], 0.5, {nan, 0.0}}, {guess.waypoints[2], 1.0}});
+  reject();
+}
+
+TEST(MincoOptimizerGradient, PassingSideAndOcclusionDerivativesMatchFiniteDifferences)
+{
+  MincoOptimizer optimizer;
+  auto config = makeGradientConfig();
+  config.w_obstacle = 500.0;
+  config.w_reference = 135.0;
+  ASSERT_TRUE(optimizer.configure(config));
+  const auto guess = makeGradientGuess();
+  const auto limits = makeGradientLimits();
+  srm27_minco_core::VelocityField field;
+  field.targets.push_back({{1.25, 0.9}, {0.0, -2.7}, 0.275, 0.84, 0.14});
+  const Eigen::Vector2d sample(1.25, 0.55);
+  EXPECT_GT(field.query(sample, 0.80, config.robot_radius).cost, 0.0);
+  EXPECT_EQ(field.query(sample, 1.00, config.robot_radius).cost, 0.0);
+  optimizer.setVelocityField(field);
+  double base, cost;
+  Eigen::VectorXd before, after;
+  optimizer.setReferenceProfile({{{1.0, 0.0}, 0.1}, {{2.0, 0.0}, 0.1}});
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, base, before));
+  optimizer.setReferenceProfile({{{1.0, 0.0}, 0.1, {0.0, 0.8}}, {{2.0, 0.0}, 0.1, {0.0, -0.1}}});
+  ASSERT_TRUE(optimizer.evaluateObjective(guess, limits, cost, after));
+  // Only the first knot lies inside the selected clearance. Neither
+  // longitudinal coordinate nor the wider-than-requested knot is tethered.
+  EXPECT_GT(cost, base);
+  EXPECT_LT(after[1], before[1]);
+  EXPECT_DOUBLE_EQ(after[0], before[0]);
+  EXPECT_DOUBLE_EQ(after[2], before[2]);
+  EXPECT_DOUBLE_EQ(after[3], before[3]);
+  const auto check = runGradientCheck(
+    optimizer, guess, limits, config.min_piece_duration, kPositionEpsilon, kTimeEpsilon);
+  EXPECT_LT(check.max_point_error, 1.0e-6);
+  EXPECT_LT(check.max_time_error, 1.0e-4);
+}

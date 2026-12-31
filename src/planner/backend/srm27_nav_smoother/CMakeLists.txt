@@ -65,7 +65,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_sfc_origin ${PROJECT_NAME})
 
   ament_add_gtest(test_sfc_bound_frame test/test_sfc_bound_frame.cpp)
-  target_include_directories(test_sfc_bound_frame PRIVATE vendor/src/MinimumSnapOsqp)
+  target_include_directories(test_sfc_bound_frame PRIVATE src vendor/src/MinimumSnapOsqp)
   target_link_libraries(test_sfc_bound_frame ${PROJECT_NAME})
 endif()
 

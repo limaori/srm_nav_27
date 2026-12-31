@@ -148,13 +148,29 @@ class MincoOptimizer
 public:
   MincoOptimizer() = default;
 
+  // One entry per internal knot. The reference stays on the original route
+  // even when the initial guess has been moved into a free lane.
+  struct ReferenceKnot
+  {
+    Eigen::Vector2d position;
+    double scale{1.0};
+    // One-sided lateral clearance relative to the unmodified route.
+    // A zero vector keeps the ordinary (two-sided) reference cost.
+    Eigen::Vector2d passing_offset{Eigen::Vector2d::Zero()};
+  };
+  // Empty restores the normal attraction to the initializer's waypoints.
+  void setReferenceProfile(std::vector<ReferenceKnot> profile)
+  {
+    reference_profile_ = std::move(profile);
+  }
+
   /// \brief 设置配置。
   bool configure(const MincoOptimizerConfig & _config, std::string * _reason = nullptr);
 
   /// \brief 设置障碍距离场；优化器只读取它，不持有所有权。
   void setEsdf(std::shared_ptr<const Esdf2D> _esdf) { esdf_ = std::move(_esdf); }
 
-  void setVelocityField(const VelocityField & field) {velocity_field_ = field;}
+  void setVelocityField(const VelocityField & field) { velocity_field_ = field; }
 
   /// \brief 用上一帧的轨迹提供热启动初值（内部路标点 + 段时长）。
   /// \param _inner_points 内部路标点（不含首末点），数量必须是段数 - 1。
@@ -206,7 +222,7 @@ private:
     Eigen::Matrix3Xd inner{Eigen::MatrixXd::Zero(3, 0)};
     Eigen::VectorXd durations{Eigen::VectorXd::Zero(0)};
     Eigen::VectorXd time_parameters{Eigen::VectorXd::Zero(0)};
-    std::vector<Eigen::Vector2d> reference_points{};
+    std::vector<ReferenceKnot> reference_points{};
     const Limits2D * limits{nullptr};
     bool use_time_ratio_penalty{false};
     bool use_fine_heuristic{false};
@@ -245,6 +261,8 @@ private:
   }
 
   MincoOptimizerConfig config_{};
+  bool initializeReference(const TrajectoryInitialGuess & guess);
+  std::vector<ReferenceKnot> reference_profile_{};
   VelocityField velocity_field_{};
   std::shared_ptr<const Esdf2D> esdf_{};
   minco::MINCO_S3NU generator_{};

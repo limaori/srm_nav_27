@@ -21,6 +21,7 @@
 #include <sstream>
 
 #include "srm27_minco_core/kinematics.hpp"
+#include "srm27_minco_pipeline/avoidance_reference.hpp"
 #include "srm27_minco_pipeline/local_path.hpp"
 
 namespace srm27_minco_pipeline
@@ -246,13 +247,17 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     // blocked even though the hard 0.453 m clearance was feasible. That forced
     // the controller into repeated zero-command recovery at each pole.
     path_config.required_clearance +
-    std::max(0.02, _request.minco_config.optimization_clearance_margin),
+      std::max(0.02, _request.minco_config.optimization_clearance_margin),
     std::max(
       _request.path_centering_max_displacement,
       _request.minco_config.optimization_clearance_margin));
-  const LocalPathResult clipped = extractLocalPath(
+  LocalPathResult clipped = extractLocalPath(
     reference_path, _request.state.position(), *_request.esdf, path_config,
     _request.terminal_is_global_goal);
+  const auto avoidance = adaptReference(_request, path_config, clipped);
+  result.reference_conflict = avoidance.conflict;
+  result.detour_seed = avoidance.detour;
+  result.observed_approach_offset = avoidance.observed_approach_offset;
   const auto & local_path = clipped.points;
   const bool terminal_reached = clipped.end == LocalPathEnd::kGlobalGoal;
   result.local_path = local_path;
@@ -283,6 +288,11 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     std::min(_request.limits.max_linear_accel, _request.validator_config.braking_deceleration);
   initializer_config.terminal_is_global_goal = terminal_reached;
   initializer_config.terminal_speed = clipped.terminal_speed;
+  if (avoidance.detour && terminal_reached) {
+    // Keep an interior degree of freedom on short final approaches.
+    initializer_config.nominal_piece_duration =
+      std::min(initializer_config.nominal_piece_duration, 0.20);
+  }
 
   TrajectoryInitialGuess guess;
   std::string reason;
@@ -293,6 +303,44 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     result.frontend_time_ms = (steadyNow() - frontend_begin) * 1.0e3;
     result.total_time_ms = (steadyNow() - begin) * 1.0e3;
     return result;
+  }
+  if (
+    terminal_reached && _request.adaptive_avoidance &&
+    (std::abs(avoidance.approach_offset) > 0.10 ||
+     std::abs(_request.previous_approach_offset) > 0.10)) {
+    // A fast vehicle just swept the stopping area. Ease into the final
+    // return from the passing side. This changes neither the global pose
+    // nor the mandatory zero velocity at that pose.
+    // Slow the final lateral return after a pass, leaving the encounter
+    // timing unchanged while a measured vehicle is set to cross the stop.
+    // The existing speed cap still applies throughout the approach.
+    double entry_speed = 0.46;
+    const auto & safety = _request.validator_config;
+    const double margin = safety.clearance_margin;
+    if (
+      margin > 0. &&
+      (guess.tail_position - guess.head_position).norm() <=
+        path_config.required_clearance + _request.minco_config.optimization_clearance_margin) {
+      const auto crossing = [&](const auto & car) {
+        const Eigen::Vector2d delta = guess.tail_position - car.center;
+        const double t = std::clamp(
+          delta.dot(car.velocity) / std::max(1.e-6, car.velocity.squaredNorm()), 0., 0.8);
+        return (delta - t * car.velocity).norm() < path_config.required_clearance + car.radius;
+      };
+      const auto & tracks = _request.velocity_field.targets;
+      if (!std::any_of(tracks.begin(), tracks.end(), crossing)) {
+        // v * latency + v^2 / (2 * braking) = margin. This soft speed
+        // target does not replace validation or the independent stop check.
+        const double brake = initializer_config.max_brake;
+        const double lag = brake * path_config.reaction_latency;
+        entry_speed = std::min(entry_speed, std::sqrt(lag * lag + 2. * brake * margin) - lag);
+      }
+    }
+    for (std::size_t i = 0; i < guess.speed_limits.size(); ++i) {
+      const double remaining = (guess.waypoints.back() - guess.waypoints[i + 1]).norm();
+      const double entry_limit = entry_speed + 2.6 * std::max(0.0, remaining - 0.32);
+      guess.speed_limits[i] = std::min(guess.speed_limits[i], entry_limit);
+    }
   }
   result.frontend_time_ms = (steadyNow() - frontend_begin) * 1.0e3;
 
@@ -324,8 +372,19 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
   // 距离场以 shared_ptr<const Esdf2D> 传入，工作线程与优化器只读它。
   optimizer.setEsdf(_request.esdf);
   optimizer.setVelocityField(_request.velocity_field);
-  if (_request.use_warm_start) {
-    optimizer.setWarmStart(_request.warm_inner_points, _request.warm_durations);
+  // An earlier straight or opposite-side warm start must not overwrite a
+  // free passing seed. The original path remains the soft reference.
+  bool warm_start = false;
+  if (!avoidance.stations.empty()) {
+    auto refs = avoidance.profile(guess, _request.avoidance_reference_ratio);
+    for (const auto & ref : refs) {
+      result.min_reference_scale = std::min(result.min_reference_scale, ref.scale);
+    }
+    optimizer.setReferenceProfile(std::move(refs));
+  } else if (
+    _request.use_warm_start && !_request.warm_inner_points.empty() &&
+    _request.warm_durations.size() == guess.durations.size()) {
+    warm_start = optimizer.setWarmStart(_request.warm_inner_points, _request.warm_durations);
   }
 
   // 4) 独立验证使用本次请求的有效约束。
@@ -367,14 +426,13 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     // time for the fastest speed the controller is allowed to command. The
     // measured speed remains the validator's per-request requirement, while this
     // upper bound makes the published moving horizon safe across that speed drift.
-    const double stopping_speed = _request.state.valid
-      ? _request.limits.max_linear_speed
-      : 0.0;
-    const double stopping_time = validator_config.reaction_latency +
-      stopping_speed / validator_config.braking_deceleration;
-    const double min_duration = result.terminal_speed <= 1.0e-6
-      ? stopping_time
-      : std::max(stopping_time, validator_config.required_prefix_duration);
+    const double stopping_speed = _request.state.valid ? _request.limits.max_linear_speed : 0.0;
+    const double stopping_time =
+      validator_config.reaction_latency + stopping_speed / validator_config.braking_deceleration;
+    const double min_duration =
+      result.terminal_speed <= 1.0e-6
+        ? stopping_time
+        : std::max(stopping_time, validator_config.required_prefix_duration);
     trajectory = repairTiming(
       optimizer, validator, _request.limits, optimized.trajectory, min_duration, result);
     trajectory.versions = _request.versions;
@@ -398,8 +456,8 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
     if (!valid) {
       Trajectory2D initialized;
       if (TrajectoryInitializer::buildInitialTrajectory(guess, initialized)) {
-        initialized = repairTiming(
-          optimizer, validator, _request.limits, initialized, min_duration, result);
+        initialized =
+          repairTiming(optimizer, validator, _request.limits, initialized, min_duration, result);
         initialized.versions = trajectory.versions;
         initialized.generated_stamp = trajectory.generated_stamp;
         initialized.valid_after = trajectory.valid_after;
@@ -408,30 +466,23 @@ PlanningResult PlanningWorker::runOnce(const PlanningRequest & _request)
         initialized.terminal_requires_stop = trajectory.terminal_requires_stop;
         initialized.terminal_reason = trajectory.terminal_reason;
         TrajectoryValidationReport initialized_report;
+        const double fallback_begin = steadyNow();
         if (validator.validate(
-            initialized, *_request.esdf, _request.state, _request.request_stamp,
-            initialized_report))
-        {
+              initialized, *_request.esdf, _request.state, _request.request_stamp,
+              initialized_report)) {
           trajectory = std::move(initialized);
           report = initialized_report;
           valid = true;
-          result.validation_time_ms += (steadyNow() - validation_begin) * 1.0e3;
         }
+        result.validation_time_ms += (steadyNow() - fallback_begin) * 1.0e3;
       }
     }
-    if (valid || trajectory.terminal_requires_stop) {
+    // A cold retry only changes the solution if the first attempt actually
+    // consumed a warm start. Keep the same moving boundary and initial guess.
+    if (valid || trajectory.terminal_requires_stop || !warm_start) {
       break;
     }
-
-    // A moving endpoint is mandatory at an intermediate local horizon. Turning
-    // this retry into a stop trajectory made every optimizer miss produce a
-    // zero-speed hand-off at the next pole. Keep the requested transit speed
-    // and let the next cycle replan from the current state instead.
-    initializer_config.terminal_speed = clipped.terminal_speed;
-    if (!TrajectoryInitializer::initialize(
-          local_path, _request.state.velocity, initializer_config, guess, &reason)) {
-      break;
-    }
+    warm_start = false;
     optimizer.clearWarmStart();
   }
   result.validation = report;

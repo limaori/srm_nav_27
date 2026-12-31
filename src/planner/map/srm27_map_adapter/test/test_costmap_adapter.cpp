@@ -18,6 +18,8 @@
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/costmap_2d.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
+#include "srm27_map_adapter/static_reference.hpp"
+#include "srm27_map_core/occupancy_geometry.hpp"
 
 namespace
 {
@@ -177,4 +179,36 @@ TEST(CostmapAdapterTest, TryLockReturnsWithoutWaitingForCostmapUpdate)
   EXPECT_FALSE(ok);
   EXPECT_EQ(reason, "costmap is busy");
   EXPECT_LT(elapsed, 100ms);
+}
+
+TEST(StaticReferenceTest, OnlyStraightSurveyedLegsWithFullClearanceQualify)
+{
+  using srm27_map_adapter::StaticReference;
+  StaticReference::Map msg;
+  msg.header.frame_id = "map";
+  msg.info.origin.orientation.w = 1.0;
+  msg.info.width = 70;
+  msg.info.height = 60;
+  msg.info.resolution = 0.05;
+  msg.data.resize(4200);
+  msg.data[30 * 70 + 30] = 100;
+  msg.data[45 * 70 + 30] = -1;
+  auto grid = StaticReference::build(msg, 0.45);
+  ASSERT_TRUE(grid);
+  const auto clear = [&grid](float y) {
+    return srm27_map_core::segmentIsFree(*grid, {0.7f, y}, {2.9f, y});
+  };
+  EXPECT_TRUE(clear(0.85f));
+  EXPECT_FALSE(clear(0.15f));
+  EXPECT_FALSE(clear(1.30f));
+  EXPECT_FALSE(clear(1.54f));
+  EXPECT_FALSE(clear(2.25f));
+  msg.info.origin.orientation.z = 0.25;
+  EXPECT_FALSE(StaticReference::build(msg, 0.45));
+  msg.info.origin.orientation.z = 0.0;
+  msg.header.frame_id = "odom";
+  EXPECT_FALSE(StaticReference::build(msg, 0.45));
+  msg.header.frame_id = "map";
+  msg.data.pop_back();
+  EXPECT_FALSE(StaticReference::build(msg, 0.45));
 }

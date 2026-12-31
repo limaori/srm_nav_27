@@ -18,6 +18,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
+#include "srm27_map_adapter/static_reference.hpp"
 #include "srm27_nav_common/path_conversion.hpp"
 #include "srm27_nav_smoother/sfc_visualization.hpp"
 #include "tf2_ros/buffer.h"
@@ -79,6 +80,7 @@ private:
 
   /// Nav2 代价图 → 地图快照（阈值固定为参数 occupancy_threshold）。
   srm27_map_adapter::CostmapConfig costmap_config_;
+  srm27_map_adapter::StaticReference static_reference_;
   bool treat_unknown_as_obstacle_{true};
 
   /// 以下默认值全部对齐上游 main.cpp:145-164，不再保留本仓库的调参。
@@ -91,6 +93,7 @@ private:
   std::string backend_{"corridor"};
   int collision_iter_{6};
   bool norm_time_{true};
+  bool preserve_path_joins_{false};
   /// 走廊最大扩张范围（米）。上游值 2.5；不要给 1e9 之类的"不限"值，
   /// 上游 _getBound 会把它除以分辨率再转 int，0.05 m/格 时直接溢出。
   float max_corridor_range_{2.5f};

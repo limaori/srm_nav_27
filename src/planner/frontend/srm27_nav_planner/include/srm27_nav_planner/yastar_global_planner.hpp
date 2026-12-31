@@ -17,6 +17,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 #include "srm27_map_adapter/costmap_adapter.hpp"
+#include "srm27_map_adapter/static_reference.hpp"
 #include "srm27_nav_common/path_conversion.hpp"
 #include "srm27_nav_planner/goal_resolver.hpp"
 #include "srm27_passage/passage.hpp"
@@ -51,6 +52,10 @@ public:
   createPlan(const geometry_msgs::msg::PoseStamped &start,
              const geometry_msgs::msg::PoseStamped &goal) override;
 
+  srm27_map_adapter::StaticReference::Grid roadSpace(const std::string &frame) const {
+    return static_reference_.snapshot(frame);
+  }
+
 private:
   rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
   std::shared_ptr<tf2_ros::Buffer> tf_;
@@ -58,11 +63,13 @@ private:
   std::string plugin_name_;
   rclcpp::Clock::SharedPtr clock_;
   bool active_{false};
+  bool reject_passage_detours_{false};
   StableGoal stable_goal_;
   std::vector<srm27_passage::Passage> passages_;
 
   /// Nav2 代价图 → 地图快照。阈值与未知策略在 configure 时确定。
   srm27_map_adapter::CostmapAdapter costmap_adapter_;
+  srm27_map_adapter::StaticReference static_reference_;
   /// 通道中心线候选的第二份快照：只把 254 当障碍。
   /// 常规搜索仍用 252 阈值；通道内 253 是本车圆半径膨胀产生的不可进入带，
   /// 是否可穿行已由 PassageLayer 的矩形足迹检查和控制器实时扫掠负责。

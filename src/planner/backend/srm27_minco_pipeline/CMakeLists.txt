@@ -15,6 +15,7 @@ find_package(ament_cmake_auto REQUIRED)
 ament_auto_find_build_dependencies()
 
 ament_auto_add_library(${PROJECT_NAME} SHARED
+  src/avoidance_reference.cpp
   src/local_path.cpp
   src/planning_worker.cpp
 )

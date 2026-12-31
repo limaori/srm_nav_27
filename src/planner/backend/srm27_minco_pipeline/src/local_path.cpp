@@ -135,6 +135,51 @@ std::vector<Eigen::Vector2d> PathProgressTracker::update(
   if (!std::isfinite(best)) {
     return {};
   }
+  // After a lateral yield inside a bend, the perpendicular foot can get
+  // stuck before the turn. A short forward window then misses the outgoing
+  // leg, sending the controller back towards the approach. Consider only
+  // one nearby bend, and only while moving along a closer outgoing leg.
+  const Eigen::Vector2d motion = position - previous_position_;
+  if (!new_route && best > 0.25 * 0.25 && motion.norm() > 0.005 &&
+    selected_segment + 2 < path.size())
+  {
+    const double lateral = std::sqrt(best);
+    // On the inside of a right angle, two legs of roughly the lateral
+    // offset separate the two projections. A rounded corner adds a small
+    // arc. Keep this bounded and require forward motion on the exit.
+    const double limit = std::min(low + 3.6, selected_arc + 2.5 * lateral);
+    double station = selected_arc + (path[selected_segment + 1] - projection).norm();
+    Eigen::Vector2d tangent = (path[selected_segment + 1] - path[selected_segment]).normalized();
+    double turning = 0.0;
+    double nearest = lateral - 0.05;
+    for (std::size_t i = selected_segment + 1; i + 1 < path.size() && station < limit; ++i) {
+      const Eigen::Vector2d leg = path[i + 1] - path[i];
+      const double length = leg.norm();
+      if (length <= kEpsilon) {
+        continue;
+      }
+      const Eigen::Vector2d direction = leg / length;
+      turning += std::acos(std::clamp(tangent.dot(direction), -1.0, 1.0));
+      if (turning > 1.95) {
+        break;  // Never search around a hairpin or across an entire loop.
+      }
+      tangent = direction;
+      const double along = (position - path[i]).dot(direction);
+      if (turning > 0.35 && motion.dot(direction) > 0.5 * motion.norm() &&
+        along >= 0.0 && along <= length && station + along <= limit)
+      {
+        const Eigen::Vector2d candidate = path[i] + along * direction;
+        const double distance = (candidate - position).norm();
+        if (distance < nearest) {
+          nearest = distance;
+          projection = candidate;
+          selected_segment = i;
+          selected_arc = station + along;
+        }
+      }
+      station += length;
+    }
+  }
   initialized_ = true;
   path_id_ = path_id;
   goal_id_ = goal_id;

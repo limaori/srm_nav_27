@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "minimumSnap.hpp"
+#include "path_joins.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_nav_smoother/remove_adjacent_duplicate_points.hpp"
@@ -189,6 +190,8 @@ void MinimumSnapSmoother::configure(
     node, p + "collision_iter", rclcpp::ParameterValue(collision_iter_));
   declare_parameter_if_not_declared(node, p + "norm_time", rclcpp::ParameterValue(norm_time_));
   declare_parameter_if_not_declared(
+    node, p + "preserve_path_joins", rclcpp::ParameterValue(preserve_path_joins_));
+  declare_parameter_if_not_declared(
     node, p + "max_corridor_range", rclcpp::ParameterValue(max_corridor_range_));
   declare_parameter_if_not_declared(
     node, p + "corridor_shrink", rclcpp::ParameterValue(corridor_shrink_));
@@ -213,6 +216,10 @@ void MinimumSnapSmoother::configure(
   backend_ = node->get_parameter(p + "backend").as_string();
   collision_iter_ = static_cast<int>(node->get_parameter(p + "collision_iter").as_int());
   norm_time_ = node->get_parameter(p + "norm_time").as_bool();
+  declare_parameter_if_not_declared(
+    node, p + "static_reference_clearance", rclcpp::ParameterValue(0.0));
+  static_reference_.configure(*node, node->get_parameter(p + "static_reference_clearance").as_double());
+  preserve_path_joins_ = node->get_parameter(p + "preserve_path_joins").as_bool();
   max_corridor_range_ =
     static_cast<float>(node->get_parameter(p + "max_corridor_range").as_double());
   corridor_shrink_ = static_cast<float>(node->get_parameter(p + "corridor_shrink").as_double());
@@ -251,6 +258,7 @@ void MinimumSnapSmoother::configure(
 void MinimumSnapSmoother::cleanup()
 {
   sfc_pub_.reset();
+  static_reference_.reset();
   costmap_sub_.reset();
   footprint_sub_.reset();
   tf_.reset();
@@ -332,27 +340,24 @@ bool MinimumSnapSmoother::smooth(
     return false;
   }
 
-  // 1) 取栅格快照。CostmapSubscriber 返回的是共享指针，
-  //    但内容仍可能被 costmap 线程更新，故先深拷贝再算。
-  auto costmap = costmap_sub_ ? costmap_sub_->getCostmap() : nullptr;
-  if (!costmap) {
-    RCLCPP_WARN_THROTTLE(
-      node->get_logger(), *clock_, 2000,
-      "MinimumSnapSmoother: costmap unavailable, keep original path");
-    publishSfcMarkers(path, {}, {}, false);
-    return false;
-  }
-
+  const auto raw_points = pointsFromPath(path);
   SfcGrid grid;
   try {
-    GridSnapshot snapshot;
-    std::string reason;
-    if (!makeGridSnapshot(
-        costmap.get(), costmap_config_, node->now().seconds(), snapshot, nullptr, &reason))
-    {
-      throw std::runtime_error(reason);
+    // Keep transient cars out of the global smoothing corridors only
+    // when the complete input path fits the surveyed free space.
+    if (auto surveyed = static_reference_.covering(path.header.frame_id, raw_points)) {
+      grid = makeSfcGrid(*surveyed, true);
+    } else {
+      auto costmap = costmap_sub_ ? costmap_sub_->getCostmap() : nullptr;
+      GridSnapshot snapshot;
+      std::string reason;
+      if (!makeGridSnapshot(
+          costmap.get(), costmap_config_, node->now().seconds(), snapshot, nullptr, &reason))
+      {
+        throw std::runtime_error(reason);
+      }
+      grid = makeSfcGrid(snapshot, treat_unknown_as_obstacle_);
     }
-    grid = makeSfcGrid(snapshot, treat_unknown_as_obstacle_);
   } catch (const std::exception & e) {
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000,
@@ -374,8 +379,9 @@ bool MinimumSnapSmoother::smooth(
   smoother.setTL(10.0);
 
   // 3) 输入：直接使用规划器给出的稀疏路径，不切角、不加密（上游 main.cpp:152）。
-  const auto raw_points = pointsFromPath(path);
-  const std::vector<Eigen::Vector2f> points = detail::removeAdjacentDuplicatePoints(raw_points);
+  std::vector<std::size_t> joins;
+  const auto points = detail::removeAdjacentDuplicatePoints(
+    raw_points, preserve_path_joins_ ? &joins : nullptr);
   if (points.size() < 2) {
     publishSfcMarkers(path, {}, {}, false);
     return true;
@@ -397,6 +403,7 @@ bool MinimumSnapSmoother::smooth(
 
   MinimumSnap::SolveInput input;
   input.setPath(points);
+  detail::pinPathJoins(input, joins);
   // 上游 main.cpp:164：起点速度显式约束为 0；setPath 已把终点速度设为 0。
   input.setInitVel(Eigen::Vector2f::Zero());
   input.setBackend(toBackend(backend_));

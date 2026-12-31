@@ -251,9 +251,15 @@ bool TrajectoryValidator::computeExtrema(
   return isFinite(_max_speed) && isFinite(_max_acceleration);
 }
 
-bool TrajectoryValidator::checkCollision(
-  const Trajectory2D & _trajectory, const Esdf2D & _esdf, double _from_time, double _to_time,
-  double & _min_clearance, double & _first_violation_time) const
+namespace
+{
+// Collision-only callers stop immediately. For a full validation report,
+// keep the first violation and continue from that exact sample, including
+// the terminal pose, without reevaluating the collision-free prefix.
+bool sampleClearance(
+  const TrajectoryValidatorConfig & config, const Trajectory2D & _trajectory, const Esdf2D & _esdf,
+  double _from_time, double _to_time, double & _min_clearance, double & _first_violation_time,
+  double * minimum_time)
 {
   _min_clearance = std::numeric_limits<double>::infinity();
   _first_violation_time = _to_time;
@@ -266,23 +272,24 @@ bool TrajectoryValidator::checkCollision(
     return false;
   }
 
-  const double required_clearance = config_.robot_radius + config_.clearance_margin;
+  const double required_clearance = config.robot_radius + config.clearance_margin;
 
   // 采样步长同时受时间步长与最大空间间距约束，避免高速时跳过薄障碍。
   //
   // 这里直接用**配置的速度上限**而不是再算一次轨迹极值：上限必然不小于实际速度，
   // 步长只会更保守（更安全），却省掉一次多项式求根（每周期被调用多次，是控制超时的主要来源之一）。
-  double step = config_.sample_dt;
-  const double max_speed = config_.max_linear_speed;
+  double step = config.sample_dt;
+  const double max_speed = config.max_linear_speed;
   if (max_speed > 1.0e-6) {
-    step = std::min(step, config_.max_sample_spacing / max_speed);
+    step = std::min(step, config.max_sample_spacing / max_speed);
   }
   step = std::max(step, 1.0e-4);
 
   bool collision_free = true;
   // Include the endpoint even when the duration is not an integer multiple of step.
   const int sample_count = std::max(1, static_cast<int>(std::ceil((high - low) / step)));
-  for (int i = 0; i <= sample_count; ++i) {
+  int stride = 1;
+  for (int i = 0;; i += std::min(stride, sample_count - i)) {
     const double sample_time = low + (high - low) * (static_cast<double>(i) / sample_count);
     const Eigen::Vector2d sample_position = _trajectory.positionAt(sample_time);
     const EsdfQueryResult query = _esdf.query(sample_position.x(), sample_position.y());
@@ -290,18 +297,30 @@ bool TrajectoryValidator::checkCollision(
       // 轨迹越出地图有效区域：按不可通行处理，不放行。
       collision_free = false;
       _first_violation_time = std::min(_first_violation_time, sample_time);
-      _min_clearance = std::min(_min_clearance, -std::numeric_limits<double>::infinity());
+      _min_clearance = -std::numeric_limits<double>::infinity();
+      if (minimum_time) {
+        *minimum_time = sample_time;
+      }
       break;
     }
     if (query.distance < _min_clearance) {
       _min_clearance = query.distance;
+      if (minimum_time) {
+        *minimum_time = sample_time;
+      }
     }
-    if (query.distance < required_clearance) {
+    if (collision_free && query.distance < required_clearance) {
       collision_free = false;
       _first_violation_time = std::min(_first_violation_time, sample_time);
-      break;
+      if (!minimum_time) {
+        return false;
+      }
+      // Only the rejected suffix is diagnostic. Retain at least the
+      // configured time resolution using a subset of the same grid.
+      stride = static_cast<int>(
+        std::clamp(config.sample_dt / step, 1., static_cast<double>(sample_count)));
     }
-    if (sample_time >= high) {
+    if (i == sample_count) {
       break;
     }
   }
@@ -309,6 +328,17 @@ bool TrajectoryValidator::checkCollision(
     _min_clearance = -std::numeric_limits<double>::infinity();
   }
   return collision_free;
+}
+
+}  // namespace
+
+bool TrajectoryValidator::checkCollision(
+  const Trajectory2D & _trajectory, const Esdf2D & _esdf, double _from_time, double _to_time,
+  double & _min_clearance, double & _first_violation_time) const
+{
+  return sampleClearance(
+    config_, _trajectory, _esdf, _from_time, _to_time, _min_clearance, _first_violation_time,
+    nullptr);
 }
 
 bool TrajectoryValidator::validate(
@@ -375,29 +405,14 @@ bool TrajectoryValidator::validate(
   }
 
   // 4) 全段扫掠净空。
-  double min_clearance = 0.0;
   double first_violation = 0.0;
-  _report.collision_ok = checkCollision(
-    _trajectory, _esdf, 0.0, _trajectory.totalDuration(), min_clearance, first_violation);
-  _report.min_clearance = min_clearance;
+  double minimum_time = 0.0;
+  _report.collision_ok = sampleClearance(
+    config_, _trajectory, _esdf, 0., _trajectory.totalDuration(), _report.min_clearance,
+    first_violation, &minimum_time);
   _report.first_violation_time = first_violation;
-  _report.min_clearance_time = 0.0;
   if (!_report.collision_ok) {
-    // 仍然记录最小净空出现的位置，便于诊断。
-    double best_distance = std::numeric_limits<double>::infinity();
-    double best_time = 0.0;
-    for (double t = 0.0; t <= _trajectory.totalDuration(); t += config_.sample_dt) {
-      const Eigen::Vector2d sample_position = _trajectory.positionAt(t);
-      const EsdfQueryResult query = _esdf.query(sample_position.x(), sample_position.y());
-      if (query.valid && query.distance < best_distance) {
-        best_distance = query.distance;
-        best_time = t;
-      }
-    }
-    if (isFinite(best_distance)) {
-      _report.min_clearance = best_distance;
-      _report.min_clearance_time = best_time;
-    }
+    _report.min_clearance_time = minimum_time;
     _report.reason = "trajectory collides with the raw obstacle set";
     return false;
   }

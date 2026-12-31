@@ -53,6 +53,13 @@ void YAstarGlobalPlanner::configure(
       node, "passage_model", rclcpp::ParameterValue(std::vector<double>{}));
   passages_ = srm27_passage::parsePassages(
       node->get_parameter("passage_model").as_double_array());
+  declare_parameter_if_not_declared(node, plugin_name_ + ".reject_passage_detours",
+                                    rclcpp::ParameterValue(false));
+  reject_passage_detours_ =
+      node->get_parameter(plugin_name_ + ".reject_passage_detours").as_bool();
+  const auto reference_key = plugin_name_ + ".static_reference_clearance";
+  declare_parameter_if_not_declared(node, reference_key, rclcpp::ParameterValue(0.0));
+  static_reference_.configure(*node, node->get_parameter(reference_key).as_double());
   stable_goal_.reset();
   clearance_grid_ = srm27_map_core::GridSnapshot();
   search_cache_.reset();
@@ -155,6 +162,7 @@ void YAstarGlobalPlanner::configure(
 }
 
 void YAstarGlobalPlanner::cleanup() {
+  static_reference_.reset();
   search_cache_.reset();
   stable_goal_.reset();
   costmap_adapter_ = srm27_map_adapter::CostmapAdapter();
@@ -182,6 +190,18 @@ YAstarGlobalPlanner::createPlan(const geometry_msgs::msg::PoseStamped &start,
   if (!node) {
     throw nav2_core::PlannerException(
         "YAstarGlobalPlanner: lifecycle node expired");
+  }
+
+  // A transient return must not move a through-pose or commit the whole
+  // route to a side of a moving target. Only shortcut a surveyed, clear
+  // straight leg. Real corners and passages still use the normal search.
+  const std::vector<Eigen::Vector2f> leg{
+      {static_cast<float>(start.pose.position.x), static_cast<float>(start.pose.position.y)},
+      {static_cast<float>(goal.pose.position.x), static_cast<float>(goal.pose.position.y)}};
+  const auto &frame = costmap_ros_->getGlobalFrameID();
+  if (start.header.frame_id == frame && goal.header.frame_id == frame &&
+      static_reference_.covering(frame, leg)) {
+    return toPath(leg, frame, node->now(), orientation_mode_);
   }
 
   const auto t_begin = clock_->now();
@@ -459,6 +479,17 @@ YAstarGlobalPlanner::createPlan(const geometry_msgs::msg::PoseStamped &start,
         path = std::move(candidate);
         RCLCPP_DEBUG(node->get_logger(), "YAstar: passage 路径已锁定到中心线");
         break;
+      }
+    }
+  }
+  // Through-poses smoothing commits a single global route. A temporarily
+  // blocked approach must not send it through a tunnel and back to the
+  // initial side. Let the BT retry with the next costmap observation.
+  if (reject_passage_detours_ && costmap_ros_->getGlobalFrameID() == "map") {
+    for (const auto &lane : passages_) {
+      if (isPassageDetour(lane, path)) {
+        throw nav2_core::PlannerException(
+            "YAstar: unexpected passage crossing on same-side waypoint leg");
       }
     }
   }

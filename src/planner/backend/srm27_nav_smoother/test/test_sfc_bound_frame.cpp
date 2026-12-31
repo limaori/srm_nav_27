@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "srm27_nav_smoother/remove_adjacent_duplicate_points.hpp"
+#include "path_joins.hpp"
 #include "sfcSquare.hpp"
 
 namespace
@@ -155,4 +156,64 @@ TEST(MinimumSnapInputTest, RemovesOnlyExactAdjacentDuplicates)
   EXPECT_EQ(cleaned[0], points[0]);
   EXPECT_EQ(cleaned[1], points[2]);
   EXPECT_EQ(cleaned[2], points[4]);
+}
+
+TEST(MinimumSnapInputTest, PinsOnlyInternalThroughPosesWithoutStopping)
+{
+  // Repeated start, triple join, a separate close vertex and repeated goal.
+  const std::vector<Eigen::Vector2f> raw = {
+    {0, 0}, {0, 0}, {1, 1}, {1, 1}, {1, 1}, {1, 1.01f}, {2, 1}, {2, 1}, {3, 0}, {3, 0}};
+  std::vector<std::size_t> joins{99};
+  const auto path = srm27_nav_smoother::detail::removeAdjacentDuplicatePoints(raw, &joins);
+  ASSERT_EQ(path.size(), 5U);
+  EXPECT_EQ(joins, (std::vector<std::size_t>{1, 3}));
+  MinimumSnap::SolveInput input;
+  input.setPath(path);
+  srm27_nav_smoother::detail::pinPathJoins(input, joins);
+  const auto & items = input.getItems();
+  ASSERT_EQ(items.size(), path.size());
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    EXPECT_EQ(items[i].xy, path[i]);
+    EXPECT_EQ(items[i].useVxvy, i == 4);
+    EXPECT_EQ(items[i].autoCorridor, i != 1 && i != 3);
+    if (!items[i].autoCorridor) {
+      EXPECT_EQ(items[i].corridor, (MinimumSnap::PointPair{
+          path[i].x(), path[i].y(), path[i].x(), path[i].y()}));
+    }
+  }
+}
+
+TEST(MinimumSnapInputTest, FreeSpaceBendStillPassesThroughOriginalRoadCentres)
+{
+  const std::vector<Eigen::Vector2f> raw = {
+    {1.4f, 7.2f}, {1.2f, 5.5f}, {1.05f, 4}, {1.05f, 4}, {1.6f, 1.85f}, {1.6f, 1.85f},
+    {4.4f, 1.85f}, {4.4f, 1.85f}, {6.25f, 1.85f}, {6.25f, 1.85f}, {6.3f, 4.3f}};
+  std::vector<std::size_t> joins;
+  const auto path = srm27_nav_smoother::detail::removeAdjacentDuplicatePoints(raw, &joins);
+  ASSERT_EQ(joins.size(), 4U);
+  MinimumSnap smoother;
+  MinimumSnap::Map map(200, 200);
+  map.setConstant(255);
+  smoother.setMap(map, 0.05f, -1.0f, -1.0f);
+  smoother.setOrder(6);
+  smoother.setMaxDx(3);
+  smoother.setStrictCollision(true);
+  MinimumSnap::SolveInput input;
+  input.setPath(path);
+  srm27_nav_smoother::detail::pinPathJoins(input, joins);
+  input.setInitVel(Eigen::Vector2f::Zero());
+  input.setBackend(MinimumSnap::Backend::OSQPCorridor);
+  input.setMaxCorridorRange(2.5f);
+  input.setNormTime(true);
+  input.setCollisionCheckIter(6);
+  const auto result = smoother.solve(input);
+  ASSERT_TRUE(result.success);
+  auto next = result.path.begin();
+  for (const auto i : joins) {
+    while (next != result.path.end() && (*next - path[i]).norm() > 1e-4f) {
+      ++next;
+    }
+    ASSERT_NE(next, result.path.end()) << "Missed waypoint at index " << i;
+    ++next;
+  }
 }

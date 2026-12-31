@@ -4,6 +4,7 @@ import json
 import math
 import time
 from collections import deque
+from functools import partial
 
 import numpy as np
 import rclpy
@@ -11,10 +12,15 @@ import yaml
 from srm27_robot_description import load_geometry, sim_control
 from geometry_msgs.msg import Point, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.serialization import deserialize_message
+from rclpy.qos_event import PublisherEventCallbacks, SubscriptionEventCallbacks
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
-from srm27_minco_interfaces.msg import MovingObstacle, PassageState, VelocityField
+from srm27_minco_interfaces.msg import (
+    MincoPathRequest, MincoTrajectory, MovingObstacle, PassageState, VelocityField,
+)
 from std_msgs.msg import String, UInt64
 from visualization_msgs.msg import Marker, MarkerArray
 from tf2_msgs.msg import TFMessage
@@ -100,11 +106,14 @@ class CloudAvoidance(Node):
         if not math.isfinite(self.goal_tolerance) or self.goal_tolerance <= 0.:
             raise ValueError('goal_tolerance must be finite and positive')
         self.endpoint = None
+        self.clear_reference()
         self.guard = PredictiveGuard(
             radius=setting('envelope_radius', .433),
             clearance=setting('static_clearance', .448), brake=setting('braking_deceleration', 4.949),
             delay=setting('actuation_delay', .05), reaction=setting('reaction_margin', .10),
-            dt=setting('prediction_dt', .02), accel=setting('drive_acceleration', 10.))
+            dt=setting('prediction_dt', .02), accel=setting('drive_acceleration', 10.),
+            arena=bool(profile.get('floor_lidar')),
+            supervise=self.declare_parameter('minco_avoidance', False).value)
         self.get_logger().info(f'动态避障策略 predictive，包络 {self.guard.radius:.3f} m，'
                                f'加速 {self.guard.accel:.3f} m/s²，制动 {self.guard.brake:.3f} m/s²，'
                                f'MPC 步长 {self.guard.dt:.3f} s')
@@ -114,39 +123,50 @@ class CloudAvoidance(Node):
         self.scan_stamp = self.pose_stamp = -math.inf
         self.scan_stats = {}
         self.committed = False
-        self.output = self.create_publisher(Twist, 'output', 1)
-        self.status = self.create_publisher(String, 'avoidance/status', 1)
-        self.create_subscription(Path, 'plan', self.on_plan, qos_profile_sensor_data)
-        self.create_subscription(Path, 'FollowPath/mpc_prediction', self.on_prediction,
-                                 qos_profile_sensor_data)
-        self.report = self.create_publisher(String, 'dynamic_tracks', 1)
-        self.motion = self.create_publisher(VelocityField, 'dynamic_velocity_field', 1)
-        self.markers = self.create_publisher(MarkerArray, 'dynamic_track_markers', 1)
-        self.create_subscription(UInt64, 'zlio_bridge/epoch', self.on_epoch, 1)
-        self.create_subscription(String, 'backend_node/localization_state', self.on_state,
-                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.create_subscription(OccupancyGrid, 'map', self.on_map, QoSProfile(
+        # Humble installs one incompatible-QoS warning handler per endpoint.
+        # Each handler is polled on every /clock tick, even without traffic.
+        # The simulation graph has fixed QoS profiles. Keep all defaults on hardware.
+        subscribe, publish = self.create_subscription, self.create_publisher
+        if profile.get('floor_lidar'):
+            subscribe = partial(
+                subscribe, event_callbacks=SubscriptionEventCallbacks(use_default_callbacks=False))
+            publish = partial(publish, event_callbacks=PublisherEventCallbacks(use_default_callbacks=False))
+        self.output = publish(Twist, 'output', 1)
+        self.status = publish(String, 'avoidance/status', 1)
+        subscribe(Path, 'plan', self.on_plan, qos_profile_sensor_data)
+        subscribe(Path, 'FollowPath/mpc_prediction', self.on_prediction, qos_profile_sensor_data)
+        self.report = publish(String, 'dynamic_tracks', 1)
+        self.motion = publish(VelocityField, 'dynamic_velocity_field', 1)
+        self.markers = publish(MarkerArray, 'dynamic_track_markers', 1)
+        subscribe(UInt64, 'zlio_bridge/epoch', self.on_epoch, 1)
+        subscribe(String, 'backend_node/localization_state', self.on_state,
+                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        subscribe(OccupancyGrid, 'map', self.on_map, QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.create_subscription(TFMessage, 'tf', self.on_transform, qos_profile_sensor_data)
-        self.create_subscription(TFMessage, 'tf_static', self.on_transform, QoSProfile(
+        subscribe(TFMessage, 'tf', self.on_transform, qos_profile_sensor_data)
+        subscribe(TFMessage, 'tf_static', self.on_transform, QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.create_subscription(PassageState, 'passage/state', self.on_passage, 1)
-        self.create_subscription(Odometry, 'odometry', self.on_pose, qos_profile_sensor_data)
+        subscribe(PassageState, 'passage/state', self.on_passage, 1)
+        subscribe(Odometry, 'odometry', self.on_pose, qos_profile_sensor_data)
         # On slopes, absolute odom Z does not measure clearance above the floor.
         # The single-scan terrain layer already attaches ground-relative height.
         self.terrain_heights = self.declare_parameter('terrain_heights', False).value
         lidar = profile.get('floor_lidar')
         self.floor = FlatFloor(lidar) if lidar and not self.terrain_heights else None
+        if self.guard.supervise:
+            subscribe(MincoPathRequest, 'planning/follow_path', self.on_request_bytes, 1, raw=True)
+            subscribe(MincoTrajectory, 'planning/minco_trajectory', self.on_trajectory, 1)
         self.planes = deque(maxlen=6)
         if self.floor:
-            self.create_subscription(Odometry, 'lidar_odometry', self.on_lidar, qos_profile_sensor_data)
+            subscribe(Odometry, 'lidar_odometry', self.on_lidar, qos_profile_sensor_data)
         topic = 'terrain_map' if self.terrain_heights else 'sensor_scan'
-        self.create_subscription(PointCloud2, topic, self.on_cloud, qos_profile_sensor_data)
-        self.create_subscription(Twist, 'cmd_vel_before_avoidance', self.on_command, 1)
+        subscribe(PointCloud2, topic, self.on_cloud, qos_profile_sensor_data)
+        subscribe(Twist, 'cmd_vel_before_avoidance', self.on_command, 1)
 
     def reset(self):
         self.planes.clear()
         self.endpoint = None
+        self.clear_reference()
         self.guard.reset()
         self.command_stamp = -math.inf
         self.velocity = np.zeros(2)
@@ -159,6 +179,7 @@ class CloudAvoidance(Node):
 
     def on_plan(self, msg):
         self.endpoint = None
+        self.clear_reference()
         if not self.trusted or not msg.poses or msg.header.frame_id not in ('map', 'odom'):
             return
         last = msg.poses[-1]
@@ -181,6 +202,111 @@ class CloudAvoidance(Node):
         x, y, yaw = self.transform
         c, s = math.cos(yaw), math.sin(yaw)
         return np.array([[c, s], [-s, c]]) @ (point - [x, y])
+
+    def clear_reference(self):
+        self.request_bytes = None
+        self.request = None
+        self.route = None
+        self.route_stamp = -math.inf
+        self.route_plan_stamp = -math.inf
+        self.route_source = None
+        self.trajectory = None
+        self.trajectory_stamp = -math.inf
+
+    def on_request_bytes(self, data):
+        # FollowPath refreshes the active request at 10 Hz. Only skip parsing
+        # if the complete serialized request (including frames, plan stamp,
+        # versions, poses and limits) is identical to the last valid one.
+        if (self.route is not None and not self.committed and self.trusted
+                and self.position is not None and data == self.request_bytes):
+            self.route_stamp = self.pose_stamp
+            return
+        self.on_request(deserialize_message(data, MincoPathRequest), data)
+
+    def on_request(self, msg, data=None):
+        if (self.committed or not self.trusted or self.position is None or
+                not msg.goal_epoch or len(msg.path.poses) < 2 or
+                msg.path.header.frame_id not in ('map', 'odom')):
+            self.clear_reference()
+            return
+        # A single reliable writer refreshes the active request even if the
+        # global plan hasn't changed. Version numbers are opaque identifiers.
+        key = (msg.path_version, msg.goal_epoch)
+        stamp = seconds(msg.path.header.stamp)
+        if stamp < self.route_plan_stamp:
+            return
+        if key != self.request:
+            self.clear_reference()
+            self.request = key
+        self.request_bytes = None
+        self.route = None
+        self.route_stamp = self.pose_stamp
+        self.route_plan_stamp = stamp
+        frame = msg.path.header.frame_id
+        poses = msg.path.poses
+        if len(poses) > 2048 or any(p.header.frame_id not in ('', frame) for p in poses):
+            return
+        points = np.array([(p.pose.position.x, p.pose.position.y) for p in poses])
+        if not np.isfinite(points).all() or np.max(np.abs(points)) > 1.e6:
+            return
+        if self.route_source is not None:
+            old_frame, old_xy = self.route_source
+            if (old_frame != frame or old_xy.shape != points.shape
+                    or np.any(np.linalg.norm(old_xy - points, axis=1) >= 1.e-5)):
+                return
+        else:
+            self.route_source = frame, points
+        if not np.any(np.linalg.norm(np.diff(points, axis=0), axis=1) > 1.e-5):
+            return
+        self.route = self.route_source
+        self.request_bytes = data
+
+    def on_trajectory(self, msg):
+        if self.request != (msg.path_version, msg.goal_epoch):
+            return
+        stamp, expiry = seconds(msg.header.stamp), seconds(msg.valid_until)
+        if (stamp < self.trajectory_stamp or abs(stamp - self.pose_stamp) > .30 or
+                (self.endpoint is not None and stamp < self.endpoint[0])):
+            return
+        self.trajectory_stamp = stamp
+        self.trajectory = None
+        goal = msg.terminal_reason == 'global_goal'
+        if (self.committed or not self.trusted or self.position is None
+                or msg.header.frame_id != 'odom'
+                or not 2 <= len(msg.t) == len(msg.x) == len(msg.y) == len(msg.vx) == len(msg.vy) <= 500
+                or not np.isfinite([stamp, expiry, msg.duration, msg.terminal_speed]).all()
+                or expiry <= stamp or msg.terminal_reason not in ('global_goal', 'planning_horizon')
+                or goal != msg.terminal_is_global_goal or goal != msg.terminal_requires_stop):
+            return
+        times = np.asarray(msg.t)
+        points = np.column_stack((msg.x, msg.y))
+        velocity = np.column_stack((msg.vx, msg.vy))
+        dt = np.diff(times)
+        if (times[0] != 0. or abs(times[-1] - msg.duration) > 1.e-6
+                or not np.isfinite(times).all() or not np.isfinite(points).all()
+                or not np.isfinite(velocity).all() or np.any(dt <= 0.)
+                or np.any(np.linalg.norm(velocity, axis=1) > 6.)
+                or np.any(np.linalg.norm(np.diff(points, axis=0), axis=1) > 6.*dt + 1.e-6)
+                or (goal and (abs(msg.terminal_speed) > 1.e-6 or np.linalg.norm(velocity[-1]) > .03))):
+            return
+        # A delayed reference may still have a valid timestamp but belong to
+        # a pose before a localization correction or a major evasive turn.
+        age = self.pose_stamp - stamp
+        expected = np.array([np.interp(age, times, axis) for axis in points.T])
+        if np.linalg.norm(expected - self.position) > .35 + 6.*max(0., -age):
+            return
+        if times[-1] >= .4:
+            self.trajectory = stamp, expiry, times, points
+
+    def active_trajectory(self, now):
+        if (self.trajectory is None or self.committed or not self.trusted or
+                self.route is None or not -.025 <= now - self.route_stamp <= .25):
+            return None
+        stamp, expiry, times, points = self.trajectory
+        age = now - stamp
+        if not -.025 <= age <= .16 or now > expiry:
+            return None
+        return max(0., age), times, points
 
     def on_prediction(self, msg):
         if self.committed or not self.trusted or self.position is None:
@@ -234,6 +360,7 @@ class CloudAvoidance(Node):
             self.planes.clear()
             self.guard.release()
             self.guard.predict(None, 0.)
+            self.clear_reference()
             self.previous = np.zeros(2)
         self.committed = committed
 
@@ -299,7 +426,8 @@ class CloudAvoidance(Node):
         self.tracker.update(stamp, measured)
         self.guard.observe(self.tracker.tracks)
         self.scan_stamp = stamp
-        self.sources = velocity_field(self.tracker.tracks, stamp)
+        self.sources = velocity_field(self.tracker.tracks, stamp,
+                                      static_map=self.field if self.guard.supervise else None)
         self.scan_stats = dict(stats, scan_t=stamp, scan_points=len(xyz), detections=len(measured),
                                detection_ms=(detected-started)*1000.,
                                tracking_ms=(time.perf_counter()-detected)*1000.)
@@ -392,10 +520,12 @@ class CloudAvoidance(Node):
             options = dict(scan_stamp=self.scan_stamp, sources=self.sources,
                            yield_on_turn=self.yield_on_turn)
             try:
-                safe, info = self.guard.choose(command, position, self.tracker.tracks, self.field,
-                                               now, self.velocity, self.previous,
-                                               goal=self.goal_odom(now), tolerance=self.goal_tolerance,
-                                               **options)
+                safe, info = self.guard.choose(
+                    command, position, self.tracker.tracks, self.field, now, self.velocity, self.previous,
+                    goal=None if self.guard.supervise else self.goal_odom(now),
+                    tolerance=self.goal_tolerance,
+                    trajectory=self.active_trajectory(now) if self.guard.supervise else None,
+                    **options)
                 self.check_output(safe, speed)
             except (ArithmeticError, ValueError, IndexError) as error:
                 self.get_logger().error(f'避障计算异常 {error}', throttle_duration_sec=2.)
@@ -428,7 +558,7 @@ def main():
     node = CloudAvoidance()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

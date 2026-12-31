@@ -296,6 +296,15 @@ def _resolve_simulation_scene(context):
     values["use_yastar_planner"] = use_yastar
     if _as_bool(use_yastar):
         values["trajectory_source"] = trajectory_source
+    # The command supervisor must only defer to a live external MINCO
+    # planner. Resolve this once, before either node gets its parameters.
+    values["ul_minco_avoidance"] = str(
+        selected.world == "rmul_2027" and not slam and _as_bool(use_yastar) and
+        settings.get("robot_model") == "dongshao" and
+        geometry.get("dongshao", {}).get("mode") == "normal" and
+        trajectory_source == "topic" and _as_bool(settings.get("cloud_avoidance", "false")) and
+        (_as_bool(settings.get("ul_mixed_route", "false")) or
+         _as_bool(settings.get("block_passages", "false"))))
     return [SetLaunchConfiguration(key, value) for key, value in values.items()]
 
 
@@ -608,6 +617,10 @@ class SimPlannerSmootherParams(RewrittenYaml):
         if trajectory_source:
             follow["trajectory_source"] = trajectory_source
 
+        # configure_passages also installs the lowered chassis radius for
+        # narrow doors. The normal driving profile must survive that setup.
+        road_safety = dict(follow.get("safety", {}))
+        road_reserve = follow.get("minco", {}).get("optimization_clearance_margin")
         if passages := scene_config.get("passage_model"):
             if not _as_bool(LaunchConfiguration("start_chassis_control", default="True").perform(context)):
                 raise ValueError("过洞需要本入口同时启动底盘控制")
@@ -657,8 +670,14 @@ class SimPlannerSmootherParams(RewrittenYaml):
             checker = config["controller_server"]["ros__parameters"]["general_goal_checker"]
             checker["require_localization"] = True
 
+        ul_normal = (settings.get("world") == "rmul_2027" and
+                     geometry.get("dongshao", {}).get("mode") == "normal" and
+                     (_as_bool(settings.get("ul_mixed_route", "false")) or
+                      _as_bool(settings.get("block_passages", "false"))))
+        reference_clearance = 0.0
         if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
-            if _as_bool(settings.get("ul_bypass_yield", "false")) and "recovery" in follow:
+            adaptive = _as_bool(settings.get("ul_minco_avoidance", "false"))
+            if (adaptive or _as_bool(settings.get("ul_bypass_yield", "false"))) and "recovery" in follow:
                 # In the west lane a moving obstacle can reach a stopped robot
                 # before ten failed replans. Ask the controller's ESDF recovery
                 # to find clearance early, keeping its normal validation gates.
@@ -684,7 +703,26 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 terrain = config[name]["ros__parameters"]
                 terrain.update(decayTime=0.0, noDecayDis=0.0, voxelTimeUpdateThre=0.0)
             planner = config["planner_server"]["ros__parameters"]
-            planner.setdefault("MincoPlanner", {})["velocity_field_topic"] = "dynamic_velocity_field"
+            local_planner = planner.setdefault("MincoPlanner", {})
+            local_planner["velocity_field_topic"] = "dynamic_velocity_field"
+            if adaptive:
+                # The passage executor owns its rectangular sweep when
+                # locked. MINCO and MPC use the unmodified road clearance
+                # against lethal cells everywhere they own the command.
+                follow["safety"] = dict(road_safety, use_center_space_costmap=False,
+                                        project_braking_velocity=True)
+                if road_reserve is not None:
+                    follow["minco"]["optimization_clearance_margin"] = road_reserve
+                global_map = config["global_costmap"]["global_costmap"]["ros__parameters"]
+                reference_clearance = global_map["robot_radius"]
+                local_planner.setdefault("minco", {}).update(
+                    adaptive_avoidance=True, avoidance_reference_ratio=0.075)
+                # Both validators use the upcoming branch. The margin covers
+                # lateral offsets up to 1.44 m plus the road footprint and
+                # interpolation cells. Map age and collision limits stay fixed.
+                local_planner["esdf_crop_margin"] = 2.1
+                follow["esdf_crop_margin"] = local_planner["esdf_crop_margin"]
+                follow["esdf_crop_horizon"] = follow["planning_horizon"]
 
         terrain_height = scene_config.get("terrain_vehicle_height", collision.get(
             "terrain_vehicle_height", collision.get("overall_height")))
@@ -721,6 +759,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
             if existing.get("plugin") == YASTAR_PLANNER_OVERRIDE["plugin"]:
                 merged.update(existing)
             merged["plugin"] = YASTAR_PLANNER_OVERRIDE["plugin"]
+            if _as_bool(settings.get("ul_mixed_route", "false")):
+                merged["reject_passage_detours"] = True
             planner["GridBased"] = merged
             # The default YAstar table replaces legacy GridBased parameters.
             # Reapply an explicit scene-scoped YAstar section afterward so
@@ -733,6 +773,13 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     raise ValueError("navigation_overrides planner_server.yastar must be a mapping")
                 merge_parameters(planner.setdefault("yastar", {}), scene_yastar)
 
+            if ul_normal:
+                # Do not move a through-pose onto a neighbouring cell just
+                # because another vehicle covers it in one terrain scan.
+                for target in (planner["GridBased"], planner.setdefault("yastar", {})):
+                    target.update(goal_snap_max_radius=0.0, goal_recovery_radius=0.0,
+                                  static_reference_clearance=reference_clearance)
+
         if use_minisnap:
             smoother = config.get("smoother_server", {}).get("ros__parameters", {})
             smoother["smoother_plugins"] = [MINISNAP_SMOOTHER_INSTANCE]
@@ -740,6 +787,11 @@ class SimPlannerSmootherParams(RewrittenYaml):
             merged = dict(MINISNAP_SMOOTHER_OVERRIDE)
             if existing.get("plugin") == merged["plugin"]:
                 merged.update(existing)
+            # Keep the UL road-centre poses fixed, without constraining
+            # intermediate detour vertices to the obstacle's initial position.
+            if ul_normal:
+                merged["preserve_path_joins"] = True
+                merged["static_reference_clearance"] = reference_clearance
             smoother[MINISNAP_SMOOTHER_INSTANCE] = merged
             # 行为树没有 SmoothPath 节点时 smoother_server 根本不会被调用
             # （2026-11-16 教训），所以打开平滑器时把两份 BT 一起切到平滑版。
@@ -994,6 +1046,8 @@ def generate_launch_description():
                      "robot_model": LaunchConfiguration("robot_model"),
                      "dongshao_mode": LaunchConfiguration("dongshao_mode"),
                      "simulation_profile": True,
+                     "minco_avoidance": ParameterValue(
+                         LaunchConfiguration("ul_minco_avoidance"), value_type=bool),
                      "scene_config": ParameterValue(LaunchConfiguration("sim_config_file"), value_type=str),
                      "yield_on_turn": ParameterValue(LaunchConfiguration("ul_bypass_yield"), value_type=bool),
                      "terrain_heights": ParameterValue(
@@ -1394,6 +1448,7 @@ def generate_launch_description():
         )
     )
     ld.add_action(DeclareLaunchArgument("block_passages", default_value="False"))
+    ld.add_action(DeclareLaunchArgument("ul_mixed_route", default_value="False"))
     ld.add_action(DeclareLaunchArgument("ul_bypass_yield", default_value="False"))
     ld.add_action(DeclareLaunchArgument("sim_config_file", default_value=""))
     ld.add_action(

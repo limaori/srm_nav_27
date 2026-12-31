@@ -34,11 +34,16 @@ double distanceToTrajectory(const Trajectory2D & _trajectory, const Eigen::Vecto
   }
   const double total = _trajectory.totalDuration();
   const double step = std::max(1.0e-3, total / 200.0);
-  double best = std::numeric_limits<double>::infinity();
-  for (double t = 0.0; t <= total + 1.0e-9; t += step) {
-    best = std::min(best, (_trajectory.positionAt(std::min(t, total)) - _position).norm());
+  double best_squared = std::numeric_limits<double>::infinity();
+  for (int i = 0; i <= 200; ++i) {
+    const double t = step * i;
+    if (t > total + 1.e-9) {
+      break;
+    }
+    best_squared = std::min(
+      best_squared, (_trajectory.positionAt(std::min(t, total)) - _position).squaredNorm());
   }
-  return best;
+  return std::sqrt(best_squared);
 }
 
 }  // namespace

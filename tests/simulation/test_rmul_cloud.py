@@ -476,3 +476,20 @@ def test_floor_requires_correct_frames_and_exact_stamp_and_resets():
     node.on_lidar(msg)
     node.reset()
     assert not node.planes
+
+
+def test_minco_observes_confirmed_stops_and_reversals_without_static_wall_echoes():
+    from cloud_motion import velocity_field
+    cells = np.zeros((160, 160))
+    cells[:, 0] = 1.
+    grid = FloorMap(cells, .05, [0., 0.])
+    wall = Track(1, 1., np.array([.32, 1.]), np.zeros(2), hits=10)
+    slowing = Track(2, 1., np.array([.36, 2.]), np.array([.05, .02]), hits=3, cruise=1.)
+    stopped = Track(3, 1., np.array([1., 1.]), np.zeros(2), hits=5)
+    single = Track(4, 1., np.array([1., 2.]), np.zeros(2))
+    tracks = [wall, slowing, stopped, single]
+    assert not velocity_field(tracks, 1.)
+    sources = velocity_field(tracks, 1., static_map=grid)
+    assert set(sources) == {2, 3}
+    np.testing.assert_array_equal(sources[3].centre, stopped.centre)
+    assert not velocity_field(tracks, 1.56, static_map=grid)

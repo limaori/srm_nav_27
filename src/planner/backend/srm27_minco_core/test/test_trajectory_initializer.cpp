@@ -101,6 +101,23 @@ TEST(TrajectoryInitializerTest, CleanAndResample_DropsDuplicatePoints)
   ExpectNearVector(output[2], P(1.0, 0.0), 1.0e-12);
 }
 
+TEST(TrajectoryInitializerTest, CleanAndResample_KeepsExactEndOfNearDuplicateTail)
+{
+  const auto goal = P(1.0004, 0.0);
+  for (const bool near_duplicate : {false, true}) {
+    std::vector<Eigen::Vector2d> input{P(0.0, 0.0)};
+    if (near_duplicate) {
+      input.push_back(P(1.0, 0.0));
+    }
+    input.push_back(goal);
+    const auto output = minco::TrajectoryInitializer::cleanAndResample(input, 1.0e-3, 0.5);
+    ASSERT_EQ(output.size(), 3u);
+    EXPECT_EQ(output.front(), input.front());
+    EXPECT_EQ(output.back(), goal);
+    EXPECT_EQ(output[1], P(0.5, 0.0));
+  }
+}
+
 TEST(TrajectoryInitializerTest, CleanAndResample_DropsCollinearJitter)
 {
   // 中间点在首尾连线上的偏离量远小于 epsilon：应被当作抖动删除。

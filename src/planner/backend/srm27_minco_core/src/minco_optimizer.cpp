@@ -32,6 +32,25 @@ namespace
 /// \brief 速度视为零、无法定义切向的阈值（m/s）。
 constexpr double kTangentSpeedEpsilon = 1.0e-3;
 
+// Penalize eating into the selected passing clearance. There is no
+// longitudinal tether and a wider avoidance manoeuvre has zero extra cost.
+// The squared hinge has a continuous derivative at the desired offset.
+double passingCost(
+  const MincoOptimizer::ReferenceKnot & ref, const Eigen::Vector2d & difference,
+  double obstacle_weight, Eigen::Vector2d * gradient)
+{
+  const double extent = ref.passing_offset.squaredNorm();
+  if (extent < 1.0e-8 || ref.scale >= 1.0) {
+    return 0.0;
+  }
+  const double deficit = std::max(0.0, extent - ref.passing_offset.dot(difference));
+  const double factor = 0.25 * obstacle_weight * (1.0 - ref.scale) * deficit / extent;
+  if (gradient) {
+    *gradient -= (2.0 * factor) * ref.passing_offset;
+  }
+  return factor * deficit;
+}
+
 }  // namespace
 
 bool MincoOptimizerConfig::valid(std::string * _reason) const
@@ -102,8 +121,34 @@ bool MincoOptimizer::configure(const MincoOptimizerConfig & _config, std::string
   if (!_config.valid(_reason)) {
     return false;
   }
+  reference_profile_.clear();
   config_ = _config;
   configured_ = true;
+  return true;
+}
+
+bool MincoOptimizer::initializeReference(const TrajectoryInitialGuess & guess)
+{
+  auto & refs = problem_.reference_points;
+  refs.clear();
+  if (!reference_profile_.empty()) {
+    if (reference_profile_.size() + 2 != guess.waypoints.size()) {
+      return false;
+    }
+    for (const auto & ref : reference_profile_) {
+      if (
+        !ref.position.allFinite() || !ref.passing_offset.allFinite() ||
+        !(ref.scale >= 0.0 && ref.scale <= 1.0)) {
+        return false;
+      }
+    }
+    refs = reference_profile_;
+  } else if (config_.w_reference > 0.0) {
+    refs.reserve(guess.waypoints.size() - 2);
+    for (std::size_t i = 1; i + 1 < guess.waypoints.size(); ++i) {
+      refs.push_back({guess.waypoints[i], 1.0});
+    }
+  }
   return true;
 }
 
@@ -260,10 +305,12 @@ double MincoOptimizer::evaluate(
 
   // 3) jerk 能量项。
   double energy = 0.0;
-  generator_.getEnergy(energy);
+  if (config_.w_jerk > 0.0) {
+    generator_.getEnergy(energy);
+  }
   Eigen::MatrixX3d grad_by_coeffs;
   Eigen::VectorXd grad_by_times;
-  if (_need_gradient) {
+  if (_need_gradient && config_.w_jerk > 0.0) {
     generator_.getEnergyPartialGradByCoeffs(grad_by_coeffs);
     generator_.getEnergyPartialGradByTimes(grad_by_times);
     grad_by_coeffs *= config_.w_jerk;
@@ -323,9 +370,10 @@ double MincoOptimizer::evaluate(
                              static_cast<int>(problem_.reference_points.size()) == inner_count;
   if (use_reference) {
     for (int i = 0; i < inner_count; ++i) {
-      const Eigen::Vector2d difference =
-        problem_.inner.col(i).head<2>() - problem_.reference_points[static_cast<std::size_t>(i)];
-      cost += config_.w_reference * difference.squaredNorm();
+      const auto & ref = problem_.reference_points[static_cast<std::size_t>(i)];
+      const Eigen::Vector2d difference = problem_.inner.col(i).head<2>() - ref.position;
+      cost += config_.w_reference * ref.scale * difference.squaredNorm() +
+              passingCost(ref, difference, config_.w_obstacle, nullptr);
     }
   }
 
@@ -343,22 +391,14 @@ double MincoOptimizer::evaluate(
   const double quadrature_weight = 1.0 / static_cast<double>(samples);
   const double beta = config_.soft_hinge_beta;
 
-  // 每个采样点的 ∂L/∂p、∂L/∂v、∂L/∂a 缓存，以及采样点的 v/a/jerk 缓存
-  // （v/a/jerk 同时供步骤 9 的 ∂J/∂T 使用，避免两处各写一遍求值公式）。
-  Eigen::Matrix<double, 2, Eigen::Dynamic> dldp(2, samples);
-  Eigen::Matrix<double, 2, Eigen::Dynamic> dldv(2, samples);
-  Eigen::Matrix<double, 2, Eigen::Dynamic> dlda(2, samples);
-  Eigen::Matrix<double, 2, Eigen::Dynamic> sample_velocity(2, samples);
-  Eigen::Matrix<double, 2, Eigen::Dynamic> sample_acceleration(2, samples);
-  Eigen::Matrix<double, 2, Eigen::Dynamic> sample_jerk(2, samples);
-  std::vector<double> sample_value(static_cast<std::size_t>(samples), 0.0);
-  std::vector<double> sample_fraction(static_cast<std::size_t>(samples), 0.0);
   double piece_start = 0.0;
 
   for (int i = 0; i < pieces; ++i) {
     const double duration = problem_.durations(i);
-    const Eigen::VectorXd xc = coeffs.block<6, 1>(6 * i, 0);
-    const Eigen::VectorXd yc = coeffs.block<6, 1>(6 * i, 1);
+    const auto xc = coeffs.block<6, 1>(6 * i, 0);
+    const auto yc = coeffs.block<6, 1>(6 * i, 1);
+    Eigen::Matrix<double, 2, 6> dc = Eigen::Matrix<double, 2, 6>::Zero();
+    double time_gradient = 0.0;
     // 本段的速度软约束阈值：转角段取前端给的局部上限，其余取全局上限。
     const double piece_max_speed_sq =
       use_piece_speed ? std::min(max_speed_sq, piece_speed_sq_[static_cast<std::size_t>(i)])
@@ -368,7 +408,6 @@ double MincoOptimizer::evaluate(
     for (int j = 0; j < samples; ++j) {
       // midpoint 规则：节点取在段内部，避免在段边界处取到 hinge 的折点。
       const double fraction = (static_cast<double>(j) + 0.5) / static_cast<double>(samples);
-      sample_fraction[static_cast<std::size_t>(j)] = fraction;
       const double tau = fraction * duration;
 
       // MINCO 系数保存的是段内**绝对**局部时间 tau ∈ [0, T] 的幂次
@@ -480,63 +519,33 @@ double MincoOptimizer::evaluate(
           config_.w_acceleration * derivative * (2.0 / accel_scale_sq) * acceleration;
       }
 
-      sample_value[static_cast<std::size_t>(j)] = integrand;
-      dldp.col(j) = grad_position;
-      dldv.col(j) = grad_velocity;
-      dlda.col(j) = grad_acceleration;
-      sample_velocity.col(j) = velocity;
-      sample_acceleration.col(j) = acceleration;
-      sample_jerk.col(j) = jerk;
-
       cost += duration * quadrature_weight * integrand;
+      if (!_need_gradient) {
+        continue;
+      }
+
+      // 8) 在同一个积分点回传到六个段系数。复用上面的 tau 幂和导数，
+      //    无需为每段缓存全部采样点或在梯度循环里重复调用 pow。
+      for (int k = 0; k < 6; ++k) {
+        const double power_v = k >= 1 ? k * tau_powers(k - 1) : 0.0;
+        const double power_a = k >= 2 ? k * (k - 1) * tau_powers(k - 2) : 0.0;
+        dc.col(k) +=
+          quadrature_weight * duration *
+          (tau_powers(k) * grad_position + power_v * grad_velocity + power_a * grad_acceleration);
+      }
+
+      // 9) 固定段系数。积分权重 T/samples 和采样时间 tau=fraction*T
+      //    都对段时长求导。系数随时间的间接项由步骤 10 处理。
+      time_gradient += quadrature_weight * integrand;
+      time_gradient += quadrature_weight * duration * fraction *
+                       (grad_position.dot(velocity) + grad_velocity.dot(acceleration) +
+                        grad_acceleration.dot(jerk));
     }
     piece_start += duration;
-
-    if (!_need_gradient) {
-      continue;
+    if (_need_gradient) {
+      grad_by_coeffs.block<6, 2>(6 * i, 0) += dc.transpose();
+      grad_by_times(i) += time_gradient;
     }
-
-    // 8) 回传到段系数（tau_j = f_j * T）：
-    //    ∂J/∂c_k = Σ_j w*T * ( tau^k ∂L/∂p + k*tau^(k-1) ∂L/∂v
-    //                          + k*(k-1)*tau^(k-2) ∂L/∂a )。
-    for (int k = 0; k < 6; ++k) {
-      Eigen::Vector2d accumulated = Eigen::Vector2d::Zero();
-      for (int j = 0; j < samples; ++j) {
-        const double tau = sample_fraction[static_cast<std::size_t>(j)] * duration;
-        const double power_k = std::pow(tau, k);
-        double power_v = 0.0;
-        if (k >= 1) {
-          power_v = static_cast<double>(k) * std::pow(tau, k - 1);
-        }
-        double power_a = 0.0;
-        if (k >= 2) {
-          power_a = static_cast<double>(k) * static_cast<double>(k - 1) * std::pow(tau, k - 2);
-        }
-        accumulated += quadrature_weight * duration *
-                       (power_k * dldp.col(j) + power_v * dldv.col(j) + power_a * dlda.col(j));
-      }
-      grad_by_coeffs(6 * i + k, 0) += accumulated.x();
-      grad_by_coeffs(6 * i + k, 1) += accumulated.y();
-    }
-
-    // 9) 回传到段时长：固定系数 c、只让 T 变化（tau_j = f_j * T 随之变化）。
-    //    每段的积分权重是 T/samples，所以
-    //    ∂J/∂T_i|_c = Σ_j w * L_j                                  （积分权重 T/samples）
-    //               + Σ_j w * T * f_j * ( ∂L/∂p·v_j + ∂L/∂v·a_j
-    //                                     + ∂L/∂a·jerk_j )，
-    //    因为 ∂p_j/∂T = f_j*v_j、∂v_j/∂T = f_j*a_j、∂a_j/∂T = f_j*jerk_j，
-    //    而权重里的 T 必须一起带上（漏掉它会在时间梯度上少一个 T 因子）。
-    //    系数 c 随 T 变化的间接项由 propogateGrad() 在步骤 10 补上。
-    double time_gradient = 0.0;
-    for (int j = 0; j < samples; ++j) {
-      const double fraction = sample_fraction[static_cast<std::size_t>(j)];
-      time_gradient += quadrature_weight * sample_value[static_cast<std::size_t>(j)];
-      time_gradient +=
-        quadrature_weight * duration * fraction *
-        (dldp.col(j).dot(sample_velocity.col(j)) + dldv.col(j).dot(sample_acceleration.col(j)) +
-         dlda.col(j).dot(sample_jerk.col(j)));
-    }
-    grad_by_times(i) += time_gradient;
   }
 
   if (!_need_gradient) {
@@ -558,10 +567,11 @@ double MincoOptimizer::evaluate(
   // 11) 参考吸引项对路标点的直接导数（代价已在步骤 6 累加）。
   if (use_reference) {
     for (int i = 0; i < inner_count; ++i) {
-      const Eigen::Vector2d difference =
-        problem_.inner.col(i).head<2>() - problem_.reference_points[static_cast<std::size_t>(i)];
-      _gradient(2 * i) += 2.0 * config_.w_reference * difference.x();
-      _gradient(2 * i + 1) += 2.0 * config_.w_reference * difference.y();
+      const auto & ref = problem_.reference_points[static_cast<std::size_t>(i)];
+      const Eigen::Vector2d difference = problem_.inner.col(i).head<2>() - ref.position;
+      Eigen::Vector2d grad = 2.0 * config_.w_reference * ref.scale * difference;
+      passingCost(ref, difference, config_.w_obstacle, &grad);
+      _gradient.segment<2>(2 * i) += grad;
     }
   }
 
@@ -753,12 +763,10 @@ bool MincoOptimizer::optimize(
   problem_.tail.col(2) << _guess.tail_acceleration.x(), _guess.tail_acceleration.y(), 0.0;
   problem_.limits = &_limits;
 
-  problem_.reference_points.clear();
-  if (config_.w_reference > 0.0) {
-    problem_.reference_points.reserve(_guess.waypoints.size());
-    for (std::size_t i = 1; i + 1 < _guess.waypoints.size(); ++i) {
-      problem_.reference_points.push_back(_guess.waypoints[i]);
-    }
+  if (!initializeReference(_guess)) {
+    _result.status = SolveStatus::kInvalidInput;
+    _result.message = "invalid internal reference profile";
+    return false;
   }
 
   generator_.setConditions(problem_.head, problem_.tail, pieces);
@@ -859,11 +867,8 @@ bool MincoOptimizer::evaluateObjective(
   problem_.tail.col(1) << _guess.tail_velocity.x(), _guess.tail_velocity.y(), 0.0;
   problem_.tail.col(2) << _guess.tail_acceleration.x(), _guess.tail_acceleration.y(), 0.0;
   problem_.limits = &_limits;
-  problem_.reference_points.clear();
-  if (config_.w_reference > 0.0) {
-    for (std::size_t i = 1; i + 1 < _guess.waypoints.size(); ++i) {
-      problem_.reference_points.push_back(_guess.waypoints[i]);
-    }
+  if (!initializeReference(_guess)) {
+    return false;
   }
   problem_.use_time_ratio_penalty = config_.w_time_ratio > 0.0;
   problem_.use_fine_heuristic = config_.enable_report_fine_heuristic;

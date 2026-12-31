@@ -13,6 +13,7 @@
 
 #include <Eigen/Geometry>
 
+#include "obstacle_rows.hpp"
 #include "nav2_costmap_2d/cost_values.hpp"
 #include "nav2_costmap_2d/costmap_layer.hpp"
 #include "nav2_costmap_2d/layer.hpp"
@@ -137,9 +138,10 @@ public:
     constexpr auto lethal = nav2_costmap_2d::LETHAL_OBSTACLE;
     constexpr auto inflated = nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE;
     const double cell_size = master.getResolution();
-    const double half_cell = cell_size * 0.5;
     const double padding = transitionPadding(cell_size);
-    const int cells = static_cast<int>(std::ceil(half_size_.norm() / cell_size + 0.5));
+    ObstacleRows master_rows(master, true);
+    std::vector<std::optional<FootprintRows>> footprints(passages_.size());
+    std::optional<ObstacleRows> prior_rows, observed_rows;
     using GridLock = std::unique_lock<nav2_costmap_2d::Costmap2D::mutex_t>;
     GridLock prior_lock, observation_lock;
     std::shared_ptr<nav2_costmap_2d::CostmapLayer> prior, observed;
@@ -164,6 +166,8 @@ public:
     if (prior && observed && static_half_width_ > 0.0) {
       prior_lock = GridLock(*prior->getMutex());
       observation_lock = GridLock(*observed->getMutex());
+      prior_rows.emplace(*prior, true);
+      observed_rows.emplace(*observed, false);
       for (std::size_t k = 0; k < passages_.size(); ++k) {
         observed_shift[k] = wallShift(passages_[k], *prior, *observed, cell_size);
       }
@@ -187,20 +191,20 @@ public:
           const bool excluded = now < excluded_until_[k] &&
             sl.x() >= lane.portal_begin - cell_size && sl.x() <= lane.portal_end + cell_size;
           if (excluded) {
-            master.setCost(i, j, lethal);
+            master_rows.setCost(i, j, lethal);
             break;
           }
           const Eigen::Vector2d axis = rotation_ * lane.axis;
-          if (prior && observed && (observed_shift[k] || static_half_width_ > 0.0) &&
+          if (prior_rows && observed_rows &&
             std::abs(sl.y()) <= half_size_.y() * 0.5) {
             const Eigen::Vector2d normal(-axis.y(), axis.x());
             const auto * lidar_layer =
               dynamic_cast<const srm27_nav_costmap::IntensityVoxelLayer *>(observed.get());
             const double shift = observed_shift[k].value_or(0.0);
-            const bool clear = footprintClear(*prior, world, axis, true, &lane) &&
-              footprintClear(*observed, world + shift * normal, axis, false, &lane, lidar_layer, shift);
+            const bool clear = footprintClear(*prior_rows, world, axis, &lane) &&
+              footprintClear(*observed_rows, world + shift * normal, axis, &lane, lidar_layer, shift);
             if (clear || cost != lethal) {
-              master.setCost(i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) :
+              master_rows.setCost(i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) :
                 inflated);
             }
             break;
@@ -208,26 +212,11 @@ public:
           if (cost == lethal) {
             break;
           }
-          bool clear = true;
-          for (int dy = -cells; clear && dy <= cells; ++dy) {
-            for (int dx = -cells; dx <= cells; ++dx) {
-              if (!intersectsCell(
-                  Eigen::Vector2d(dx * cell_size, dy * cell_size), axis, half_size_, half_cell,
-                  Eigen::Vector2d::Zero(), corner_cut_))
-              {
-                continue;
-              }
-              const int col = i + dx, row = j + dy;
-              if (col < 0 || row < 0 || col >= static_cast<int>(master.getSizeInCellsX()) ||
-                row >= static_cast<int>(master.getSizeInCellsY()) ||
-                master.getCost(col, row) >= lethal)
-              {
-                clear = false;
-                break;
-              }
-            }
+          if (!footprints[k]) {
+            footprints[k].emplace(axis, half_size_, cell_size, corner_cut_);
           }
-          master.setCost(
+          const bool clear = footprints[k]->clear(master_rows, i, j);
+          master_rows.setCost(
             i, j, clear ? std::min(cost, static_cast<unsigned char>(inflated - 1)) : inflated);
           break;
         }
@@ -275,12 +264,13 @@ private:
   }
 
   bool footprintClear(
-    const nav2_costmap_2d::Costmap2D & grid, const Eigen::Vector2d & center,
-    const Eigen::Vector2d & axis, bool unknown_blocks,
+    ObstacleRows & obstacles, const Eigen::Vector2d & center,
+    const Eigen::Vector2d & axis,
     const Passage * surveyed = nullptr,
     const srm27_nav_costmap::IntensityVoxelLayer * lidar_layer = nullptr,
     double observed_shift = 0.0) const
   {
+    const auto & grid = obstacles.grid();
     const double resolution = grid.getResolution();
     const double half_cell = 0.5 * resolution;
     const double radius = half_size_.norm() + half_cell;
@@ -294,13 +284,12 @@ private:
     }
     const Eigen::Vector2d normal(-axis.y(), axis.x());
     for (int row = bottom; row <= top; ++row) {
-      for (int col = left; col <= right; ++col) {
+      const auto & cols = obstacles.columns(row);
+      for (auto it = std::lower_bound(cols.begin(), cols.end(), left);
+        it != cols.end() && *it <= right; ++it)
+      {
+        const int col = *it;
         const auto cost = grid.getCost(col, row);
-        if (cost != nav2_costmap_2d::LETHAL_OBSTACLE &&
-          !(unknown_blocks && cost == nav2_costmap_2d::NO_INFORMATION))
-        {
-          continue;
-        }
         double x, y;
         grid.mapToWorld(col, row, x, y);
         const Eigen::Vector2d cell_world(x, y);

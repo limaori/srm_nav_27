@@ -15,6 +15,7 @@ find_package(srm27_map_core REQUIRED)
 
 ament_auto_add_library(${PROJECT_NAME} SHARED
   src/costmap_adapter.cpp
+  src/static_reference.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PUBLIC

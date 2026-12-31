@@ -1360,7 +1360,9 @@ fi
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   NAV_CMD="$NAV_CMD sim_config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"
 fi
-if [ "$UL_ROUTE" = bypass ]; then
+if [ "$UL_ROUTE" = passage ]; then
+  NAV_CMD="$NAV_CMD ul_mixed_route:=True"
+elif [ "$UL_ROUTE" = bypass ]; then
   NAV_CMD="$NAV_CMD block_passages:=True"
   if [[ "$UL_SIM_REFEREE" = true && "$DYNAMIC_OBSTACLES" = true ]]; then
     NAV_CMD="$NAV_CMD ul_bypass_yield:=True"

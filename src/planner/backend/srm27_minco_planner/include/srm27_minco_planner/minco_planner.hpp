@@ -18,6 +18,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -133,6 +134,7 @@ private:
   std::string velocity_field_topic_;
   using Field = srm27_minco_interfaces::msg::VelocityField;
   Field::ConstSharedPtr field_;
+  std::deque<Field::ConstSharedPtr> motion_history_;
   rclcpp::Subscription<Field>::SharedPtr field_sub_;
   std::size_t last_moving_targets_{0};
   double last_field_age_{-1.0};
@@ -140,6 +142,8 @@ private:
   std::string path_topic_{"planning/minco_path"};
   std::string diagnostics_topic_{"planning/diagnostics"};
   double opt_frequency_{10.0};
+  bool adaptive_avoidance_{false};
+  double avoidance_reference_ratio_{0.075};
   double planning_horizon_{6.0};
   double path_centering_max_displacement_{0.3};
   double esdf_crop_margin_{0.0};
@@ -190,8 +194,11 @@ private:
 
   // 最近一次结果（诊断用）
   srm27_minco_pipeline::PlanningResult last_result_{};
-  bool has_result_{false};
-  double last_result_stamp_{0.0};
+  // Only successful conflict seeds, separate from diagnostics on misses.
+  std::vector<Eigen::Vector2d> passing_seed_{};
+  double passing_stamp_{-1.0};
+  double approach_stamp_{-1.0};
+  double approach_offset_{0.0};
   double last_diagnostics_stamp_{0.0};
   double last_snapshot_ms_{0.0};
   double last_esdf_ms_{0.0};
@@ -210,6 +217,7 @@ private:
   std::thread loop_;
   std::condition_variable plan_ready_;
   bool plan_pending_{false};
+  double last_plan_started_{-1.0};
   std::atomic<bool> running_{false};
   std::atomic<bool> active_{false};
 };

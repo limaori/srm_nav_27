@@ -865,6 +865,8 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
         "world": "rmul_2027", "cloud_avoidance": "true", "robot_model": "dongshao",
         "dongshao_mode": "normal", "rviz_config_file": "", "trajectory_source": "topic",
     })
+    for action in module._resolve_simulation_scene(context):
+        action.execute(context)
     from launch_ros.actions import Node
     from launch_ros.utilities import evaluate_parameters
     assert "avoidance_mode" not in context.launch_configurations
@@ -889,6 +891,68 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
         assert layer["hold_time"] == layer[source]["observation_persistence"] == 0.
     planner = config["planner_server"]["ros__parameters"]["MincoPlanner"]
     assert planner["velocity_field_topic"] == "dynamic_velocity_field"
+
+
+def test_mixed_route_rejects_passage_detours_only_when_requested():
+    import yaml
+
+    module = _load_launch_module()
+    scene = PACKAGE_ROOT.parents[2] / "maps/rmul_2027/simulation/sim.yaml"
+    for mixed, blocked in (("false", "false"), ("true", "false"), ("false", "true")):
+        description, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene),
+            "world": "rmul_2027", "robot_model": "dongshao", "dongshao_mode": "normal",
+            "rviz_config_file": "", "trajectory_source": "topic", "ul_mixed_route": mixed,
+            "block_passages": blocked, "use_minisnap_smoother": "True", "cloud_avoidance": "true",
+        })
+        for action in module._resolve_simulation_scene(context):
+            action.execute(context)
+        path = _nav2_include_arguments(includes, context)["params_file"]
+        config = yaml.safe_load(Path(path).read_text())
+        planner = config["planner_server"]["ros__parameters"]
+        assert planner["GridBased"].get("reject_passage_detours", False) == (mixed == "true")
+        smoother = config["smoother_server"]["ros__parameters"]["minimum_snap_smoother"]
+        assert smoother.get("preserve_path_joins", False) == (mixed == "true" or blocked == "true")
+        assert smoother["max_corridor_range"] == 2.5
+        local = planner["MincoPlanner"]
+        from launch_ros.actions import Node
+        from launch_ros.utilities import evaluate_parameters
+        guard = next(n for n in description.entities if isinstance(n, Node)
+                     and n.node_executable == "cloud_avoidance.py")
+        supervisor = evaluate_parameters(context, guard._Node__parameters)[0]["minco_avoidance"]
+        enabled = mixed == "true" or blocked == "true"
+        assert supervisor == local.get("minco", {}).get("adaptive_avoidance", False) == enabled
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        if not enabled:
+            assert not follow.get("esdf_crop_margin", 0.)
+        if enabled:
+            assert follow["esdf_crop_margin"] == local["esdf_crop_margin"] == 2.1
+            assert follow["esdf_crop_horizon"] == follow["planning_horizon"]
+            assert follow["map_timeout"] == 0.30
+            assert not follow["safety"]["use_center_space_costmap"]
+            assert follow["recovery"]["fail_threshold"] == 2
+            # A passage-equipped vehicle drives at its full open-road
+            # clearance until the independent passage executor takes over.
+            normal = yaml.safe_load(FAKEYAW_PARAMS.read_text())
+            normal = normal["controller_server"]["ros__parameters"]["FollowPath"]
+            for key in ("robot_radius", "clearance_margin"):
+                assert follow["safety"][key] == normal["safety"][key]
+            assert (follow["minco"]["optimization_clearance_margin"] ==
+                    normal["minco"]["optimization_clearance_margin"])
+            costmap = config["global_costmap"]["global_costmap"]["ros__parameters"]
+            clearance = costmap["robot_radius"]
+            assert "intensity_voxel_layer" in costmap["plugins"]
+            assert smoother["static_reference_clearance"] == clearance > 0.
+            for name in ("GridBased", "yastar"):
+                assert planner[name]["static_reference_clearance"] == clearance
+                assert planner[name]["goal_snap_max_radius"] == 0.
+                assert planner[name]["goal_recovery_radius"] == 0.
+        if blocked == "true":
+            assert not planner.get("passage_model")
+        else:
+            assert planner["passage_model"]
+            follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+            assert follow["passage"]["approach_radius"] == 1.5
 
 
 def test_ul_detour_recovery_only_with_dynamic_yield():

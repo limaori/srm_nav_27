@@ -288,20 +288,9 @@ private:
   bool shouldSuppressRepeat(
     const Eigen::Vector2d & _position, const Eigen::Vector2d & _direction) const;
 
-  RecoveryConfig config_{};
-
-  // 失败与脱困运行期状态
-  int consecutive_failures_{0};
-  double last_failure_sec_{-1.0};
-  double last_recovery_start_sec_{-1.0};
-  double last_recovery_end_sec_{-1.0};
-  bool recovery_active_{false};
-
-  // 重复进入抑制的基准（上一次会话的结束位置与方向）
+  // 上次脱困的结束位置和方向
   Eigen::Vector2d last_end_position_{Eigen::Vector2d::Zero()};
   Eigen::Vector2d last_end_direction_{Eigen::Vector2d::Zero()};
-  bool has_last_session_{false};
-  std::uint64_t repeat_suppressed_count_{0};
 
   // 脱困会话缓存
   Eigen::Vector2d escape_velocity_{Eigen::Vector2d::Zero()};
@@ -309,11 +298,22 @@ private:
   Eigen::Vector2d last_escape_direction_{Eigen::Vector2d::Zero()};
   double entry_clearance_{-1.0};
 
+  // 失败与脱困计时
+  double last_failure_sec_{-1.0};
+  double last_recovery_start_sec_{-1.0};
+  double last_recovery_end_sec_{-1.0};
+
   // 诊断
+  std::uint64_t repeat_suppressed_count_{0};
+  double circular_best_clearance_{-1.0};
   std::string last_trigger_{"none"};
   std::string last_exit_{"none"};
+
+  RecoveryConfig config_{};
+  int consecutive_failures_{0};
+  bool recovery_active_{false};
+  bool has_last_session_{false};
   bool used_circular_search_{false};
-  double circular_best_clearance_{-1.0};
 };
 
 /// \brief 枚举转字符串（诊断用）。

@@ -24,6 +24,7 @@
 #include "pluginlib/class_list_macros.hpp"
 #include "srm27_minco_core/kinematics.hpp"
 #include "srm27_minco_pipeline/local_path.hpp"
+#include "motion_change.hpp"
 #include "tf2/exceptions.h"
 #include "tf2/time.h"
 #include "tf2/utils.h"
@@ -175,6 +176,8 @@ void MincoPlanner::loadParameters()
   declare("minco.w_velocity", 20.0);
   declare("minco.w_acceleration", 2.0);
   declare("minco.w_reference", 0.0);
+  declare("minco.adaptive_avoidance", false);
+  declare("minco.avoidance_reference_ratio", 0.075);
   declare("minco.w_time_ratio", 1.0);
   declare("minco.soft_hinge_beta", 20.0);
   declare("minco.optimization_clearance_margin", 0.05);
@@ -246,6 +249,8 @@ void MincoPlanner::loadParameters()
   get("minco.w_velocity", minco_config_.w_velocity);
   get("minco.w_acceleration", minco_config_.w_acceleration);
   get("minco.w_reference", minco_config_.w_reference);
+  get("minco.adaptive_avoidance", adaptive_avoidance_);
+  get("minco.avoidance_reference_ratio", avoidance_reference_ratio_);
   get("minco.w_time_ratio", minco_config_.w_time_ratio);
   get("minco.soft_hinge_beta", minco_config_.soft_hinge_beta);
   get("minco.optimization_clearance_margin", minco_config_.optimization_clearance_margin);
@@ -311,6 +316,9 @@ bool MincoPlanner::validateParameters(std::string * _reason) const
     }
     return false;
   };
+  if (!(avoidance_reference_ratio_ >= 0.0 && avoidance_reference_ratio_ <= 1.0)) {
+    return fail("minco.avoidance_reference_ratio must be in [0, 1]");
+  }
   if (!(opt_frequency_ > 0.0) || !std::isfinite(opt_frequency_)) {
     return fail("opt_frequency must be positive");
   }
@@ -381,9 +389,9 @@ void MincoPlanner::activate()
           request->goal_epoch != follow_path_request_->goal_epoch ||
           now - follow_path_received_ > state_timeout_;
         const bool changed = new_goal || request->path_version != follow_path_request_->path_version;
-        if (new_goal)
-        {
+        if (new_goal || (changed && adaptive_avoidance_)) {
           has_warm_start_ = false;
+          passing_stamp_ = approach_stamp_ = -1.0;
         }
         follow_path_received_ = now;
         follow_path_request_ = std::move(request);
@@ -412,7 +420,34 @@ void MincoPlanner::activate()
           return;
         }
         if (field_ && field_->epoch != field->epoch) {
+          motion_history_.clear();
           has_warm_start_ = false;
+          passing_stamp_ = approach_stamp_ = -1.0;
+        }
+        if (adaptive_avoidance_) {
+          const auto stamp = rclcpp::Time(field->header.stamp);
+          // Wake the same worker early on a nearby change. The next
+          // ordinary tick is scheduled relative to this solve, not added
+          // to it. Goal changes retain their immediate priority.
+          const double now = steadyNow();
+          if (
+            !plan_pending_ && has_odom_ && field_ && follow_path_request_ &&
+            now - follow_path_received_ <= state_timeout_ &&
+            now - last_plan_started_ >= 0.5 / std::max(1.0, opt_frequency_) &&
+            last_odom_.header.frame_id == field->header.frame_id &&
+            motionChanged(
+              *field_, *field, last_odom_.pose.pose.position.x, last_odom_.pose.pose.position.y,
+              planning_horizon_)) {
+            plan_pending_=true;
+            plan_ready_.notify_one();
+          }
+          while (!motion_history_.empty() &&
+            (motion_history_.size() >= 40 ||
+            (stamp - rclcpp::Time(motion_history_.front()->header.stamp)).seconds() > 1.6))
+          {
+            motion_history_.pop_front();
+          }
+          motion_history_.push_back(field);
         }
         field_ = std::move(field);
       });
@@ -446,6 +481,8 @@ void MincoPlanner::deactivate()
   field_sub_.reset();
   std::lock_guard<std::mutex> lock(mutex_);
   field_.reset();
+  motion_history_.clear();
+  passing_stamp_ = approach_stamp_ = -1.0;
   follow_path_request_.reset();
   plan_pending_ = false;
   esdf_.reset();
@@ -721,6 +758,7 @@ void MincoPlanner::runLoop()
     }
     plan_pending_ = false;
     const auto began = Clock::now();
+    last_plan_started_ = steadyNow();
     lock.unlock();
     tick();
     next = std::max(Clock::now(), began +
@@ -769,6 +807,21 @@ void MincoPlanner::tick()
     RCLCPP_WARN_THROTTLE(
       node->get_logger(), *clock_, 2000, "MincoPlanner: 状态不可用: %s", reason.c_str());
     return;
+  }
+
+  // The final approach is still defined when monotonically advancing
+  // progress leaves only the last pose and the car is beside that pose.
+  Eigen::Vector2d terminal_direction = Eigen::Vector2d::Zero();
+  if (adaptive_avoidance_ && follow_path &&
+    (path.back() - state.position()).squaredNorm() < 4.0)
+  {
+    for (auto it = path.rbegin() + 1; it != path.rend(); ++it) {
+      const Eigen::Vector2d chord = path.back() - *it;
+      if (chord.squaredNorm() >= 0.20 * 0.20) {
+        terminal_direction = chord.normalized();
+        break;
+      }
+    }
   }
 
   // Keep the route branch across local replans. A nearest-point search over
@@ -836,6 +889,12 @@ void MincoPlanner::tick()
   request.state = state;
   request.limits = limits_;
   request.minco_config = minco_config_;
+  request.adaptive_avoidance = adaptive_avoidance_ && follow_path;
+  request.avoidance_reference_ratio = avoidance_reference_ratio_;
+  if (request.adaptive_avoidance) {
+    request.road_space = yastar_.roadSpace(map_frame_);
+    request.terminal_direction = terminal_direction;
+  }
   request.initializer_config = initializer_config_;
   request.validator_config = validator_config_;
   if (follow_path) {
@@ -855,9 +914,27 @@ void MincoPlanner::tick()
   request.esdf = esdf_;
   request.replan_type = 0;
   Field::ConstSharedPtr field;
+  std::deque<Field::ConstSharedPtr> history;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     field = field_;
+    if (request.adaptive_avoidance) {history = motion_history_;}
+    // A failed solve must not erase the last validated passing side.
+    // Goal, path, field epoch and clock changes all invalidate it.
+    if (request.adaptive_avoidance) {
+      if (state.sample_stamp < std::max(passing_stamp_, approach_stamp_)) {
+        passing_stamp_ = approach_stamp_ = -1.0;
+      }
+      const double elapsed = state.sample_stamp - passing_stamp_;
+      if (passing_stamp_ >= 0.0 && elapsed < 0.55) {
+        request.previous_detour = passing_seed_;
+        request.avoidance_release = 1.0 - elapsed / 0.55;
+      }
+      const double age = state.sample_stamp - approach_stamp_;
+      if (approach_stamp_ >= 0.0 && age < 0.85) {
+        request.previous_approach_offset = approach_offset_ * std::min(1.0, (0.85 - age) / 0.35);
+      }
+    }
     if (use_warm_start_ && has_warm_start_) {
       request.use_warm_start = true;
       request.warm_inner_points = warm_inner_points_;
@@ -883,7 +960,57 @@ void MincoPlanner::tick()
         }
         request.velocity_field.targets.push_back({
           map_from_odom * (center + velocity * field_age), map_from_odom.linear() * velocity,
-          target.radius, target.confidence});
+          target.radius, target.confidence,
+          request.adaptive_avoidance ? std::max(0.0, target.age + field_age) : -1.0});
+        if (history.empty()) {
+          continue;
+        }
+        // Derive a short sweep only from actual returns of this live track,
+        // retaining the direction through a near-zero-speed reversal. Keep
+        // observations in odom until applying this request's map correction.
+        Eigen::Vector2d extent = Eigen::Vector2d::Zero();
+        Eigen::Vector2d recent = Eigen::Vector2d::Zero();
+        double peak = velocity.norm();
+        const Eigen::Vector2d latest = center - target.age * velocity;
+        const double observed_at = state.sample_stamp - field_age - target.age;
+        double newer = observed_at;
+        bool continuous = true;
+        for (auto it = history.rbegin(); it != history.rend(); ++it) {
+          const double stamp = rclcpp::Time((*it)->header.stamp).seconds();
+          if (newer - stamp > 0.30) {
+            break;
+          }
+          for (const auto & previous : (*it)->obstacles) {
+            if (previous.id != target.id || previous.age != 0.0 || previous.confidence < 0.5) {
+              continue;
+            }
+            const Eigen::Vector2d delta = Eigen::Vector2d(previous.x, previous.y) - latest;
+            const double speed = std::hypot(previous.vx, previous.vy);
+            if (delta.allFinite() && speed <= 3.51 && delta.norm() <= 3.51 *
+              std::max(0.0, state.sample_stamp - field_age - target.age - stamp) + 0.16)
+            {
+              // The longest sweep may predate a reversal. Confirm the
+              // departure direction from recent, consecutive returns.
+              const double elapsed = observed_at - stamp;
+              continuous = continuous && newer - stamp <= 0.115;
+              if (continuous && elapsed >= 0.12 && elapsed <= 0.28) {
+                recent = -delta;
+              }
+              newer = stamp;
+              if (delta.squaredNorm() > extent.squaredNorm()) {
+                extent = delta;
+              }
+              peak = std::max(peak, speed);
+            }
+            break;
+          }
+        }
+        if (extent.norm() > 0.35 && peak > 0.65) {
+          request.observed_motion.push_back({
+            map_from_odom * latest, map_from_odom.linear() * extent.normalized(),
+            extent.norm(), peak, target.radius, target.confidence,
+            request.velocity_field.targets.size() - 1, map_from_odom.linear() * recent});
+        }
       }
     }
   }
@@ -904,18 +1031,26 @@ void MincoPlanner::tick()
     } else if (goal_epoch_ != versions.goal_epoch || path_version_ != versions.path_version) {
       return;
     }
+    if (result.success && result.detour_seed && result.reference_conflict) {
+      passing_seed_ = result.local_path;
+      passing_stamp_ = state.sample_stamp;
+    }
+    if (result.observed_approach_offset != 0.0) {
+      approach_offset_ = result.observed_approach_offset;
+      approach_stamp_ = state.sample_stamp;
+    }
     last_result_ = result;
     last_snapshot_ms_ = (esdf_begin - snapshot_begin) * 1.0e3;
     last_esdf_ms_ = esdf_ms;
     last_esdf_reused_ = reuse_esdf;
-    has_result_ = true;
-    last_result_stamp_ = state.sample_stamp;
 
     if (result.success) {
       publishTrajectory(
         result.trajectory, versions, state.sample_stamp, result.terminal_speed,
         result.terminal_reason, map_from_odom);
-      if (use_warm_start_) {
+      if (result.reference_conflict || result.detour_seed) {
+        has_warm_start_ = false;
+      } else if (use_warm_start_) {
         const int pieces = result.trajectory.pieceCount();
         warm_inner_points_.clear();
         warm_durations_ = result.trajectory.durations();
@@ -975,6 +1110,21 @@ void MincoPlanner::publishDiagnostics()
     add_number("planning_time_ms", last_result_.total_time_ms);
     add_number("velocity_field_targets", static_cast<double>(last_moving_targets_));
     add_number("velocity_field_age_s", last_field_age_);
+    add_number("reference_conflict", last_result_.reference_conflict);
+    add_number("passing_seed", last_result_.detour_seed);
+    add_number("observed_approach_offset", last_result_.observed_approach_offset);
+    add_number("min_reference_weight", minco_config_.w_reference * last_result_.min_reference_scale);
+    add_number("terminal_speed", last_result_.terminal_speed);
+    if (adaptive_avoidance_ && !last_result_.local_path.empty()) {
+      add_number("road_space", yastar_.roadSpace(map_frame_) ? 1.0 : 0.0);
+      const auto & path = last_result_.local_path;
+      auto it = std::find_if(path.begin(), path.end(), [&](const auto & point) {
+          return (point - path.front()).squaredNorm() >= 1.2 * 1.2;
+        });
+      const auto & aim = it != path.end() ? *it : path.back();
+      add_number("seed_x", aim.x());
+      add_number("seed_y", aim.y());
+    }
     add_number("costmap_snapshot_ms", last_snapshot_ms_);
     add_number("esdf_build_ms", last_esdf_ms_);
     add_text("esdf_reused", last_esdf_reused_ ? "true" : "false");

@@ -65,6 +65,26 @@ def test_lag_brake_and_grid_sweep():
     assert wall_clearance(grid, P, np.array([[[0., 0.], [.2, 0.]]]))[0] == 0.
 
 
+def test_return_from_sidestep_checks_wall_before_releasing_command():
+    # A distant receding track leaves the requested direction clear, but
+    # the current lateral velocity still carries the chassis into the wall.
+    cells = np.zeros((100, 100))
+    cells[65:, :] = 1
+    grid = FloorMap(cells, .05, [-2.5, -2.5])
+    velocity = np.array([.15, 1.45])
+    request = np.array([2.4, 0.])
+    guard = PredictiveGuard()
+    out, info = guard.choose(request, P, [car(-2., -1., -1.)], grid, 0.,
+                             velocity, velocity, scan_stamp=0.)
+    assert info['gap'] > 0. and info['brake_gap'] > 0.
+    assert not np.array_equal(out, request)
+    paths, stop, _ = travel(np.array([request, out]), velocity, guard.delay, guard.brake,
+                            guard.reaction, velocity, guard.accel)
+    margin = guard.clearance + grid.resolution*(math.sqrt(.5) + .25)
+    room = np.minimum(wall_clearance(grid, P, stop), wall_clearance(grid, P, paths[:, :7]))
+    assert room[0] < margin <= room[1]
+
+
 def test_mpc_index_timing_and_bad_reference_fallback():
     points = np.arange(31)[:, None]*.02*V
     nominal = TIMES[:, None]*V
@@ -341,3 +361,348 @@ def test_diagnostics_have_input_sizes_and_finite_stage_times():
     assert (info['nearby'], info['blind'], info['rollouts'], info['trajectory_points']) == (2, 1, 60, 31)
     for field in ('rollout_ms', 'predict_ms', 'sweep_ms', 'static_ms', 'preference_ms', 'parking_ms'):
         assert math.isfinite(info[field]) and info[field] >= 0.
+
+
+def test_supervisor_accepts_only_fresh_trajectories_for_the_active_route():
+    pytest.importorskip('rclpy')
+    from cloud_avoidance import CloudAvoidance
+    from nav_msgs.msg import Path as Plan
+    from geometry_msgs.msg import PoseStamped
+    from srm27_minco_interfaces.msg import MincoPathRequest, MincoTrajectory
+    node = object.__new__(CloudAvoidance)
+    node.guard, node.planes, node.output = PredictiveGuard(), [], Mock()
+    node.trusted, node.committed, node.epoch = True, False, 0
+    node.floor = None
+    node.reset()
+    node.position = P
+    plan = Plan()
+    plan.header.stamp.sec, plan.header.frame_id = 1, 'odom'
+    pose = PoseStamped()
+    pose.pose.position.x = 2.
+    plan.poses.extend([PoseStamped(), pose])
+    node.on_plan(plan)
+    node.pose_stamp = 4.
+    request = MincoPathRequest(path_version=123, goal_epoch=2, path=plan)
+
+    def trajectory():
+        msg = MincoTrajectory(path_version=123, goal_epoch=2)
+        msg.header.stamp.sec, msg.header.frame_id = 4, 'odom'
+        msg.valid_until.sec = 5
+        msg.duration = 1.
+        msg.t = [0., .5, 1.]
+        msg.x, msg.y = [0., 1.5, 2.], [0., 0., 0.]
+        msg.vx, msg.vy = [4., 2., 0.], [0., 0., 0.]
+        msg.terminal_reason = 'global_goal'
+        msg.terminal_is_global_goal = msg.terminal_requires_stop = True
+        return msg
+
+    node.on_trajectory(trajectory())
+    assert node.active_trajectory(4.) is None
+    node.on_request(request)
+    node.on_trajectory(trajectory())
+    assert node.goal_odom(4.) is None
+    for now in (3.96, 4.26):
+        assert node.active_trajectory(now) is None
+    np.testing.assert_array_equal(node.active_trajectory(4.1)[2][-1], [2., 0.])
+    msg = trajectory()
+    msg.terminal_reason = 'planning_horizon'
+    msg.terminal_is_global_goal = msg.terminal_requires_stop = False
+    msg.terminal_speed = 1.
+    msg.vx[-1] = 1.
+    node.on_trajectory(msg)
+    np.testing.assert_array_equal(node.active_trajectory(4.)[2][-1], [2., 0.])
+    node.on_trajectory(trajectory())
+    # Stale samples and other action sessions must neither steer nor
+    # erase a valid trajectory. Changing the request invalidates it immediately.
+    for key in ('path_version', 'goal_epoch'):
+        msg = trajectory()
+        setattr(msg, key, 77)
+        msg.x = [0., 1.]
+        node.on_trajectory(msg)
+        np.testing.assert_array_equal(node.active_trajectory(4.)[2][-1], [2., 0.])
+        setattr(request, key, 77)
+        node.on_request(request)
+        node.on_trajectory(trajectory())
+        assert node.active_trajectory(4.) is None
+        setattr(request, key, getattr(trajectory(), key))
+        node.on_request(request)
+        node.on_trajectory(trajectory())
+    msg = trajectory()
+    msg.header.stamp.sec, msg.header.stamp.nanosec = 3, 900000000
+    msg.x = [0., 1.]
+    node.on_trajectory(msg)
+    node.on_request(request)
+    np.testing.assert_array_equal(node.active_trajectory(4.)[2][-1], [2., 0.])
+    msg = trajectory()
+    msg.valid_until.sec, msg.valid_until.nanosec = 4, 100000000
+    node.on_trajectory(msg)
+    assert node.active_trajectory(4.12) is None
+    for k, v in (('terminal_is_global_goal', False), ('terminal_requires_stop', False),
+                 ('x', []), ('y', [0.]), ('x', [0., math.nan, 2.]),
+                 ('x', [1., 1.5, 2.]), ('x', [0., 5., 2.]),
+                 ('vx', []), ('vy', [0., math.inf, 0.]), ('vx', [3., 1., .5]),
+                 ('terminal_speed', .5), ('duration', 3.), ('t', [.1, .5, 1.]),
+                 ('t', [0., 0., 1.]), ('t', [0., math.nan, 1.]),
+                 ('terminal_reason', 'blocked'), ('terminal_reason', 'map_boundary')):
+        node.on_trajectory(trajectory())
+        msg = trajectory()
+        setattr(msg, k, v)
+        node.on_trajectory(msg)
+        assert node.active_trajectory(4.) is None
+    msg = trajectory()
+    msg.header.frame_id = 'map'
+    node.on_trajectory(msg)
+    assert node.active_trajectory(4.) is None
+    node.on_trajectory(trajectory())
+    plan.header.stamp.sec = 5
+    node.on_plan(plan)
+    node.on_request(request)
+    assert node.active_trajectory(4.) is None
+    node.on_trajectory(trajectory())
+    assert node.active_trajectory(4.) is None
+    plan.header.stamp.sec = 3
+    node.on_plan(plan)
+    for key in ('under_beam', 'committed'):
+        node.on_request(request)
+        node.on_trajectory(trajectory())
+        assert node.active_trajectory(4.) is not None
+        node.on_passage(SimpleNamespace(under_beam=key == 'under_beam', committed=key == 'committed'))
+        node.on_trajectory(trajectory())
+        assert node.active_trajectory(4.) is None
+        node.on_passage(SimpleNamespace(under_beam=False, committed=False))
+        assert node.active_trajectory(4.) is None
+    node.on_request(request)
+    node.on_trajectory(trajectory())
+    node.on_state(SimpleNamespace(data='pose_trusted=false;tf_frozen=true'))
+    assert node.active_trajectory(4.) is None
+    node.on_trajectory(trajectory())
+    node.on_state(SimpleNamespace(data='pose_trusted=true;tf_frozen=false'))
+    assert node.active_trajectory(4.) is None
+
+
+def test_emergency_stop_alternative_cannot_transfer_risk_to_another_track():
+    from predictive_guard import _STOP, safer_stops
+    times = TIMES[:17]
+    paths = np.zeros((_STOP + 1, len(times), 2))
+    # The first car will reach the initially stationary robot. A short
+    # lateral move away from its path would decrease the predicted overlap.
+    paths[0, :, 1] = np.minimum(.25, times)
+    measured = np.array([[1.1, 0.], [0., 1.04]])
+    radii = np.full((len(times), 2), .85)
+    confidence = np.ones(2)
+
+    def safer(vy, blind):
+        future = measured + times[:, None, None]*np.array([[-1., 0.], [0., vy]])
+        return safer_stops(paths, future, radii, measured, np.array([False, blind]), confidence, .433)
+
+    assert safer(1., False)[0]
+    assert not safer(1., False)[_STOP]
+    assert not safer(0., False).any()
+    # The other target is apparently receding. Its last observation still
+    # forbids this manoeuvre if it has vanished from the latest scan.
+    assert not safer(1., True).any()
+
+
+def test_arena_stopped_robot_escapes_only_with_upstream_motion_and_confirmed_track():
+    guard = PredictiveGuard(arena=True)
+    inbound = car(1.1, vx=-1.)
+    out, info = guard.choose(V, P, [inbound], GRID, 0., P, P, scan_stamp=0.)
+    assert info['reason'] == 'emergency' and info['extra_escape'] > 0
+    assert 0. < np.linalg.norm(out) <= np.linalg.norm(V)
+    out, info = guard.choose(P, P, [inbound], GRID, .02, P, out, scan_stamp=0.)
+    np.testing.assert_array_equal(out, P)
+    assert info['reason'] == 'upstream'
+    assert guard.side == guard.target == 0
+    for tr in (car(1.1, vx=-1., hits=3), car(1.1, vx=-1., stamp=-.05)):
+        _, info = guard.choose(V, P, [tr], GRID, .04, P, P, scan_stamp=0.)
+        assert 'extra_escape' not in info
+
+
+def test_split_power_turn_integrates_real_drive_limit_and_queued_velocity():
+    # Along the line (2,0) -> (0,2), power changes sign at (1,1).
+    # A reverse from +2 to -2 brakes for .4s then drives for .2s.
+    targets = np.array([[-2., 0.], [0., 2.], [2., 0.], [0., 0.]])
+    path, stopping, end = travel(targets, V, .05, 5., previous=V, accel=10., split_power=True)
+    np.testing.assert_allclose(path[0, 13], [.30, 0.], atol=1.e-12)
+    np.testing.assert_allclose(path[0, 17], [-.10, 0.], atol=1.e-12)
+    np.testing.assert_allclose(stopping[0, -1], [.50, 0.], atol=1.e-12)
+    np.testing.assert_allclose(end[0], .45)
+    switched = math.sqrt(2.) / 5.
+    expected = (np.array([.10, 0.]) + np.array([1.5, .5])*switched
+                + np.array([.5, 1.5])*.5*switched + np.array([0., 2.])*(.60-1.5*switched))
+    np.testing.assert_allclose(path[1, 13], expected)
+    np.testing.assert_allclose(path[2, :, 0], 2.*TIMES)
+    np.testing.assert_allclose(path[3, -1], [.50, 0.])
+    # The queued command can switch power before the new one is applied.
+    queued, _, _ = travel(targets, np.array([.25, 0.]), .15, 5.,
+                          previous=-V, accel=10., split_power=True)
+    np.testing.assert_allclose(queued[:, 3, 0], .25*.025 - .05)
+
+
+def test_serialized_request_only_refreshes_an_identical_valid_route():
+    pytest.importorskip('rclpy')
+    from cloud_avoidance import CloudAvoidance
+    from geometry_msgs.msg import PoseStamped
+    from rclpy.serialization import serialize_message
+    from srm27_minco_interfaces.msg import MincoPathRequest
+
+    node = object.__new__(CloudAvoidance)
+    node.guard, node.planes, node.output = PredictiveGuard(arena=True), [], Mock()
+    node.trusted, node.committed, node.epoch = True, False, 0
+    node.reset()
+    node.position, node.pose_stamp = P, 4.
+    msg = MincoPathRequest(path_version=123, goal_epoch=2)
+    msg.path.header.frame_id = 'odom'
+    msg.path.header.stamp.sec = 4
+    msg.path.poses = [PoseStamped(), PoseStamped()]
+    msg.path.poses[-1].pose.position.x = 3.
+    original = serialize_message(msg)
+    node.on_request_bytes(original)
+    route = node.route
+    assert route is not None
+    node.pose_stamp = 4.2
+    node.on_request_bytes(original)
+    assert node.route is route and node.route_stamp == 4.2
+    msg.path.header.stamp.sec = 3
+    node.pose_stamp = 4.4
+    node.on_request_bytes(serialize_message(msg))
+    assert node.route is route and node.route_stamp == 4.2
+    msg.path.header.stamp.sec = 4
+    msg.path.poses[-1].pose.position.y = 1.
+    node.on_request_bytes(serialize_message(msg))
+    assert node.route is None and node.request_bytes is None
+    node.on_request_bytes(original)
+    assert node.route is not None and node.request_bytes == original
+    node.trusted = False
+    node.on_request_bytes(original)
+    assert node.request_bytes is None and node.request is None
+    node.trusted = True
+    node.on_request_bytes(original)
+    node.reset()
+    assert node.request_bytes is None and node.route is None
+
+
+def test_minco_supervision_preserves_a_safe_mpc_command():
+    g = PredictiveGuard(arena=True, supervise=True)
+    lateral = car(1.7, 1.4, vx=1.0)
+    output, info = g.choose(V, P, [lateral], GRID, 0., V, V, scan_stamp=0.)
+    np.testing.assert_array_equal(output, V)
+    assert info['reason'] == 'clear' and info['rollouts'] == 11
+    assert info['selected_gap'] >= 0.0
+    assert not info.get("emergency_escape") and info["selected_index"] == 0
+
+
+def test_minco_supervision_brakes_before_attempting_emergency_steering():
+    g = PredictiveGuard(arena=True, supervise=True)
+    output, info = pick(car(1.94, 0., vx=0.), guard=g)
+    assert 0. <= output[0] < V[0] and output[1] == 0.
+    assert info['reason'] in ('brake', 'yield')
+    assert info['rollouts'] == 11 and info['selected_gap'] >= 0.
+    output, info = pick(car(.74, .04, vx=-1.), cmd=P, guard=g)
+    np.testing.assert_array_equal(output, P)
+    assert info['reason'] == 'upstream'
+
+
+def test_minco_supervision_expands_only_when_all_straight_rollouts_fail():
+    g = PredictiveGuard(arena=True, supervise=True)
+    _, info = pick(car(1.10, .04, vx=-1.35), guard=g)
+    assert info.get('emergency_escape')
+    assert info['rollouts'] == 74
+    assert info['reason'] in ('emergency', 'sidestep')
+
+
+def test_aligned_prefix_requires_consistent_fresh_predictions_and_keeps_drive_delay():
+    from predictive_guard import planned_prefix
+    nominal = TIMES[:, None] * V
+    t = np.arange(51) * .02
+    points = np.stack((2*t, -np.maximum(t-.25, 0.)**2), axis=1)
+    ref = reference(points[:31], 0., 0., P, .02, nominal)
+    aligned = planned_prefix(nominal, ref, (0., t, points), P, 16)
+    np.testing.assert_array_equal(aligned[:7], nominal[:7])
+    assert aligned[16, 1] < -.28
+    assert planned_prefix(nominal, None, (0., t, points), P, 16) is None
+    for plan in (None, (.17, t, points), (0., t[:25], points[:25]),
+                 (0., t, points+.4), (0., t, points*np.array([.5, 1.]))):
+        assert planned_prefix(nominal, ref, plan, P, 16) is None
+
+
+def test_aligned_prefix_preserves_braking_and_falls_back_when_blind():
+    g = PredictiveGuard(arena=True, supervise=True)
+    t = np.arange(51) * .02
+    points = np.stack((2.*t, -np.maximum(t-.25, 0.)**2), axis=1)
+    g.predict(points[:31], 0.)
+    for obj, stamp in ((car(1.55), 0.), (car(1.8, vx=-.7, stamp=-.1), 0.)):
+        output, info = g.choose(V, P, [obj], GRID, 0., V, V, scan_stamp=stamp,
+                                trajectory=(0., t, points))
+        assert output[0] < V[0]
+        if obj.stamp != stamp:
+            assert not info.get('aligned', False)
+
+
+def test_unrelated_blind_track_does_not_replace_a_confirmed_bend_by_a_straight_line():
+    g = PredictiveGuard(arena=True, supervise=True)
+    t = np.arange(51) * .02
+    points = np.stack((2.*t, -np.maximum(t-.25, 0.)**2), axis=1)
+    g.predict(points[:31], 0.)
+    distant = car(0., 4.5, vx=.1, stamp=-.10)
+    g.observe([distant])
+    output, info = g.choose(V, P, [distant], GRID, 0., V, V, scan_stamp=0.,
+                            trajectory=(0., t, points))
+    assert info['blind'] == 1 and info['aligned']
+    np.testing.assert_array_equal(output, V)
+
+
+def test_supervision_can_escape_a_pinched_lane_without_a_full_speed_reversal():
+    for side in (-1., 1.):
+        g = PredictiveGuard(arena=True, supervise=True)
+        out, info = pick(car(.95, .6 * side, vx=-1.), vel=P, guard=g)
+        assert info['emergency_escape'] and info['stop_gap'] < 0. <= info['selected_gap']
+        assert out[0] < 0. and side * out[1] < 0.
+        assert 0. < np.linalg.norm(out) < .6 * np.linalg.norm(V)
+
+
+def test_reduced_speeds_follow_real_bend_after_independent_drive_dynamics():
+    from predictive_guard import _RINGS, _STOP, planned_prefix, slowed_prefixes
+    paths, braking, _ = travel(_RINGS[:_STOP+1] * 2., V, .05, 4.949, previous=V, split_power=True)
+    original, brake_copy = paths.copy(), braking.copy()
+    points = np.stack((2.*TIMES, -np.maximum(TIMES-.30, 0.)**2), axis=1)
+    prefix = planned_prefix(paths[0], points[:13], (0., TIMES, points), P, 16)
+    aligned = slowed_prefixes(paths, prefix, 16)
+    assert len(aligned) == _STOP
+    np.testing.assert_array_equal(aligned[:, :7], original[:_STOP, :7])
+    np.testing.assert_array_equal(paths, original)
+    np.testing.assert_array_equal(braking, brake_copy)
+    np.testing.assert_array_equal(aligned[0], prefix)
+    np.testing.assert_allclose(aligned[5, 16] - aligned[5, 6], points[11] - points[6])
+    assert np.all(np.diff(aligned[:, 16, 1]) > 0.)
+
+
+def test_emergency_reuses_only_the_current_obstacle_prediction():
+    guard = PredictiveGuard(arena=True, supervise=True)
+    with patch.object(guard, 'obstacles', wraps=guard.obstacles) as predict:
+        for step in range(2):
+            obj = car(1.10, .04, vx=-1.35, stamp=.05*step)
+            _, info = pick(obj, guard=guard, now=.05*step, scan=.05*step)
+            assert info['emergency_escape']
+            assert predict.call_count == step + 1
+
+
+def test_emergency_screen_cannot_erase_veto_on_aligned_bend():
+    import predictive_guard as module
+    guard = PredictiveGuard(arena=True, supervise=True)
+    points = TIMES[:, None] * V
+    guard.predict(np.arange(31)[:, None] * .02 * V, 0.)
+    sweep = module.sweep_paths
+
+    def blocked_on_bend(*args):
+        risk, short, braking, full_stop, closest, ttc = sweep(*args)
+        if args[-1] is not None:
+            risk[:, 14] = -.5
+        return risk, short, braking, full_stop, closest, ttc
+
+    with patch.object(module, 'sweep_paths', side_effect=blocked_on_bend):
+        out, info = guard.choose(V, P, [car(4.)], GRID, 0., V, V, scan_stamp=0.,
+                                 trajectory=(0., TIMES, points))
+    assert info['emergency_escape'] and info['aligned']
+    assert info['selected_index'] > module._STOP
+    assert out[1] != 0.
