@@ -1,0 +1,9 @@
+case,ms,qp_status,owner,reason,planning
+uc-classic-c,54855,4,stop,"MPC solve failed: qpOASES failed, returnValue=36","MPC solve failed: qpOASES failed, returnValue=36"
+uc-patrol-a,68944,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"
+uc-patrol-b,189132,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"
+uc-patrol-c,51820,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"
+uc-stop_go-c,46776,4,stop,"MPC solve failed: qpOASES failed, returnValue=36","MPC solve failed: qpOASES failed, returnValue=36"
+uc-wander-b,89164,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"
+empty-807,38926,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"
+empty-807-late,41996,2,stop,"MPC solve failed: qpOASES failed, returnValue=37","MPC solve failed: qpOASES failed, returnValue=37"

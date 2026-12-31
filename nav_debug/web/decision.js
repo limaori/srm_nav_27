@@ -62,15 +62,27 @@ function passagePhaseName(phase) {
     const pose = sample('truth');
     const redUl = sim && v.tree === 'rmul_2027' && v.robot_id === 7;
     const arena = setup?.world;
-    const traffic = d.mode === 'sim' && setup?.mode === 'sim' && setup.dynamic_obstacles &&
+    const paired = d.mode === 'sim' && setup?.mode === 'sim' &&
+      (setup.dynamic_obstacles || v.tree === 'test_rmul_avoidance') &&
       setup.map === arena && ['rmul_2027', 'rmuc_2027'].includes(arena);
-    $('dcField').hidden = !(pose && (redUl || traffic));
+    $('dcField').hidden = !(pose && (redUl || paired));
     if ($('dcField').hidden) return;
     // Both maps and all ground-truth markers use the same 30 px/m projection.
-    const uc = traffic && arena === 'rmuc_2027';
+    const uc = paired && arena === 'rmuc_2027';
     $('dcFieldTitle').textContent = (uc ? 'UC' : 'UL') + ' 仿真轨迹';
-    $('dcArena').setAttribute('viewBox', uc ? '-15 -237 870 510' : '0 0 378 258');
+    // Zoom the SVG viewport, keeping all paths, stamps and marker sizes in
+    // map coordinates. Keep the same aspect ratio so the timeline stays put.
+    const view = uc ? [-15, -237, 870, 510] : [0, 0, 378, 258];
+    if ($('dcCloseUp').checked) {
+      const w = 210, h = w * view[3] / view[2];  // seven metres across
+      const x = Math.max(view[0], Math.min(30 * pose[1] - w / 2, view[0] + view[2] - w));
+      const y = Math.max(view[1], Math.min(258 - 30 * pose[2] - h / 2, view[1] + view[3] - h));
+      $('dcArena').setAttribute('viewBox', [x, y, w, h].join(' '));
+    } else {
+      $('dcArena').setAttribute('viewBox', view.join(' '));
+    }
     $('dcUlZones').style.display = redUl && !uc ? '' : 'none';
+    $('dcZoneLabels').style.display = $('dcCloseUp').checked ? 'none' : '';
     const carpet = uc ? [0, -222, 840, 480] : [9, 9, 360, 240];
     ['x', 'y', 'width', 'height'].forEach((name, i) => $('dcCarpet').setAttribute(name, carpet[i]));
     renderFloor();
@@ -94,7 +106,7 @@ function passagePhaseName(phase) {
       const host = $('dcContacts');
       host.hidden = !d.ulCars?.length && !warning;
       host.innerHTML = (warning ? '<small>五车数据不全 · ' + esc(warning[2]) + '</small>' : '') +
-        (d.ulCars?.length ? '<small>灰点为动态车 · 记录到 ' + contacts.length + ' 段接触</small>' : '') +
+        (d.ulCars?.length ? '<small>灰点为障碍车，接触时变红 · 共 ' + contacts.length + ' 段接触</small>' : '') +
         contacts.map(([ms, , note]) => '<button data-ms="' + Number(ms) + '" title="' + esc(note) +
           '">' + fmt(ms / 1000, 2) + ' s · ' + esc(String(note).split(' · ')[0]) + '</button>').join('');
     }
@@ -504,6 +516,7 @@ function passagePhaseName(phase) {
     render(true);
   };
   $('dcActive').onchange = renderDecision;
+  $('dcCloseUp').onchange = renderDecision;
   $('dcRaw').ontoggle = renderDecision;
   all('[data-league]').forEach(el => el.onclick = () => selectLeague(el.dataset.league));
   selectLeague('ul');

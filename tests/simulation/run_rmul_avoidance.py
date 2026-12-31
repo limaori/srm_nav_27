@@ -24,12 +24,14 @@ from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
 from arena_geometry import circuit, rmuc_circuit
-from rmul_avoidance_report import evaluate, mobility_summary, scene_description
+from rmul_avoidance_report import (
+    evaluate, forbidden_samples, mobility_summary, rmul_forbidden_zones, scene_description,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check_simulation():
+def check_simulation(*, clear=False):
     with urlopen('http://127.0.0.1:8765/api/launch/status', timeout=5) as request:
         status = json.load(request)
     config = status.get('config', {})
@@ -37,13 +39,14 @@ def check_simulation():
     if world not in ('rmul_2027', 'rmuc_2027'):
         raise RuntimeError('Select an RMUL or RMUC 2027 simulation')
     expected = dict(mode='sim', task='navigation', map=world, world=world,
-                    robot_model='dongshao', dongshao_mode='normal', dynamic_obstacles=True,
+                    robot_model='dongshao', dongshao_mode='normal', dynamic_obstacles=not clear,
                     rviz=True, gazebo_gui=False, behavior=True, behavior_tree='test_rmul_avoidance',
                     localization_mode='lio', localization_frontend='zlio', backend_enabled=True,
                     localization_backend='zloc_backend', backend_optimization='prior',
                     planner_frontend='yastar', planner_backend='minimum_snap', controller='minco_mpc')
     if status.get('state') != 'running' or any(config.get(k) != v for k, v in expected.items()):
-        raise RuntimeError('Start 2027 dynamic avoidance in the debug console with RViz only')
+        traffic = 'without cars' if clear else 'with five cars'
+        raise RuntimeError(f'Start 2027 avoidance {traffic} in the debug console with RViz only')
     return config
 
 
@@ -213,17 +216,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('--seed', type=int, required=True)
+    parser.add_argument('--clear', action='store_true',
+                        help='run the same course on a simulation launched without obstacle cars')
     args = parser.parse_args()
-    config = check_simulation()
+    config = check_simulation(clear=args.clear)
+    route = dict(seed=args.seed, passage_model=scene_description(config['world'])['passage_model'])
     if config['world'] == 'rmuc_2027':
         points, required = rmuc_circuit(args.seed)
     else:
-        points, required = circuit(args.seed), ['north', 'south']
+        points, required = circuit(args.seed), ['north']
+        route['forbidden_zones'] = rmul_forbidden_zones()
+        if forbidden_samples(points, route['forbidden_zones']):
+            raise ValueError('RMUL circuit requests a point inside a forbidden zone')
+    route.update(points=points, required_tunnels=required)
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / 'config.json').write_text(json.dumps(config, indent=2))
-    (args.output / 'route.json').write_text(json.dumps(dict(
-        seed=args.seed, points=points, required_tunnels=required,
-        passage_model=scene_description(config['world'])['passage_model'])))
+    (args.output / 'route.json').write_text(json.dumps(route))
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     with (args.output / 'obs.jsonl').open('w', buffering=1) as stream:
         node = Circuit(stream)
@@ -235,14 +243,15 @@ def main():
             for point in points:
                 if not node.navigate(*point):
                     break
-            # Each car flushes every 25 samples at 50 Hz of simulation time.
-            # One wall second can be shorter than that on a busy simulator.
+            # Let the simulation clock and final truth samples pass the action result.
+            # Each car also flushes every 25 samples at 50 Hz of simulation time.
             flush_after = node.now() + .55
             if not node.wait(12., lambda: node.now() >= flush_after):
-                raise RuntimeError('Simulation did not advance enough to flush obstacle telemetry')
-            for i in range(1, 6):
-                name = f'random_obstacle_legacy_{i}.csv'
-                shutil.copyfile(ROOT / '.sim_run/obstacles' / name, args.output / name)
+                raise RuntimeError('Simulation did not advance enough to flush telemetry')
+            if not args.clear:
+                for i in range(1, 6):
+                    name = f'random_obstacle_legacy_{i}.csv'
+                    shutil.copyfile(ROOT / '.sim_run/obstacles' / name, args.output / name)
         finally:
             node.destroy_node()
             rclpy.shutdown()

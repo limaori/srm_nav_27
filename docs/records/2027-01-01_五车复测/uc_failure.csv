@@ -1,0 +1,3 @@
+case,recording,goal,car,goal_s,first_hit_s,end_s,hit_record_ms,result_record_ms,closest_m,matched,hit_s,max_loc_error_m,distance_to_target_m,plan_offset_m,guard_n,guard_emergency,guard_active,guard_adjusted,guard_zero,planner_n,planner_success,mpc_n,mpc_protection,yastar_no_free_start,status
+uc-wander-a,20270101-045420-0a73,11,5,46.414,48.642,49.972,96891,101148,0.592,54,1.22,0.1386,2.0498,0.0,526,261,510,479,168,7,7,7,2,2,6
+uc-wander-b,20270101-050427-aec0,11,5,55.014,58.042,59.456,128191,133959,0.574,52,1.36,0.0276,2.3772,0.0,780,433,766,609,137,8,8,9,0,2,6

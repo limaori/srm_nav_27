@@ -200,6 +200,71 @@ def test_rmuc_random_circuits_cover_six_tunnels_and_both_directions():
     assert len(coverage) == 12
 
 
+def test_rmul_red_circuits_keep_both_directions_clear_of_enemy_supply():
+    from arena_geometry import circuit
+    from rmul_avoidance_report import forbidden_samples, rmul_forbidden_zones
+    zones = rmul_forbidden_zones()
+    grid = field()
+    # Both historical goal positions and every cell in the 40 cm recovery
+    # window fell inside the painted enemy supply zone.
+    for point in [(10.86, 1.09), (11.12, .96)]:
+        square = np.array(point) + np.array(list(itertools.product([-.4, .4], repeat=2)))
+        assert forbidden_samples(square, zones) == 4
+    assert circuit(604)[4] == (10.86, 3.28)
+    assert circuit(606)[3] == (11.12, 3.05)
+    starts = set()
+    for seed in range(600, 800):
+        points = np.asarray(circuit(seed))
+        assert points.shape == (9, 2) and tuple(points[-1]) == (1.425, 7.225)
+        assert grid.clearance(points).min() >= .4
+        assert not forbidden_samples(points, zones)
+        assert np.all((points[:, 0] < 9.4) | (points[:, 1] > 2.7))
+        starts.add(points[0, 1] > 6.)
+    assert len(starts) == 2
+
+
+def test_forbidden_samples_count_polygon_edges_and_overlap_once():
+    from rmul_avoidance_report import forbidden_samples
+    polygons = {'a': [[0, 0], [2, 0], [2, 2]], 'b': [[1, 0], [2, 0], [2, 1]]}
+    assert forbidden_samples([[0, 0], [1, 0], [1, 1], [1.75, .5], [2, 1.5]], polygons) == 5
+    assert forbidden_samples([[-1, 0], [.5, .6], [2.1, 1], [3, 3]], polygons) == 0
+
+
+def test_empty_circuit_still_checks_passage_and_no_go_and_preserves_old_rules(tmp_path):
+    import json
+    from rmul_avoidance_report import evaluate
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps(dict(world='rmul_2027', dynamic_obstacles=False)))
+    route = tmp_path / 'route.json'
+    points = [[5.05, 7.76]]
+    zones = {'enemy_supply_zone': [[10., 0.], [12., 0.], [12., 2.], [10., 2.]]}
+    data = dict(points=points, required_tunnels=['north'], forbidden_zones=zones)
+    route.write_text(json.dumps(data))
+    rows = [['goal', 0., *points[0]]]
+    rows += [['gt', i / 10., 2.55 + i / 4., 7.76, 0., 2.5, 0., 0., 0.] for i in range(11)]
+    rows.append(['result', 1., 4])
+    (tmp_path / 'obs.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    result = evaluate(tmp_path)
+    assert result['complete'] and result['forbidden_samples'] == 0
+    assert result['tunnels'] == ['north'] and result['arrived'] == 1
+    assert result['field'] is None and result['matched'] is None and result['events'] == []
+    zones['extra'] = [[3., 7.], [4., 7.], [4., 8.], [3., 8.]]
+    route.write_text(json.dumps(data))
+    blocked = evaluate(tmp_path)
+    assert not blocked['complete'] and blocked['forbidden_samples'] == 4
+    route.write_text(json.dumps(dict(points=points, required_tunnels=['north', 'south'])))
+    legacy = evaluate(tmp_path)
+    assert not legacy['complete'] and legacy['required_tunnels'] == ['north', 'south']
+    stray = tmp_path / 'random_obstacle_legacy_1.csv'
+    stray.touch()
+    with pytest.raises(ValueError, match='Unexpected vehicle logs'):
+        evaluate(tmp_path)
+    stray.unlink()
+    config.write_text(json.dumps(dict(world='rmul_2027', dynamic_obstacles=True)))
+    with pytest.raises(OSError, match='random_obstacle_legacy_1.csv'):
+        evaluate(tmp_path)
+
+
 def test_frame_and_floor():
     grid = field()
     grid.set_transform(1.275, 4.425, -np.pi/2)

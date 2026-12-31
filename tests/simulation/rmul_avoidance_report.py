@@ -155,6 +155,39 @@ def scene_description(world):
     return yaml.safe_load(scene.read_text())
 
 
+def rmul_forbidden_zones():
+    """Snapshot the same red-team no-go areas that are painted on the launch map."""
+    root = Path(__file__).resolve().parents[2] / 'maps/rmul_2027'
+    path = root / 'simulation/semantic_map.yaml'
+    if not path.exists():
+        path = root / 'semantic_map.yaml'
+    zones = yaml.safe_load(path.read_text())['zones']
+    polygons = {z['code'].lower(): z['polygon'] for z in zones
+                if z['code'].lower() == 'enemy_supply_zone'
+                or z.get('type', '').strip().lower() == 'forbidden'}
+    if 'enemy_supply_zone' not in polygons:
+        raise ValueError('RMUL red circuit needs the enemy supply zone')
+    return polygons
+
+
+def forbidden_samples(xy, polygons):
+    """Count centre positions inside or on any forbidden polygon, in map metres."""
+    x, y = np.asarray(xy).T
+    blocked = np.zeros(len(x), dtype=bool)
+    for polygon in polygons.values():
+        inside = np.zeros_like(blocked)
+        for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            # Include the boundary, even on horizontal edges.
+            cross = (x - a[0]) * dy - (y - a[1]) * dx
+            dot = (x - a[0]) * (x - b[0]) + (y - a[1]) * (y - b[1])
+            blocked |= (abs(cross) < 1.e-9) & (dot <= 0.)
+            if dy:
+                inside ^= ((a[1] > y) != (b[1] > y)) & (x < a[0] + (y - a[1]) * dx / dy)
+        blocked |= inside
+    return int(blocked.sum())
+
+
 def rmuc_traversals(ego, lanes):
     """Report chronological crossings and directions from the physical track."""
     traversals = []
@@ -467,8 +500,13 @@ def evaluate(directory):
     start, end = goals[0][0], results[-1][0]
     ego = np.array(sorted(rows['gt']))
     ego = ego[(ego[:, 0] >= start) & (ego[:, 0] <= end)]
-    vehicles = [np.loadtxt(directory / f'random_obstacle_legacy_{i}.csv',
-                           delimiter=',', skiprows=1) for i in range(1, 6)]
+    # Only an explicitly recorded empty scenario can omit vehicle logs.
+    clear = config.get('dynamic_obstacles') is False
+    if clear and any(directory.glob('random_obstacle_*.csv')):
+        raise ValueError('Unexpected vehicle logs for an empty circuit')
+    vehicles = [] if clear else [
+        np.loadtxt(directory / f'random_obstacle_legacy_{i}.csv', delimiter=',', skiprows=1)
+        for i in range(1, 6)]
     for series in [ego, *vehicles]:
         within = series[(series[:, 0] >= start) & (series[:, 0] <= end)]
         if not len(within) or np.diff(np.r_[start, within[:, 0], end]).max() > .15:
@@ -477,11 +515,12 @@ def evaluate(directory):
     # after an odometry jump. Check the 0.4 m goal window with 5 cm slack.
     goal_results, max_error = goal_audit(ego, rows['plan'], goals, results)
     results = [(r['result_s'], 4 if r['arrived'] else 0) for r in goal_results]
-    matches, good, total = observations(rows, vehicles, start, end)
+    matches, good, total = ([], None, None) if clear else observations(rows, vehicles, start, end)
     events = [dict(car=i+1, **event) for i, car in enumerate(vehicles)
               for event in encounters(ego, car, matches[i], results)]
     # A traversal needs both ends of the narrow corridor, not just a mode request.
     directions = []
+    extra = {}
     if world == 'rmuc_2027':
         crossings = rmuc_traversals(ego, lanes)
         tunnels = [name for name, _ in crossings]
@@ -494,12 +533,22 @@ def evaluate(directory):
             for group in np.split(ids, np.where(np.diff(ids) > 1)[0]+1):
                 if len(group) and np.ptp(ego[group, 1]) > 2.25:
                     tunnels.append(name)
-        required = ['north', 'south']
+        # Historic circuits predate the enemy supply mask. Never reinterpret
+        # them as the new legal red-team circuit when rescoring old data.
+        if 'forbidden_zones' in route:
+            polygons = route['forbidden_zones']
+            if 'enemy_supply_zone' not in polygons or route.get('required_tunnels') != ['north']:
+                raise ValueError('Invalid RMUL red circuit constraints')
+            required = ['north']
+            extra['forbidden_samples'] = forbidden_samples(ego[:, 1:3], polygons)
+        else:
+            required = ['north', 'south']
     planned = len(route['points']) if 'points' in route else 9
     arrived = sum(r[1] == 4 for r in results)
     return dict(name=directory.name, duration_s=round(end-start, 2), world=world,
                 planned_goals=planned, required_tunnels=required,
-                complete=arrived == len(goals) == planned and set(required) <= set(tunnels),
+                complete=(arrived == len(goals) == planned and set(required) <= set(tunnels)
+                          and not extra.get('forbidden_samples')),
                 goals=len(goals), arrived=arrived, goal_results=goal_results,
                 max_goal_error_m=max_error,
                 tunnels=tunnels, tunnel_directions=directions, measured=total, matched=good,
@@ -507,9 +556,9 @@ def evaluate(directory):
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
                 localization=localization_audit(rows, start, end),
                 motion=motion_audit(rows, ego, world, lanes=lanes),
-                field=field_audit(rows, vehicles, start, end),
+                field=None if clear else field_audit(rows, vehicles, start, end),
                 mobility=mobility_audit(ego, vehicles, goals, results, spawn),
-                events=events)
+                events=events, **extra)
 
 
 def main():

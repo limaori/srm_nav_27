@@ -128,7 +128,11 @@
               </details>
             </section>
             <section class="panel" id="dcField" hidden>
-              <div class="head flex"><b id="dcFieldTitle">UL 仿真轨迹</b><span class="muted" id="dcPosition"></span></div>
+              <div class="head flex">
+                <b id="dcFieldTitle">UL 仿真轨迹</b>
+                <label title="跟随自车，放大查看会车和接触位置"><input type="checkbox" id="dcCloseUp"> 自车近景</label>
+                <span class="muted" id="dcPosition"></span>
+              </div>
               <svg id="dcArena" viewBox="0 0 378 258" role="img" aria-label="仿真赛场与车辆轨迹">
                 <rect id="dcCarpet" x="9" y="9" width="360" height="240" fill="#f5f8fb" stroke="#b1c3d3"/>
                 <image id="dcFloor" opacity=".48"/>
@@ -139,7 +143,7 @@
                     <rect x="76.5" y="14.7" width="75" height="21"/>
                     <rect x="226.5" y="222.3" width="75" height="21"/>
                   </g>
-                  <g font-size="12" text-anchor="middle" fill="#486178">
+                  <g id="dcZoneLabels" font-size="12" text-anchor="middle" fill="#486178">
                     <text x="46" y="56">补给区</text><text x="189" y="108">中央控制区</text>
                     <text x="114" y="30">己方洞</text><text x="264" y="237">对方洞</text>
                   </g>
@@ -157,7 +161,7 @@
               <div class="dc-map-key">
                 <span>全局前端</span><span>平滑规划</span><span>已走轨迹</span>
               </div>
-              <small>蓝点为仿真真值，数字为途经点，橙圈为终点。</small>
+              <small>蓝点为自车真值，棕色数字为途经点，橙圈为终点。</small>
               <div id="dcRoutePoints"></div>
               <div id="dcContacts" hidden></div>
             </section>

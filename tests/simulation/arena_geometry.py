@@ -2,12 +2,13 @@
 import math
 import random
 
-# Sample goals on the floor, retaining both tunnel approaches and a trip
-# through the central aisle. Do not park on stairs or in a tunnel.
+# RMUL red team. The east exit of the south tunnel leads directly into
+# enemy_supply_zone (x >= 9.80, y <= 2.30). Go around the east block and
+# visit its far side above the no-go zone. Keep the other eight goals intact.
 REGIONS = [
     (1.05, 1.92, 3.00, 3.53), (5.52, 5.92, 2.68, 3.14),
     (5.56, 5.95, 5.75, 6.38), (6.27, 6.95, .94, 1.16),
-    (10.64, 11.38, .95, 1.22), (10.68, 11.60, 5.79, 6.08),
+    (10.64, 11.38, 3.04, 3.52), (10.68, 11.60, 5.79, 6.08),
     (5.50, 5.95, 7.07, 7.53), (1.43, 2.02, 7.23, 7.53)
 ]
 

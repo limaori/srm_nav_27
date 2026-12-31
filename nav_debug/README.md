@@ -58,6 +58,8 @@ RMUL 和 RMUC 各有四套五车布局，车号按[配置表](../src/simulation/
 | 自由游走 | `wander` | 参考上一段方向选择新目标，优先向前或斜向穿行，狭窄处仍可能折返。 |
 | 随机启停 | `stop_go` | 每走 2–4 段停留 0.6–1.8 仿真秒，再选下一段方向。 |
 
+三种新车流都按自身位置判断受阻。驶向某个目标时，若 1 个仿真秒内没能向目标推进 10 cm，障碍车会跳过该点，按当前模式选择下一点。计划停车和暂停仿真期间不计时。碰撞仍由 Gazebo 处理，车身可能被短暂挤出活动区。经典模式保留旧行为。
+
 种子范围为 0–4294967291，留空使用服务端 `SRM27_OBSTACLE_SEED`，未设置时为 2700。后四辆依次加 1。相同种子可以复测相同的随机选择，接触和传感器时序仍会影响实际轨迹。调试台录制标题和启动信息保留车流与种子。仿真停止后，在决策测试台打开录制，快捷启动栏会填入该场车流和种子。修改下一场设置不会改变回放数据。在带有五车数据的回放中可以点击接触时间定位到现场。
 
 在「决策测试台」选择 test、`test_rmul_avoidance`，可以在「测试场地」切换 RMUL 2027 与 RMUC 2027，地图、世界和定位先验会一起切换。这棵树跳过比赛许可，保持自转，等待外部发点。仿真定位正常后，在已加载工作区环境的终端运行以下命令，可向当前仿真依次发送整圈目标。输出目录应尚不存在，末尾的 804 是导航路线种子，和障碍车种子独立。
@@ -74,7 +76,7 @@ python3 tests/simulation/check_rmul_minco_center.py --phase 18 --obstacle-profil
 ./scripts/bringup/start_sim_nav.sh -m rmul_2027 -w rmul_2027 --robot-model dongshao --no-gui --obstacle-profile patrol --obstacle-seed 3071
 ```
 
-**复查动态车**　带五车的 RMUL 和 RMUC 仿真在停止录制时对齐 Gazebo 轨迹。保持仿真运行到录制保存完毕。回放中灰点为动态车，接触时变红，点击接触时间可跳转。相同车辆相隔不超过 0.25 仿真秒的接触合并为一段。动态车数据缺失或尾部截断时会提示，不能据此判定全程无接触。需要独立验收时，在下轮启动前另存 `.sim_run/obstacles/*.csv`。
+**复查动态车**　带五车的 RMUL 和 RMUC 仿真在停止录制时对齐 Gazebo 轨迹。保持仿真运行到录制保存完毕。回放中灰点为障碍车，接触时变红，点击接触时间可跳转。勾选轨迹图上的「自车近景」可跟随自车放大到 7 米宽的视野，取消勾选回到全图。避障测试树的空场录制也能查看轨迹。相同车辆相隔不超过 0.25 仿真秒的接触合并为一段。动态车数据缺失或尾部截断时会提示，不能据此判定全程无接触。需要独立验收时，在下轮启动前另存 `.sim_run/obstacles/*.csv`。
 
 从调试台停栈后，可对刚结束的仿真运行[五车轨迹检查](../tests/simulation/audit_obstacle_motion.py)。按该场实际地图和车流填写，输出逐车巡航速度、实测速率 P95、最长停车、转向、近掉头、越界和接触。加 `--seconds 17` 可只比较起步后 17 个仿真秒。首程评测脚本会自动恢复原 CSV，该命令适用于从调试台手动启动的场次或已另存的目录。
 
@@ -82,7 +84,13 @@ python3 tests/simulation/check_rmul_minco_center.py --phase 18 --obstacle-profil
 python3 tests/simulation/audit_obstacle_motion.py .sim_run/obstacles --world rmul_2027 --profile patrol
 ```
 
-[规则、标定、回放截图与五车实测](../docs/records/2026-12-28_RMUL2027自动决策.md)
+要复查底盘收到停车指令后车身是否仍在移动，使用[停车检查脚本](../tests/simulation/audit_sim_stops.py)。它只读已保存的仿真录制，无需保留现场 CSV。将 `REC` 设为录制 ID，按需用 `--start` 和 `--end` 限定仿真时间。结果中的 `peak_ms` 是回放游标，`contact_cars` 是观察时段发生接触的车号。
+
+```bash
+python3 tests/simulation/audit_sim_stops.py ".nav_debug/recordings/saved/${REC}.json"
+```
+
+[三种新车流的实测轨迹、接触点和逐场结果](../docs/records/2027-01-01_五车配置与导航复测.md) · [规则、标定与历史回放](../docs/records/2026-12-28_RMUL2027自动决策.md)
 
 ## RMUL 和 RMUC 2027 洞哨巡航
 
@@ -91,6 +99,10 @@ python3 tests/simulation/audit_obstacle_motion.py .sim_run/obstacles --world rmu
 选择仿真导航、常态洞哨，地图和世界选择同一场地。启用 ZLIO、Z-Localization 持续先验，核对洞哨专用地图包。选择 YAstar、Minimum Snap、MINCO + MPC。两张地图共用测试决策树 `test_rmul_avoidance`，底盘 +8 rad/s。大 yaw 默认由仿真独立匀速扫头，可用 `--gimbal-spin <rad/s>` 覆盖或 `--no-gimbal-spin` 关闭。勾选动态障碍、RViz，关闭 Gazebo 图形界面。五辆车在各自的平地区域随机移动。洞口对齐、梁下锁定、定位失信保护仍会接管。
 
 启动后可从工作区运行 `python3 tests/simulation/run_rmul_avoidance.py .diag_tmp/circuit804 --seed 804`。每次使用空的新目录，脚本通过调试台核对地图和配置。RMUC 的 804 和 805 依次测试外侧和内侧长通道，806 和 807 测试对应的反向路线。未回到出生区时先重启仿真。仿真测试前在同一终端执行 `source scripts/setup/env_srm27.sh`。
+
+RMUL 可用路线种子 604 或 606，两个方向各有 9 个目标。红方仿真地图的南洞东出口紧邻敌方补给禁区，路线改从东侧障碍物北面绕行，再按实际轨迹检查是否穿过北洞。发点前会检查目标是否位于禁区内，复算时用本场 `route.json` 保存的区域检查自车中心。旧双洞录制仍按原要求验收。
+
+要比较同一路线在空场的表现，停止原实例，取消勾选障碍车，以同一地图和测试树重新启动。用相同路线种子并加 `--clear`，例如 `python3 tests/simulation/run_rmul_avoidance.py .diag_tmp/empty604 --seed 604 --clear`。空场不统计会车，也不读取上一场的五车日志。脚本会拒绝与当前仿真不匹配的车流设置。
 
 ## 仿真随机定位扰动
 

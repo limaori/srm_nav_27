@@ -55,6 +55,7 @@
 
 ## records
 
+- [2027-01-01 五车配置与导航复测](records/2027-01-01_五车配置与导航复测.md) 涵盖硬件预检、两张赛场的三种新车流、调试台闭环结果和接触回放。
 - [2026-11-14 工作区清理记录](records/2026-11-14-workspace-cleanup.md) —— 本轮数据迁移、脚本/launch/docs 重整与 Git 清理。
 - [2026-11-15 ROS 包目录模块化重组](records/2026-11-15-module-reorg.md) —— 七模块 + 支撑层的包目录调整、路径修正与验证。
 - [2026-11-16 Z-Localization backend 迁入](records/2026-11-16-zlocalization-backend-migration.md) —— backend 包迁入、输入适配、reset 所有权、构建/测试/地图包验证证据。

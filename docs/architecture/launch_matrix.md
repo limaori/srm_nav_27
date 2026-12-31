@@ -21,7 +21,9 @@
 
 ### 导航动态避障
 
-仿真和实车的 MINCO 导航入口默认由 MINCO 规划绕行。调试台、启动脚本和直接 launch 使用相同配置，手动发点、测试树和比赛决策均适用。仿真 `--dynamic-obstacles` 只控制是否生成障碍车。关闭 MinimumSnap 时，MINCO 检查 FollowPath 收到的原路径。
+仿真和实车的 MINCO 导航入口默认由 MINCO 规划绕行。调试台、启动脚本和直接 launch 使用相同配置，手动发点、测试树和比赛决策均适用。关闭 MinimumSnap 时，MINCO 检查 FollowPath 收到的原路径。
+
+仿真脚本 `--dynamic-obstacles` 在配套的 RMUL 或 RMUC 2027 地图和世界加载五车，默认沿用 `classic`。指定 `--obstacle-profile patrol|wander|stop_go|classic` 或 `--obstacle-seed 2700` 也会开启五车。两档巡航仍为 1 和 3 m/s。直接调用 `srm_sim.launch.py` 时配合 `dynamic_obstacles:=true` 和 `obstacle_profile:=wander` 使用，首车种子读取环境变量 `SRM27_OBSTACLE_SEED`。不开车流时导航仍可避障。详见[调试台配置与回放](../../nav_debug/README.md#选择障碍车布局和运动方式)。
 
 点云节点发布 `dynamic_velocity_field` 并在 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake` 上执行制动与紧急保护。可在 `planner_server` 查看 `GridBased.minco.adaptive_avoidance`，在 `cloud_avoidance` 查看 `minco_avoidance`，正常导航两项均为 `true`。建图不使用该链路。测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
 

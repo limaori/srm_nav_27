@@ -295,6 +295,55 @@ test('UC 测试树无裁判也能回放障碍车，不显示 UL 区域或上一�
   assert.equal($('dcField').hidden, true);
 });
 
+test('自车近景跟随回放游标，保持地图纵横比和真实车位，边缘不留白', () => {
+  const {ctx, $, data, render} = desk();
+  render();
+  assert.equal($('dcArena').viewBox, '0 0 378 258');
+  $('dcCloseUp').checked = true;
+  $('dcCloseUp').onchange();
+  const [x, y, w, h] = $('dcArena').viewBox.split(' ').map(Number);
+  assert.equal($('dcZoneLabels').style.display, 'none');
+  assert.equal(w, 210);
+  assert.ok(Math.abs(w / h - 378 / 258) < 1e-8);
+  assert.equal(x + w / 2, 30 * 5.6);
+  assert.equal(y + h / 2, 258 - 30 * 4.3);
+  data.truth.push([1400, .3, 8.1], [1600, 12.1, .4]);
+  ctx.t = 1400;
+  render();
+  assert.equal($('dcArena').viewBox, '0 0 210 ' + h);
+  assert.equal($('dcRobot').cx, .3);
+  ctx.t = 1600;
+  render();
+  assert.equal($('dcArena').viewBox, '168 ' + (258 - h) + ' 210 ' + h);
+  $('dcCloseUp').checked = false;
+  $('dcCloseUp').onchange();
+  assert.equal($('dcArena').viewBox, '0 0 378 258');
+  assert.equal($('dcRobot').cx, 12.1);
+  assert.equal($('dcZoneLabels').style.display, '');
+});
+
+test('两张图的空场避障测试也能近看自车，不伪造障碍车或裁判区域', () => {
+  const {ctx, $, state, render, data} = desk();
+  ctx.launchApi.options = {behavior_trees: ['test_rmul_avoidance'], obstacle_profiles: {}};
+  ctx.fillSelect = () => {};
+  ctx.launchApi.status = {state: 'stopped'};
+  data.simIdentity = [];
+  Object.assign(state, {tree: 'test_rmul_avoidance', mode: 'test', goal: null, robot_id: 0});
+  for (const arena of ['rmuc_2027', 'rmul_2027']) {
+    data.launch = {mode: 'sim', map: arena, world: arena, dynamic_obstacles: false};
+    $('dcCloseUp').checked = false;
+    render();
+    assert.equal($('dcField').hidden, false);
+    assert.equal($('dcUlZones').style.display, 'none');
+    assert.equal($('dcCars').innerHTML, '');
+    assert.equal($('dcContacts').hidden, true);
+    assert.equal($('dcArena').viewBox, arena === 'rmuc_2027' ? '-15 -237 870 510' : '0 0 378 258');
+    $('dcCloseUp').checked = true;
+    $('dcCloseUp').onchange();
+    assert.equal($('dcArena').viewBox.split(' ')[2], '210');
+  }
+});
+
 test('避障测试树在 UC 场地启动时配对地图、世界和定位先验，不依赖 UL 裁判', async () => {
   const {ctx, $, state, data, render} = desk();
   ctx.launchApi.status = {state: 'stopped'};
