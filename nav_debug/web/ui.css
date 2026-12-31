@@ -1493,6 +1493,8 @@ summary {
   background: #f8fafc;
   cursor: pointer;
 }
+#dcSeed, #obstacleSeedRow input { width: 122px; max-width: 100%; }
+#obstacleSeedRow input { border: 1px solid #d3dee7; border-radius: 5px; padding: 7px 8px; }
 .choiceGrid label:has(input:checked),
 .checkGrid label:has(input:checked) {
   border-color: #78a9df;

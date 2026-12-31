@@ -1862,6 +1862,9 @@ async function loadLaunchOptions() {
     launchApi.options = o;
     const form = $('launchForm');
     if (form) {
+      const profiles = Object.keys(o.obstacle_profiles || {});
+      for (const select of [form.elements.obstacleProfile, $('dcProfile')])
+        fillSelect(select, profiles, o.obstacle_profiles, 'classic');
       if (o.robot_models) fillSelect(form.elements.robotModel, o.robot_models, launchOptionLabels, 'dongshao');
       fillSelect(form.elements.namedItem('localizationFrontend'), o.frontends, launchOptionLabels);
       fillSelect(form.elements.namedItem('localizationBackend'), o.backends, launchOptionLabels);
@@ -1946,6 +1949,10 @@ function launchConfig() {
       gazebo_gui: val('launchMode') === 'sim' && checked('gazeboGui'),
       disturb_localization_on_start: !form.elements.disturbOnStart.disabled && checked('disturbOnStart'),
       dynamic_obstacles: !form.elements.dynamicObstacles.disabled && checked('dynamicObstacles'),
+      ...(!form.elements.obstacleProfile.disabled ? {
+        obstacle_profile: val('obstacleProfile'),
+        obstacle_seed: val('obstacleSeed') === '' ? undefined : form.elements.obstacleSeed.valueAsNumber,
+      } : {}),
       behavior: val('launchTask') === 'navigation' && checked('behavior'),
       joy: checked('joy'),
     };
@@ -2007,6 +2014,9 @@ function launchConfig() {
     const obstacleSupported = sim && nav && hasObstacleMap && val('world') === val('map');
     $('dynamicObstaclesRow').hidden = !obstacleSupported;
     form.elements.dynamicObstacles.disabled = !obstacleSupported;
+    const traffic = obstacleSupported && checked('dynamicObstacles');
+    $('obstacleProfileRow').hidden = $('obstacleSeedRow').hidden = !traffic;
+    form.elements.obstacleProfile.disabled = form.elements.obstacleSeed.disabled = !traffic;
     $('avoidanceModeRow').hidden = !nav;
     $('avoidanceModeRow').textContent = omni
       ? '旧版 PID 独立回退，未接入 MINCO'
@@ -2134,6 +2144,7 @@ function launchConfig() {
     }
   };
   $('launchValidate').onclick = async () => {
+    if (!form.elements.obstacleSeed.reportValidity()) return;
     setLaunchManual('正在校验…');
     try {
       const j = await apiJson('/api/launch/validate', {

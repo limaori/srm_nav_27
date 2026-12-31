@@ -5,7 +5,7 @@
 #decision .head { flex-wrap: wrap; gap: 6px; }
 #decision label { display: inline-flex; align-items: center; gap: 6px; }
 #decision input[type=checkbox] { accent-color: var(--blue); margin: 0; }
-#decision select, #dcAmount { border: 1px solid #cbd8e3; border-radius: 6px; padding: 6px 9px; }
+#decision select, #dcAmount, #dcSeed { border: 1px solid #cbd8e3; border-radius: 6px; padding: 6px 9px; }
 .dc-bar, .dc-tabs, #dcDamage { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
 .dc-bar { padding: 12px 16px; }
 .dc-bar select { max-width: 240px; }

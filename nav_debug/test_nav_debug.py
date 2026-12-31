@@ -277,6 +277,59 @@ class LaunchModelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.validate(dict(config, **changes))
 
+    def test_obstacle_profile_and_seed_are_scoped_validated_and_recorded(self):
+        config = dict(mode='sim', task='navigation', robot_model='dongshao', dynamic_obstacles=True,
+                      map='rmul_2027', world='rmul_2027', localization_mode='ground_truth',
+                      backend_enabled=False)
+        with patch.dict(server.os.environ, SRM27_OBSTACLE_SEED='4050'):
+            default = server.start(config, dry_run=True)
+            self.assertEqual(default['config']['obstacle_profile'], 'classic')
+            self.assertEqual(default['config']['obstacle_seed'], 4050)
+            self.assertIn('--obstacle-seed 4050', default['command'])
+        with patch.dict(server.os.environ, SRM27_OBSTACLE_SEED='invalid'):
+            with self.assertRaisesRegex(ValueError, 'SRM27_OBSTACLE_SEED'):
+                server.validate(config)
+            server.validate(dict(config, obstacle_seed=2**32 - 5))
+        for arena in ('rmul_2027', 'rmuc_2027'):
+            for profile in ('classic', 'patrol', 'wander', 'stop_go'):
+                selected = dict(config, world=arena, map=arena, obstacle_profile=profile, obstacle_seed=0)
+                command = server.build_command(selected)
+                self.assertEqual(command[command.index('--obstacle-profile') + 1], profile)
+                self.assertEqual(command[command.index('--obstacle-seed') + 1], '0')
+                recorded = server.recording_config(selected)
+                self.assertEqual(recorded['obstacle_profile'], profile)
+                self.assertEqual(recorded['obstacle_seed'], 0)
+        for value in ('', 'shuttle', 'patrol extra', None, ['wander'], True):
+            with self.subTest(profile=value), self.assertRaises(ValueError):
+                server.validate(dict(config, obstacle_profile=value))
+        for value in (-1, 2**32 - 4, 1.2, '2700', None, True):
+            with self.subTest(seed=value), self.assertRaises(ValueError):
+                server.validate(dict(config, obstacle_seed=value))
+        for value in (dict(obstacle_profile='patrol'), dict(obstacle_seed=42)):
+            with self.assertRaises(ValueError):
+                server.validate(dict(config, dynamic_obstacles=False, **value))
+
+    def test_record_five_cars_without_ul_referee_and_ignore_stale_logs(self):
+        config = dict(mode='sim', task='navigation', world='rmuc_2027', map='rmuc_2027',
+                      behavior=True, behavior_tree='test_rmul_avoidance', dynamic_obstacles=True,
+                      obstacle_profile='stop_go', obstacle_seed=0)
+        with (patch.object(server, 'recording_status', return_value={'state': 'idle'}),
+              patch.object(server, 'ensure_live_collector', return_value=True),
+              patch.object(server, '_new_record_id', return_value='run'),
+              patch.object(server, '_wait_record_status', return_value={'id': 'run', 'state': 'recording'}),
+              patch.object(server, '_write_record_control') as write,
+              patch.object(server, 'proc_started', 123.),
+              patch.object(server, 'last_config', config),
+              patch.object(server, '_running_locked', return_value=True) as running):
+            server.record_start()
+            record = write.call_args.args[0]
+            self.assertEqual(record['obstacle_generation'], 123.)
+            self.assertIn('随机启停 #0 · test_rmul_avoidance ·', record['title'])
+            running.return_value = False
+            server.record_start()
+            self.assertIsNone(write.call_args.args[0]['obstacle_generation'])
+            self.assertEqual(write.call_args.args[0]['launch'], {})
+
     def test_sim_mapping_frontend_defaults_and_selection_are_forwarded(self):
         with patch.object(server, 'available_worlds', return_value={'arena'}):
             base = dict(mode='sim', task='mapping', world='arena')

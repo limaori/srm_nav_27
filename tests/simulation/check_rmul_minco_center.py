@@ -46,8 +46,13 @@ def processes():
     return set(subprocess.check_output(['ps', '-eo', 'comm='], text=True).splitlines())
 
 
+def recording_active():
+    # A completed recording stays "stopped" even after it has been saved.
+    return api('record/status')['state'] not in ('idle', 'stopped')
+
+
 def check_idle():
-    if (api('launch/status')['state'] != 'stopped' or api('record/status')['state'] != 'idle'
+    if (api('launch/status')['state'] != 'stopped' or recording_active()
             or processes().intersection({'rviz2', 'planner_server', 'controller_serv',
                                          'cloud_avoidance', 'ign gazebo', 'gz sim', 'frontend'})):
         raise RuntimeError('Stop the existing simulation and recording before starting the test')
@@ -152,7 +157,7 @@ def collect(launch, phase):
         state = rows['decision'][-1][1]
         if (fired is None and now >= phase and state.get('game_progress') == 1
                 and rows['loc'][-1][1] == 'NORMAL' and 'rviz2' in processes()):
-            if api('record/status')['state'] != 'idle':
+            if recording_active():
                 raise RuntimeError('Unexpected recording')
             api('decision/start-match', {'session': launch['ul_session']})
             fired = now
@@ -251,11 +256,18 @@ def restore_contacts(previous):
             path.write_bytes(data)
 
 
-def run(traffic, phase):
+def run(traffic, phase, obstacle_profile=None, obstacle_seed=None):
+    if not traffic and (obstacle_profile is not None or obstacle_seed is not None):
+        raise ValueError('Cannot configure obstacle cars in a clear trial')
+    config = dict(CONFIG, dynamic_obstacles=traffic)
+    if obstacle_profile is not None:
+        config['obstacle_profile'] = obstacle_profile
+    if obstacle_seed is not None:
+        config['obstacle_seed'] = obstacle_seed
     check_idle()
     previous = {p: p.read_bytes() for p in CONTACTS.glob('random_obstacle_legacy_*.csv')}
     modified = {p: p.stat().st_mtime_ns for p in previous}
-    launch = api('launch/start', dict(CONFIG, dynamic_obstacles=traffic))
+    launch = api('launch/start', config)
     generation = launch.get('started_at')
     try:
         try:
@@ -274,7 +286,11 @@ def run(traffic, phase):
             for path in files:
                 if not path.is_file() or path.stat().st_mtime_ns == modified.get(path):
                     raise RuntimeError(f'Missing new contact report for {path.name}')
-        return score(rows, files)
+        result = score(rows, files)
+        if traffic:
+            for key in ('obstacle_profile', 'obstacle_seed'):
+                result[key] = launch['config'][key]
+        return result
     finally:
         check_idle()
         restore_contacts(previous)
@@ -284,10 +300,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--phase', type=float, default=12., help='earliest match start in sim seconds')
     parser.add_argument('--clear', action='store_true', help='disable the five moving obstacles')
+    parser.add_argument('--obstacle-profile', choices=('classic', 'patrol', 'wander', 'stop_go'))
+    parser.add_argument('--obstacle-seed', type=int, help='seed of car 1, other cars use the next four')
     args = parser.parse_args()
     if not 0 <= args.phase <= 60:
         parser.error('phase must be between zero and 60 seconds')
-    result = run(not args.clear, args.phase)
+    if args.clear and (args.obstacle_profile is not None or args.obstacle_seed is not None):
+        parser.error('cannot combine --clear with an obstacle profile or seed')
+    if args.obstacle_seed is not None and not 0 <= args.obstacle_seed <= 2**32 - 5:
+        parser.error('obstacle seed must be between 0 and 4294967291')
+    result = run(not args.clear, args.phase, args.obstacle_profile, args.obstacle_seed)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result['stable_s'] is None or not all(result[k] for k in ('decision_route', 'plan', 'smooth')):
         raise SystemExit(1)

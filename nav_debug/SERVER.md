@@ -38,6 +38,22 @@ PID Pursuit（项目实际 `--controller omni`）。实车默认不启动底盘�
 - 有对应文件时自动选中；没有默认文件的图会显示“（无默认，请选择）”，需要手动选择或补充资产。
   服务端只接受真实存在且格式正确的 PCD 文件/地图包。
 
+## 仿真障碍车
+
+`GET /api/launch/options` 返回支持的地图 `dynamic_obstacle_maps` 和车流名称表 `obstacle_profiles`。在 `POST /api/launch/validate` 或 `POST /api/launch/start` 的仿真导航请求中，地图与世界须同为 `rmul_2027` 或同为 `rmuc_2027`。可在原请求中加入以下字段。
+
+```json
+{
+  "dynamic_obstacles": true,
+  "obstacle_profile": "wander",
+  "obstacle_seed": 0
+}
+```
+
+只启用 `dynamic_obstacles` 时沿用 `classic`。另有 `patrol`、`wander`、`stop_go` 三项，区别见[布局与运动方式](README.md#选择障碍车布局和运动方式)。种子须为 0 至 4294967291 的 JSON 整数。省略时依次采用服务端环境变量 `SRM27_OBSTACLE_SEED`、默认值 2700。关闭障碍车时省略车流与种子，不能发送空字符串或 `null`。
+
+调试台在启动响应的 `config`、实时数据和录制的 `launch` 中保留实际使用的配置。老录制缺少种子时无法确认当时的环境变量。两张赛场的动态车录制均按启动时间校验五份 CSV，在停止录制时用仿真时钟对齐，沿用原有的 `ulCars` 字段。历史录制可能没有此字段。
+
 ## 仿真定位扰动
 
 `POST /api/launch/start` 的可选布尔字段 `disturb_localization_on_start` 默认关闭。只允许仿真导航、ZLIO 和持续先验后端。调试台为每次兼容的启动分配独立会话，`GET /api/launch/status` 返回 `disturbance_session`。手动入口为同源本机 `POST /api/launch/disturb-localization`，正文仅允许 `{"session":"本次会话名"}`。服务端检查运行中的托管实例并调用该会话专用的 Trigger 服务。过期会话、重入或任意额外参数会被拒绝。
@@ -84,7 +100,7 @@ ZLIO 桥接节点检查仿真时钟和后端可信度。扰动绕当前传感器
 - 前端优先显示 `lidar_odometry`，无该流时标注 `odometry`；ZLIO 结合位姿时效、匹配数（少于 30 提示不足）和最近的桥接告警。后端显示 `map → odom` 的平面平移、航向和 `localization_state` 的状态、可信度、冻结信息。没有健康报告时不推断“正常”，静态 TF 不因时间久而误报超时。
 - 整机 CPU 为 `/proc/stat` 差分，内存按 `MemTotal - MemAvailable`，约 1 Hz。采集器从 Linux hwmon 读取 CPU 封装温度，多路取最高值。缺失时依次使用 CPU 热区、核心温度或 AMD 控制温度。无法读取时留空。新录制含资源样本，旧包保留原有字段。
 - `processes` 以约 1 Hz 记录 `[ms, rows, interval_ms, sample_cost_ms]`。每行是 `[pid, start_ticks, name, cpu_percent_one_core, rss_MiB, threads, main_voluntary_switches, main_involuntary_switches]`。CPU 按进程用户态和内核态累计时间差除以主机单调时间计算，切换次数仅为主线程差分。组长身份失效时跳过该组。实时保留最近 12 帧，录制独立保存。录制时刻 0 可能来自赛前快照，离线统计默认跳过。
-- 录制的 `launch` 仅保存启动请求中明确提供的地图、模式、模型、定位、规划、控制、决策及仿真开关等白名单字段。未托管的 ROS 数据使用空对象。不会把会话令牌、先验文件路径或整条命令写入此字段。旧录制可缺少 `launch` 和 `processes`。
+- 录制的 `launch` 仅保存地图、模式、模型、定位、规划、控制、决策及仿真开关等白名单字段。启用仿真障碍车时也记录生效的车流与种子。未托管的 ROS 数据使用空对象。不会把会话令牌、先验文件路径或整条命令写入此字段。旧录制可缺少 `launch` 和 `processes`。
 - `host` 依次包含 CPU 占用百分比、内存占用百分比、已用 GiB、总 GiB、CPU 摄氏温度、仿真倍速。`resources` 每行在这些字段前加接收时间毫秒。仿真倍速用已有底盘真值时间戳与采集器单调时钟的差分比值估算，取最近 3 秒，至少需要 1 秒连续数据。超过 750 ms 断流或时钟回退后重新累计。实车、旧录制和缺测字段不补零。
 - 每张波形可单独滚动、暂停、查看全程、复位。滚轮横向缩放，Shift + 滚轮纵向缩放，拖动暂停并平移；也可使用横、纵加减按钮。冻结只影响当前图，不暂停采集或录制。回放跟随播放光标，独立 CSV / 历史样例使用自己的时钟。
 - 回放全局膨胀为紫色，局部为青色；“局部地图范围”独立开关，按原点、朝向、分辨率和宽高绘制虚线框。新录制以最高 5 Hz 单独保存窗口几何，不占栅格预算。没有局部栅格但有轨迹的旧包按默认 MINCO 的 14 × 14 m 示意并标注“估算”，不补造膨胀像素。

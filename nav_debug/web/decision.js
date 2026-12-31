@@ -25,7 +25,7 @@ function passagePhaseName(phase) {
     $('dcNotice').classList.toggle('error', error);
   };
   let league = 'ul', busy = false, lastTree = '', lastSession = '', eventsKey = '', matchStartQueued = '';
-  let contactData = null, tripData = null;
+  let contactData = null, tripData = null, restoredTraffic = null;
   const folded = new Set();
 
   // A live map is much larger than the telemetry delta. Fetch once per map
@@ -57,11 +57,22 @@ function passagePhaseName(phase) {
     floor.setAttribute('href', raster(grid, 'grid').toDataURL());
   }
 
-  // Fig. 3-5, red side only. Show the pose history up to the cursor, never future samples.
-  function renderField(v, sim) {
+  // The avoidance test tree runs without a simulated referee or robot ID.
+  function renderField(v, sim, setup) {
     const pose = sample('truth');
-    $('dcField').hidden = !(sim && pose && v.tree === 'rmul_2027' && v.robot_id === 7);
+    const redUl = sim && v.tree === 'rmul_2027' && v.robot_id === 7;
+    const arena = setup?.world;
+    const traffic = d.mode === 'sim' && setup?.mode === 'sim' && setup.dynamic_obstacles &&
+      setup.map === arena && ['rmul_2027', 'rmuc_2027'].includes(arena);
+    $('dcField').hidden = !(pose && (redUl || traffic));
     if ($('dcField').hidden) return;
+    // Both maps and all ground-truth markers use the same 30 px/m projection.
+    const uc = traffic && arena === 'rmuc_2027';
+    $('dcFieldTitle').textContent = (uc ? 'UC' : 'UL') + ' 仿真轨迹';
+    $('dcArena').setAttribute('viewBox', uc ? '-15 -237 870 510' : '0 0 378 258');
+    $('dcUlZones').style.display = redUl && !uc ? '' : 'none';
+    const carpet = uc ? [0, -222, 840, 480] : [9, 9, 360, 240];
+    ['x', 'y', 'width', 'height'].forEach((name, i) => $('dcCarpet').setAttribute(name, carpet[i]));
     renderFloor();
     const circle = (id, x, y) => {
       $(id).setAttribute('cx', x);
@@ -107,9 +118,11 @@ function passagePhaseName(phase) {
     // A clear or replaced goal can arrive before its first path. Never show
     // the outgoing path as the return route during a low-HP preemption.
     for (const [id, key] of [['dcGlobal', 'plan'], ['dcPlan', 'smooth']]) {
-      const plan = v.goal && !v.finished && d.frame === 'map' ? pathAt(key) : [];
+      const external = v.tree === 'test_rmul_avoidance' && !v.goal && value('nav') === 2;
+      const plan = (external || (v.goal && !v.finished)) && d.frame === 'map' ? pathAt(key) : [];
       const last = plan.at(-1);
-      const current = last && Math.hypot(last[0] - v.goal[0], last[1] - v.goal[1]) < .4;
+      const current = last && (external ? sample(key)?.[0] >= sample('nav')[0] :
+        Math.hypot(last[0] - v.goal[0], last[1] - v.goal[1]) < .4);
       $(id).setAttribute('points', current ? plan.map(([x, y]) => fmt(x) + ',' + fmt(y)).join(' ') : '');
     }
   }
@@ -195,25 +208,37 @@ function passagePhaseName(phase) {
     $('dcTrips').hidden = false;
   }
 
-  function selectLeague(next) {
+  function showTestArena() {
+    $('dcTestMapRow').hidden = league !== 'test' || $('dcTest').value !== 'test_rmul_avoidance';
+  }
+  $('dcTest').onchange = showTestArena;
+
+  function selectLeague(next, tree, world) {
     league = next;
     for (const el of all('[data-league]')) el.setAttribute('aria-pressed', el.dataset.league === league);
     $('dcRouteRow').hidden = league !== 'ul';
     $('dcDelayRow').hidden = league !== 'ul';
     $('dcTestRow').hidden = league !== 'test';
+    showTestArena();
     $('dcHealth').hidden = league !== 'ul';
     $('dcStart').textContent = '启动 ' + leagues[league] + ' 仿真';
     $('dcPreset').textContent = {
       ul: '常态洞哨 · ZLIO 先验定位 · 仿真裁判',
       uc: 'RMUC 2027 · 需接入 UC 裁判，未放行时等待',
-      test: 'RMUL 2027 · 测试树跳过比赛许可，仅供仿真',
+      test: '测试树跳过比赛许可，仅供仿真',
     }[league];
     if (league === 'test') {
-      apiJson('/api/launch/options').then(o => {
+      const update = o => {
+        if (league !== 'test') return;
         const trees = o.behavior_trees.filter(name => name.startsWith('test_'));
-        const previous = $('dcTest').value;
-        if (trees.length) fillSelect($('dcTest'), trees, null, previous);
-      }).catch(() => {});
+        if (trees.length) fillSelect($('dcTest'), trees, null, $('dcTest').value);
+        if (trees.includes(tree)) $('dcTest').value = tree;
+        if (tree === 'test_rmul_avoidance' && ['rmul_2027', 'rmuc_2027'].includes(world))
+          $('dcTestMap').value = world;
+        showTestArena();
+      };
+      if (launchApi.options?.behavior_trees) update(launchApi.options);
+      else apiJson('/api/launch/options').then(update).catch(() => {});
     }
   }
 
@@ -221,13 +246,15 @@ function passagePhaseName(phase) {
     if (page !== 'decision' || !d) return;
     const row = sample('decision'), status = row?.[1], v = status || {};
     const tree = value('decisionTree');
-    const session = [d.live, d.session || d.name, v.tree, v.route].join(':');
+    const traffic = d.live ? launchApi.status?.config : d.launch;
+    const session = [d.live, d.session || d.name, v.tree, v.route, traffic?.world].join(':');
     if (session !== lastSession) {
       lastSession = session;
       matchStartQueued = '';
       folded.clear();
       lastTree = '';
-      if (v.tree) selectLeague(v.tree.startsWith('test_') ? 'test' : v.tree.startsWith('rmuc') ? 'uc' : 'ul');
+      if (v.tree) selectLeague(v.tree.startsWith('test_') ? 'test' : v.tree.startsWith('rmuc') ? 'uc' : 'ul',
+        v.tree, traffic?.world);
       if (v.tree === 'rmul_2027') $('dcRoute').value = v.route;
     }
     const running = launchApi.status?.state === 'running';
@@ -236,7 +263,7 @@ function passagePhaseName(phase) {
       (launchConfig.behavior_tree || launchConfig.map) === 'rmul_2027';
     const fresh = row && t - row[0] <= 1500 && (!d.live || liveState.active);
     const sim = !!sample('simIdentity') && d.mode === 'sim';
-    renderField(v, sim);
+    renderField(v, sim, traffic);
     const idRow = sample(sim ? 'simIdentity' : 'robotIdentity');
     const id = idRow?.[1] || {};
     const agg = value(sim ? 'simRobotStatus' : 'refRobotStatus') || {};
@@ -264,6 +291,19 @@ function passagePhaseName(phase) {
         (state === 'FRONTEND_FALLBACK' ? '前端里程计接管' : state === 'NORMAL' ? '后端已匹配' : state);
     }
     for (const el of all('.dc-bar select, .dc-bar input, [data-league]')) el.disabled = busy || running;
+    // Restore the recorded setup once. Scrubbing must preserve edits for the next run.
+    if (running || d.live) restoredTraffic = null;
+    const restore = !d.live && d.launch !== restoredTraffic && launchApi.options?.obstacle_profiles;
+    const setup = running ? launchConfig : restore ? d.launch : null;
+    if (setup?.mode === 'sim' && typeof setup.dynamic_obstacles === 'boolean') {
+      if (!running) restoredTraffic = setup;
+      $('dcObstacles').checked = setup.dynamic_obstacles;
+      if (setup.dynamic_obstacles) {
+        $('dcProfile').value = setup.obstacle_profile || 'classic';
+        $('dcSeed').value = setup.obstacle_seed ?? '';
+      }
+    }
+    $('dcProfileRow').hidden = $('dcSeedRow').hidden = !$('dcObstacles').checked;
     for (const el of $('dcDamage').elements) el.disabled = !canDamage;
     $('dcDamageNote').textContent = !d.live ? '回放只读，拖动下方时间轴查看每帧状态。' :
       canDamage ? '仅修改本次仿真裁判，每次可扣 1–400 HP。' : '扣血仅在本机 UL 仿真对局存活期间可用。';
@@ -343,8 +383,12 @@ function passagePhaseName(phase) {
     const scanCommand = scan && t - scan[0] < 500 ? yawDegrees(scan[1]) : '—';
     const groundRate = absolute?.[5]?.endsWith('gimbal_yaw') && t - absolute[0] < 500 ? yawDegrees(absolute[3]) : '—';
     const navName = nav?.[2] === 'navigate_through_poses' ? '整程' : nav?.[2] === 'navigate_to_pose' ? '单点' : '导航';
+    const profile = traffic?.obstacle_profile || 'classic';
+    const label = launchApi.options?.obstacle_profiles?.[profile] || profile;
     fields('dcFacts', [
       ['行为模式', defense || action === '中央驻守' ? action : modes[v.mode] || v.mode],
+      ...(traffic?.dynamic_obstacles ? [['障碍车配置', label +
+        (traffic.obstacle_seed == null ? '' : ' #' + traffic.obstacle_seed)]] : []),
       ...(defense ? [['防御原因', cause]] : []),
       ['输入就绪 / 平移许可', flag(v.inputs_ready) + ' / ' + flag(v.motion_permit)],
       ['定位状态 / 可信', (location?.[1] || '—') + ' / ' + flag(trusted)],
@@ -391,8 +435,19 @@ function passagePhaseName(phase) {
     catch (error) { notice(error.message, true); }
     finally { busy = false; renderDecision(); }
   }
-  $('dcStart').onclick = () => run(async () => {
-    const ul = league === 'ul', map = league === 'uc' ? 'rmuc_2027' : 'rmul_2027';
+  $('dcObstacles').onchange = () => {
+    $('dcProfileRow').hidden = $('dcSeedRow').hidden = !$('dcObstacles').checked;
+  };
+  $('dcStart').onclick = () => {
+    // run() disables the inputs, which would skip native range validation.
+    if ($('dcObstacles').checked && !$('dcSeed').reportValidity()) return;
+    return run(startSimulation);
+  };
+  async function startSimulation() {
+    const ul = league === 'ul';
+    const testUc = league === 'test' && $('dcTest').value === 'test_rmul_avoidance' &&
+      $('dcTestMap').value === 'rmuc_2027';
+    const map = league === 'uc' || testUc ? 'rmuc_2027' : 'rmul_2027';
     const config = {
       mode: 'sim', task: 'navigation', robot_model: 'dongshao', dongshao_mode: 'normal',
       map, world: map, localization_mode: 'lio', localization_frontend: 'zlio',
@@ -400,13 +455,17 @@ function passagePhaseName(phase) {
       zloc_prior_map: 'maps/pcd/map_bundles/' + map + '_dongshao',
       planner_frontend: 'yastar', planner_backend: 'minimum_snap', controller: 'minco_mpc',
       rviz: true, gazebo_gui: false, dynamic_obstacles: $('dcObstacles').checked,
+      ...($('dcObstacles').checked ? {
+        obstacle_profile: $('dcProfile').value,
+        obstacle_seed: $('dcSeed').value === '' ? undefined : $('dcSeed').valueAsNumber,
+      } : {}),
       behavior: true, behavior_tree: league === 'test' ? $('dcTest').value : map,
       ...(ul ? { ul_route: $('dcRoute').value, ul_sim_referee: true, delay_first_match: $('dcDelay').checked } : {}),
     };
     renderLaunchStatus(await post('launch/start', config), true);
     switchView('live');
     notice('正在启动 ' + config.behavior_tree + '，等待导航和决策就绪。');
-  });
+  }
   $('dcStop').onclick = () => run(async () => {
     notice('正在停止仿真…');
     renderLaunchStatus(await post('launch/stop', {}), true);

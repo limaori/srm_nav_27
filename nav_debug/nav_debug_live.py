@@ -1317,9 +1317,11 @@ class LiveCollector(Node):
         if (rec.obstacle_generation and rec.obstacle_generation == self.launch_generation
                 and self.current_mode() == "sim"):
             try:
+                # The 25-row Gazebo flush takes 0.5 sim seconds. A loaded
+                # RMUC scene may run at 0.2x. Share one bounded wait across cars.
                 cars, events = obstacle_replay(
                     Path(os.environ.get("SRM27_OBSTACLE_LOG_DIR") or ROOT / ".sim_run/obstacles"),
-                    rec.samples.get("truth", []), rec.obstacle_generation, flush_timeout=.75)
+                    rec.samples.get("truth", []), rec.obstacle_generation, flush_timeout=3.)
                 if rec.rows + len(cars) + len(events) <= MAX_RECORD_ROWS:
                     rec.samples["ulCars"] = cars
                     rec.events.extend(events)

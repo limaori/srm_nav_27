@@ -102,6 +102,12 @@ PCD_PKG_REAL_DIRS = (
 )
 ROBOT_MODELS = ("legacy", "cos", "dongshao")
 DYNAMIC_OBSTACLE_MAPS = ("rmul_2027", "rmuc_2027")
+OBSTACLE_PROFILES = {
+    "classic": "经典随机",
+    "patrol": "环线巡游",
+    "wander": "自由游走",
+    "stop_go": "随机启停",
+}
 FRONTENDS = {"zlio", "point_lio"}
 BACKENDS = {"none", "small_gicp", "zloc_backend"}
 PLANNERS = {"theta_star", "yastar"}
@@ -726,6 +732,19 @@ def supports_disturbance(c):
             and not c.get("zloc_prior_initialization_only"))
 
 
+def obstacle_seed(c):
+    seed = c.get("obstacle_seed")
+    if "obstacle_seed" not in c:
+        try:
+            seed = int(os.environ.get("SRM27_OBSTACLE_SEED", "2700"))
+        except ValueError:
+            raise ValueError("SRM27_OBSTACLE_SEED 必须是整数") from None
+    # The other four cars use consecutive unsigned 32-bit seeds.
+    if type(seed) is not int or not 0 <= seed <= 2**32 - 5:
+        raise ValueError("障碍车种子必须是 0 至 4294967291 的整数")
+    return seed
+
+
 def validate(c):
     if not isinstance(c, dict): raise ValueError("配置必须是 JSON 对象")
     if c.get("robot_model", "legacy") not in ROBOT_MODELS: raise ValueError("机器人模型不支持")
@@ -769,6 +788,12 @@ def validate(c):
     if dynamic_obstacles and (mode != "sim" or task != "navigation" or
                               map_name not in DYNAMIC_OBSTACLE_MAPS or world != map_name):
         raise ValueError("随机障碍适用于 RMUL / RMUC 2027 仿真，地图和世界应一致")
+    if dynamic_obstacles:
+        if clean(c.get("obstacle_profile", "classic")) not in OBSTACLE_PROFILES:
+            raise ValueError("未知障碍车配置")
+        obstacle_seed(c)
+    elif "obstacle_profile" in c or "obstacle_seed" in c:
+        raise ValueError("请先启用随机障碍车")
     frontend = clean(c.get("localization_frontend"), "zlio")
     if frontend not in FRONTENDS: raise ValueError("定位前端不支持")
     mapping_frontend = clean(c.get("mapping_frontend"), "point_lio" if task == "mapping" and mode == "sim" else frontend)
@@ -860,7 +885,8 @@ def build_command(c):
     sim = mode == "sim"
     argv = [str(SCRIPT / ("start_sim_nav.sh" if sim else "start_real_nav.sh")), "-m", c["map"]]
     if c.get("dynamic_obstacles", False):
-        argv.append("--dynamic-obstacles")
+        argv += ["--dynamic-obstacles", "--obstacle-profile", c.get("obstacle_profile", "classic"),
+                 "--obstacle-seed", str(obstacle_seed(c))]
     if sim:
         # 显式选择 Gazebo 世界时透传 -w。调试台选择“无”时不加 -w，交给启动脚本处理。
         # 未带 world 字段的旧 API 调用继续沿用保存地图时记录的配套世界。
@@ -1796,6 +1822,9 @@ def start(c, dry_run=False):
     c = dict(c, robot_model=c.get("robot_model", "legacy"),
              dongshao_mode=c.get("dongshao_mode", "normal") if c.get("robot_model") == "dongshao" else None,
              gazebo_gui=c["mode"] == "sim" and bool(c.get("gazebo_gui", True)))
+    if c.get("dynamic_obstacles"):
+        c.setdefault("obstacle_profile", "classic")
+        c["obstacle_seed"] = obstacle_seed(c)
     if c["task"] == "navigation":
         c.setdefault("localization_mode", "lio")
         c.setdefault("localization_frontend", "zlio")
@@ -2304,7 +2333,8 @@ def live_snapshot(*, encoded=False):
             data['mode'] = last_config['mode']
             data['launch'] = {key: last_config.get(key) for key in (
                 'task', 'robot_model', 'dongshao_mode', 'localization_mode', 'localization_frontend', 'localization_backend',
-                'backend_enabled', 'start_chassis', 'behavior_tree', 'ul_route', 'ul_sim_referee')}
+                'backend_enabled', 'start_chassis', 'behavior_tree', 'ul_route', 'ul_sim_referee',
+                'dynamic_obstacles', 'obstacle_profile', 'obstacle_seed')}
             data['ul_session'] = ul_control.name if ul_control else None
             if last_config.get('task') == 'mapping':
                 mapping_frontend = last_config.get('mapping_frontend')
@@ -2420,9 +2450,13 @@ def recording_config(config):
     keys = ('mode', 'task', 'map', 'world', 'robot_model', 'dongshao_mode',
             'localization_mode', 'localization_frontend', 'localization_backend',
             'backend_optimization', 'zloc_prior_initialization_only', 'planner_frontend',
-            'planner_backend', 'controller', 'rviz', 'gazebo_gui', 'dynamic_obstacles',
+            'planner_backend', 'controller', 'rviz', 'gazebo_gui', 'dynamic_obstacles', 'obstacle_profile',
             'behavior', 'behavior_tree', 'ul_route', 'ul_sim_referee', 'delay_first_match')
-    return {k: config[k] for k in keys if k in config and isinstance(config[k], (str, bool))}
+    result = {k: config[k] for k in keys if k in config and isinstance(config[k], (str, bool))}
+    if config.get('dynamic_obstacles'):
+        result.setdefault('obstacle_profile', 'classic')
+        result['obstacle_seed'] = obstacle_seed(config)
+    return result
 
 
 def record_start():
@@ -2440,9 +2474,13 @@ def record_start():
             if launch.get("behavior"):
                 tree = last_config.get("behavior_tree") or last_config.get("map")
                 route = ("回家都绕行，第二次起出家过洞" if last_config.get("ul_route") == "passage" else "全程绕行") if tree == "rmul_2027" else ""
-                title = f"{tree} {route} · {title}"
-                if route and last_config.get("mode") == "sim" and last_config.get("dynamic_obstacles"):
-                    obstacle_generation = proc_started
+                title = f"{tree} {route}".rstrip() + f" · {title}"
+            if launch.get("mode") == "sim" and launch.get("dynamic_obstacles"):
+                # The test tree has no referee route. Its five cars still belong
+                # to this launch and can be aligned to simulation time on stop.
+                obstacle_generation = proc_started
+                label = OBSTACLE_PROFILES[launch["obstacle_profile"]]
+                title = f"{label} #{launch['obstacle_seed']} · {title}"
         _write_record_control({
             "action": "start", "id": rid, "title": title, "started_at": time.time(),
             "obstacle_generation": obstacle_generation, "launch": launch,
@@ -2733,6 +2771,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
                 "worlds": sorted(available_worlds()),
                 "dynamic_obstacle_maps": DYNAMIC_OBSTACLE_MAPS,
+                "obstacle_profiles": OBSTACLE_PROFILES,
                 "robot_models": ROBOT_MODELS,
                 "dongshao_modes": ["normal", "passage"],
                 "frontends": sorted(FRONTENDS),

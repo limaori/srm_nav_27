@@ -110,3 +110,38 @@ def test_missing_referee_or_stale_reports_cannot_score(tmp_path, monkeypatch, se
         center.run(True, 18.)
     assert calls == ['launch/start', 'launch/status', 'launch/stop']
     assert all(path.read_bytes() == b'original' for path in paths)
+
+
+def test_trial_reports_effective_profile_and_seed(tmp_path, monkeypatch):
+    monkeypatch.setattr(center, 'CONTACTS', tmp_path)
+    monkeypatch.setattr(center, 'check_idle', lambda: None)
+    monkeypatch.setattr(center, 'collect', lambda *_: {})
+    monkeypatch.setattr(center, 'score', lambda rows, files: dict(vehicles=len(files)))
+
+    def api(name, body=None):
+        if name == 'launch/start':
+            assert body['dynamic_obstacles'] and body['obstacle_profile'] == 'stop_go'
+            assert body['obstacle_seed'] == 0
+            for i in range(1, 6):
+                (tmp_path / f'random_obstacle_legacy_{i}.csv').write_text('data')
+        return dict(started_at=123, ul_session='referee', state='running', command='--no-gui',
+                    config=body)
+
+    monkeypatch.setattr(center, 'api', api)
+    assert center.run(True, 18., 'stop_go', 0) == dict(
+        vehicles=5, obstacle_profile='stop_go', obstacle_seed=0)
+    assert not list(tmp_path.glob('*.csv'))
+    with pytest.raises(ValueError):
+        center.run(False, 18., 'wander')
+
+
+@pytest.mark.parametrize('state', ['idle', 'stopped', 'recording', 'starting', 'stopping', 'error'])
+def test_idle_console_accepts_completed_recording_only(monkeypatch, state):
+    monkeypatch.setattr(center, 'processes', lambda: set())
+    monkeypatch.setattr(center, 'api', lambda name: dict(
+        state=state if name == 'record/status' else 'stopped'))
+    if state in ('idle', 'stopped'):
+        center.check_idle()
+    else:
+        with pytest.raises(RuntimeError, match='Stop the existing'):
+            center.check_idle()
