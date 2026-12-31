@@ -142,6 +142,10 @@
 #       --rviz-config <路径>      用自定义 .rviz 配置 (默认包内 rviz/nav2_default_view.rviz)。
 #                                 例: --rviz-config viz/cloud_only.rviz —— 只看 3D 点云,
 #                                 不显示二维地图与代价地图
+#       --dynamic-obstacles     启动配套场地的五辆随机障碍车（默认 classic，巡航 1 / 3 m/s）
+#       --obstacle-profile classic|patrol|wander|stop_go
+#                               启动车辆并选择经典随机、环线巡游、自由游走或随机启停
+#       --obstacle-seed <整数>   启动车辆并设置首车种子，默认取 SRM27_OBSTACLE_SEED 或 2700
 #       --sim-config <路径>   加载地图配套的 Gazebo 场景配置与出生位姿
 #       --dongshao-mode normal|passage  洞哨姿态，重启生效，不发送实车变形指令
 #       --ul-passage                 UL 2027 完整形态考核过洞预设。等价于
@@ -189,7 +193,6 @@
 #     src/bringup/srm27_nav_bringup/map/simulation/ 与工作空间根目录 maps/
 #     (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml) 下解析, 找不到会列出全部可用地图。
 #   - 启动入口先清理环境；子 shell 再 source 工作空间的 install/local_setup.bash。
-#       --dynamic-obstacles     启动随机障碍车（MINCO 避障始终随导航启动）
 #   - 控制清单：导航速度 cmd_vel_nav_fake → cmd_vel_nav_body、执行命令 cmd_vel_sim、
 #     小陀螺请求 rotation_cmd; 诊断在 /<ns>/diagnostics。
 # =============================================================
@@ -227,6 +230,7 @@ USE_COMPOSITION="${USE_COMPOSITION:-False}"
 USE_RVIZ="${USE_RVIZ:-True}"
 USE_GUI="${USE_GUI:-true}"
 DYNAMIC_OBSTACLES=false
+OBSTACLE_PROFILE=classic
 AVOIDANCE_MODE=""
 # Gazebo 默认"起来就跑"(gz sim -r): 仿真时间立即推进, 导航栈不用等手动点播放。
 # 想保持旧的"暂停等点播放"行为: --no-run 或 RUN_IMMEDIATELY=false。
@@ -381,6 +385,18 @@ while [ $# -gt 0 ]; do
     --sim-config) SIM_CONFIG_OVERRIDE="${2:?--sim-config 需要场景配置路径}"; shift 2 ;;
     --no-gui)     USE_GUI="false"; shift ;;
     --dynamic-obstacles) DYNAMIC_OBSTACLES=true; shift ;;
+    --obstacle-profile)
+      OBSTACLE_PROFILE="${2:?--obstacle-profile 需要障碍车配置名}"
+      case "$OBSTACLE_PROFILE" in
+        classic|patrol|wander|stop_go) ;;
+        *) echo "[错误] 未知障碍车配置: $OBSTACLE_PROFILE" >&2; exit 2 ;;
+      esac
+      DYNAMIC_OBSTACLES=true
+      shift 2 ;;
+    --obstacle-seed)
+      SRM27_OBSTACLE_SEED="${2:?--obstacle-seed 需要首车种子}"
+      DYNAMIC_OBSTACLES=true
+      shift 2 ;;
     --run)        RUN_IMMEDIATELY="true"; shift ;;
     --no-run)     RUN_IMMEDIATELY="false"; shift ;;
     --smoother)   USE_VELOCITY_SMOOTHER="True"; shift ;;
@@ -495,6 +511,11 @@ if [[ "$SRM27_ROBOT_MODEL" == dongshao && "$SRM27_DONGSHAO_MODE" == passage ]]; 
 fi
 GIMBAL_SPIN_WZ="${GIMBAL_SPIN_WZ:--1.0}"
 if [ "$DYNAMIC_OBSTACLES" = true ]; then
+  export SRM27_OBSTACLE_SEED="${SRM27_OBSTACLE_SEED:-2700}"
+  if [[ ! "$SRM27_OBSTACLE_SEED" =~ ^[0-9]{1,10}$ ]] || (( 10#$SRM27_OBSTACLE_SEED > 4294967291 )); then
+    echo "[错误] 障碍车种子必须是 0 至 4294967291 的整数" >&2
+    exit 2
+  fi
   export SRM27_OBSTACLE_LOG_DIR="${SRM27_OBSTACLE_LOG_DIR:-$WS_DIR/.sim_run/obstacles}"
 fi
 
@@ -679,6 +700,11 @@ while IFS='=' read -r key value; do
   SCENE_FIELDS["$key"]="$value"
 done <<< "$SCENE_SELECTION"
 WORLD="${SCENE_FIELDS[world]}"
+if [[ "$DYNAMIC_OBSTACLES" = true && ( ( "$WORLD" != rmul_2027 && "$WORLD" != rmuc_2027 ) ||
+      "${SCENE_FIELDS[paired]}" != True ) ]]; then
+  echo "[错误] 随机障碍车仅支持 RMUL / RMUC 2027 配套仿真世界和地图" >&2
+  exit 2
+fi
 if [ "$BEHAVIOR_TREE" = rmul_2027 ]; then
   if [[ "$WORLD" != rmul_2027 || "$(realpath "${SCENE_FIELDS[map]}")" != "$(realpath "$MAPS_DIR/rmul_2027/simulation/navigation.yaml")" ]]; then
     echo "[错误] 自动控区树需要 RMUL 2027 配套的仿真世界和地图" >&2
@@ -1198,6 +1224,9 @@ printf '参数文件  : %s\n' "$PARAMS_FILE"
 printf '控制器    : %s  (FollowPath = %s, trajectory_source = %s)\n' \
   "$CONTROLLER" "$FOLLOWPATH_PLUGIN" "$TRAJECTORY_SOURCE"
 printf '动态避障  : MINCO 轨迹绕行 + 点云安全保护 (随机障碍车 = %s)\n' "$DYNAMIC_OBSTACLES"
+if [ "$DYNAMIC_OBSTACLES" = true ]; then
+  printf '障碍车配置: %s (首车种子 = %s)\n' "$OBSTACLE_PROFILE" "$SRM27_OBSTACLE_SEED"
+fi
 if [ "$USE_ZLOC" = "true" ]; then
   printf '定位方式  : Z-Localization backend (map->odom 由 backend_node 发布)\n'
   printf '先验地图包: %s\n' "$ZLOC_MAP"
@@ -1276,7 +1305,7 @@ prekill_leftovers || exit 1
 
 # 云台自转必须传给**这里**：Gazebo 是这条单独命令拉起的（导航 launch 的
 # start_simulation 默认 False，不走那条路），漏了就永远是 0 = 云台锁死。
-SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} dynamic_obstacles:=${DYNAMIC_OBSTACLES} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} gimbal_world_rate:=${GIMBAL_WORLD_RATE} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
+SIM_CMD="ros2 launch srm27_gazebo_simulator srm_sim.launch.py robot_model:=${SRM27_ROBOT_MODEL} dongshao_mode:=${SRM27_DONGSHAO_MODE} world:=${WORLD} robot_name:=${ROBOT_NS} gui:=${USE_GUI} dynamic_obstacles:=${DYNAMIC_OBSTACLES} obstacle_profile:=${OBSTACLE_PROFILE} run_immediately:=${RUN_IMMEDIATELY} gimbal_spin_rate:=${GIMBAL_SPIN_WZ} gimbal_driver:=${GIMBAL_DRIVER} gimbal_world_rate:=${GIMBAL_WORLD_RATE} velocity_command_frame:=gimbal odom_link:=gimbal_yaw"
 
 if [ -n "$SIM_CONFIG_OVERRIDE" ]; then
   SIM_CMD="$SIM_CMD config_file:=$(printf '%q' "$SIM_CONFIG_OVERRIDE")"

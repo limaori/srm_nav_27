@@ -1,12 +1,12 @@
 // Copyright 2026 SRM
 // SPDX-License-Identifier: Apache-2.0
-#include <algorithm>
+#include "ObstacleMotion.hh"
 #include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <memory>
-#include <random>
+#include <optional>
 #include <string>
 #include <vector>
 #include <ignition/common/Console.hh>
@@ -35,29 +35,32 @@ public:
     gz::EntityComponentManager &, gz::EventManager &) override
   {
     name_ = sdf->Get<std::string>("model");
-    seed_.seed(sdf->Get<unsigned int>("seed", 27u).first);
-    speed_ = sdf->Get<double>("speed");
+    const auto seed = sdf->Get<unsigned int>("seed", 27u).first;
+    const auto mode = sdf->Get<std::string>("motion", "classic").first;
+    const auto speed = sdf->Get<double>("speed");
     slope_y_ = sdf->Get<double>("ground_slope_y", 0.).first;
-    lo_ = sdf->Get<Vec>("lower");
-    hi_ = sdf->Get<Vec>("upper");
-    if (!(speed_ > 0 && speed_ <= 3 && std::abs(slope_y_) <= 0.1 &&
-      hi_.X() > lo_.X() && hi_.Y() > lo_.Y()))
+    const auto lo = sdf->Get<Vec>("lower");
+    const auto hi = sdf->Get<Vec>("upper");
+    if (!(ObstacleMotion::supported(mode) && speed > 0 && speed <= 3 &&
+      std::abs(slope_y_) <= 0.1 && hi.X() > lo.X() && hi.Y() > lo.Y()))
     {
-      ignerr << "Invalid obstacle bounds/speed for " << name_ << std::endl;
+      ignerr << "Invalid obstacle motion/bounds/speed for " << name_ << std::endl;
       name_.clear();
       return;
     }
+    motion_.emplace(mode, seed, lo, hi, speed);
     if (sdf->HasElement("telemetry")) {
       log_.open(sdf->Get<std::string>("telemetry"));
       log_ << "t,x,y,z,ego_contact,field_contact\n" << std::fixed << std::setprecision(6);
     }
-    ignmsg << name_ << " cruise=" << speed_ << " m/s bounds=" << lo_ << " / " << hi_ << std::endl;
+    ignmsg << name_ << " motion=" << mode << " seed=" << seed << " cruise=" << speed
+           << " m/s bounds=" << lo << " / " << hi << std::endl;
   }
 
   void PreUpdate(const gz::UpdateInfo & info, gz::EntityComponentManager & ecm) override
   {
     const double dt = std::chrono::duration<double>(info.dt).count();
-    if (info.paused || name_.empty() || dt <= 0.0 || dt > 0.1) {return;}
+    if (info.paused || !motion_ || dt <= 0.0 || dt > 0.1) {return;}
     if (link_ == gz::kNullEntity) {
       const auto id = ecm.EntityByComponents(
         gz::components::Name(name_), gz::components::Model());
@@ -75,33 +78,15 @@ public:
           }
         }
       }
-      const auto start = gz::worldPose(link_, ecm).Pos();
-      target_.Set(start.X(), start.Y());
     }
     const auto pose = gz::worldPose(link_, ecm);
     const Vec pos(pose.Pos().X(), pose.Pos().Y());
     record(ecm, std::chrono::duration<double>(info.simTime).count(), pose.Pos());
-    if (pos.Distance(target_) < 0.045) {
-      // Reject short hops so even a 3 m/s vehicle gets to cruise between turns.
-      const double min_leg = (hi_ - lo_).Length() * 0.43;
-      for (int attempt = 0; attempt < 32; ++attempt) {
-        target_.Set(std::uniform_real_distribution<double>(lo_.X(), hi_.X())(seed_),
-          std::uniform_real_distribution<double>(lo_.Y(), hi_.Y())(seed_));
-        if (pos.Distance(target_) >= min_leg) {break;}
-      }
-    }
-    constexpr double accel = 12.0;
-    const auto delta = target_ - pos;
-    const auto distance = delta.Length();
-    const auto desired = delta * (std::min(speed_, std::sqrt(2 * accel * distance)) /
-      std::max(distance, 1e-6));
-    auto change = desired - velocity_;
-    if (change.Length() > accel * dt) {change *= accel * dt / change.Length();}
-    velocity_ += change;
+    const auto velocity = motion_->step(pos, dt);
     gz::Link link(link_);
     // Follow the carpet tangent, including downhill, without changing XY speed.
     link.SetLinearVelocity(ecm, pose.Rot().RotateVectorReverse(
-      {velocity_.X(), velocity_.Y(), velocity_.Y() * slope_y_}));
+      {velocity.X(), velocity.Y(), velocity.Y() * slope_y_}));
     link.SetAngularVelocity(ecm, ignition::math::Vector3d::Zero);
   }
 
@@ -132,9 +117,8 @@ private:
 
   gz::Entity link_{gz::kNullEntity};
   std::string name_;
-  Vec lo_, hi_, target_, velocity_{0, 0};
-  std::mt19937 seed_;
-  double speed_{0}, slope_y_{0}, next_log_{0};
+  std::optional<ObstacleMotion> motion_;
+  double slope_y_{0}, next_log_{0};
   std::ofstream log_;
   std::vector<gz::Entity> collisions_;
   bool ego_contact_{false}, field_contact_{false};

@@ -49,6 +49,7 @@ from srm27_robot_description import load_geometry, model_launch_actions
 from srm27_robot_description.model_builder import WHEEL_MOUNTING, build_sdf, build_urdf
 import numpy as np
 from srm27_gazebo_simulator.scene import legacy_world_sdf, select_scene
+from srm27_gazebo_simulator.obstacles import OBSTACLE_PROFILES, world_with_obstacles
 
 
 def _launch_setup(context):
@@ -65,10 +66,9 @@ def _launch_setup(context):
         raise FileNotFoundError(f"找不到世界 {selection.world} 的 SDF: {world_sdf}")
     world_sdf = str(world_sdf)
     if LaunchConfiguration("dynamic_obstacles").perform(context).lower() == "true":
-        from srm27_gazebo_simulator.obstacles import world_with_obstacles
-        from launch.actions import OpaqueFunction
         from launch.event_handlers import OnShutdown
-        generated = world_with_obstacles(world_sdf, selection.world)
+        generated = world_with_obstacles(
+            world_sdf, selection.world, LaunchConfiguration("obstacle_profile").perform(context))
         world_sdf = str(generated)
         context.register_event_handler(OnShutdown(on_shutdown=[
             OpaqueFunction(function=lambda context: generated.unlink(missing_ok=True))
@@ -362,6 +362,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "dynamic_obstacles", default_value="false",
                 description="启动地图对应的五辆随机快慢老哨障碍车",
+            ),
+            DeclareLaunchArgument(
+                "obstacle_profile", default_value="classic", choices=list(OBSTACLE_PROFILES),
+                description="障碍车布局与运动方式：经典随机、环线巡游、自由游走或随机启停",
             ),
             DeclareLaunchArgument(
                 "world_sdf",

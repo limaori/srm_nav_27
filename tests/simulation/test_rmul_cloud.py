@@ -2,9 +2,11 @@
 import itertools
 from pathlib import Path
 import sys
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,7 +14,7 @@ sys.path.insert(0, str(ROOT / 'src/bringup/srm27_nav_tools/scripts'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_gazebo_simulator'))
 sys.path.insert(0, str(ROOT / 'src/simulation/srm27_robot_description'))
 from cloud_motion import FloorMap, Tracker, Track, detect
-from srm27_gazebo_simulator.obstacles import PROFILES
+from srm27_gazebo_simulator.obstacles import OBSTACLE_PROFILES, PROFILES, world_with_obstacles
 
 
 def field(world='rmul_2027'):
@@ -20,14 +22,27 @@ def field(world='rmul_2027'):
     return FloorMap(np.asarray(Image.open(pgm))[::-1] < 250, .05, [-.5, -.5])
 
 
-def test_ground_only():
-    _check_drive_regions('rmul_2027', 6.3, [1.425, 7.225])
-    _check_drive_regions('rmuc_2027', 14., [3.825, 8.025])
-
-
-def _check_drive_regions(world, midline, spawn):
+@pytest.mark.parametrize('world, midline', [('rmul_2027', 6.3), ('rmuc_2027', 14.)])
+def test_ground_only(world, midline):
+    scene = yaml.safe_load((ROOT / 'maps' / world / 'simulation/sim.yaml').read_text())
+    spawn = [scene['robot']['x'], scene['robot']['y']]
+    assert OBSTACLE_PROFILES['classic'] == PROFILES
+    assert set(OBSTACLE_PROFILES) == {'classic', 'patrol', 'wander', 'stop_go'}
+    starts = set()
     grid = field(world)
-    vehicles = PROFILES[world]
+    for name, layouts in OBSTACLE_PROFILES.items():
+        vehicles = layouts[world]
+        _check_drive_regions(grid, world, midline, spawn, vehicles)
+        for start, *_ in vehicles:
+            assert start not in starts
+            starts.add(start)
+        if name != 'classic':
+            for (_, lo, hi, _), (_, lo2, hi2, _) in itertools.combinations(vehicles, 2):
+                gap = np.maximum(0, np.maximum(np.subtract(lo, hi2), np.subtract(lo2, hi)))
+                assert np.linalg.norm(gap) > .8
+
+
+def _check_drive_regions(grid, world, midline, spawn, vehicles):
     assert [v[3] for v in vehicles] == [1., 3., 3., 3., 1.]
     for index, (start, low, high, _) in enumerate(vehicles):
         assert all(a <= x <= b for a, x, b in zip(low, start, high))
@@ -38,6 +53,51 @@ def _check_drive_regions(world, midline, spawn):
                                                for a, b in zip(low, high)])))
         assert grid.clearance(xy).min() >= .38
         assert np.linalg.norm(xy - spawn, axis=1).min() > .8
+
+
+@pytest.mark.parametrize('world', ['rmul_2027', 'rmuc_2027'])
+@pytest.mark.parametrize('name', list(OBSTACLE_PROFILES))
+def test_obstacle_world(world, name, monkeypatch, tmp_path):
+    monkeypatch.setenv('SRM27_OBSTACLE_SEED', '4200')
+    monkeypatch.setenv('SRM27_OBSTACLE_LOG_DIR', str(tmp_path))
+    source = ROOT / 'maps' / world / 'simulation/world.sdf'
+    args = [] if name == 'classic' else [name]
+    path = world_with_obstacles(source, world, *args)
+    try:
+        scene = ET.parse(path).getroot().find('world')
+    finally:
+        path.unlink()
+    plugins = [p for p in scene.findall('plugin') if p.get('name').endswith('RandomObstacleSystem')]
+    assert len(plugins) == 5
+    for i, (plugin, car) in enumerate(zip(plugins, OBSTACLE_PROFILES[name][world])):
+        start, lo, hi, speed = car
+        model = f'random_obstacle_legacy_{i+1}'
+        assert plugin.findtext('model') == model
+        assert plugin.findtext('motion') == name
+        assert int(plugin.findtext('seed')) == 4200 + i
+        assert float(plugin.findtext('speed')) == speed
+        assert plugin.findtext('telemetry') == str(tmp_path / f'{model}.csv')
+        assert tuple(map(float, plugin.findtext('lower').split())) == lo
+        assert tuple(map(float, plugin.findtext('upper').split())) == hi
+        body = scene.find(f"model[@name='{model}']")
+        assert not list(body.iter('sensor')) and not list(body.iter('plugin'))
+        assert tuple(map(float, body.findtext('pose').split()[:2])) == start
+        slope = float(plugin.findtext('ground_slope_y'))
+        assert slope == (0. if world == 'rmul_2027' else .02619 if start[1] < 8.0015 else -.02619)
+
+
+def test_unknown_obstacle_config_rejected_before_generating_world():
+    with pytest.raises(ValueError):
+        world_with_obstacles('unused', 'rmul_2027', 'typo')
+    with pytest.raises(ValueError):
+        world_with_obstacles('unused', 'unknown', 'wander')
+
+
+@pytest.mark.parametrize('seed', ['-1', '3.5', str(2**32 - 4)])
+def test_invalid_obstacle_seed_rejected_before_generating_world(monkeypatch, seed):
+    monkeypatch.setenv('SRM27_OBSTACLE_SEED', seed)
+    with pytest.raises(ValueError):
+        world_with_obstacles('unused', 'rmul_2027', 'wander')
 
 
 def test_rmuc_inner_passage_slope_sidewalls_match_collision_mesh():
