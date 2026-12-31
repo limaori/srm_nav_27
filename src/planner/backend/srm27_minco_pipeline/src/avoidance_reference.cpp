@@ -543,17 +543,6 @@ std::vector<Opening> passingSpace(
     // can still shorten the local horizon to a validated stop.
     const bool committed = !closing_side && std::abs(separation) > 0.42 && arc <= 1.65 &&
                            n.dot(rows.front().normal) > 0.84 && car.observation_age >= 0.0;
-    // A diagonal oncoming vehicle can occupy the initially wider
-    // shoulder before we reach it. Rank the measured openings by the
-    // space left during approach. A forecast may take space away but
-    // cannot make a presently blocked shoulder passable.
-    const bool closing_laterally =
-      r.road_space && !committed && forward < -.25 && car.observation_age >= 0. &&
-      car.observation_age < .20 && car.confidence >= .58 && recent.norm() > .12 &&
-      recent.dot(car.velocity) > .86 * recent.norm() * car.velocity.norm() &&
-      drift * recent.dot(n) > 0. && n.dot(rows.front().normal) > .84;
-    const double motion =
-      closing_laterally ? drift * std::clamp(nearest->eta + car.observation_age, 0., .65) : 0.;
     double best = -kInf;
     double selected = 0.0;
     double space = 0.0;
@@ -565,8 +554,7 @@ std::vector<Opening> passingSpace(
       const double offset = sign * std::min(1.0, width);
       const double previous =
         r.previous_detour.empty() ? 0.0 : distanceToPrevious(r.previous_detour, seen + offset * n);
-      const double available = width - std::max(0., sign * motion);
-      const double score = available + (available >= required + 0.03 ? 1.0 : 0.0) -
+      const double score = width + (width >= required + 0.03 ? 1.0 : 0.0) -
                            0.15 * std::abs(offset - projected) - 1.60 * previous;
       if (score > best) {
         best = score;
@@ -580,14 +568,9 @@ std::vector<Opening> passingSpace(
     // narrowing. Re-evaluate on every scan and leave the waypoints intact.
     double limit = kInf;
     const double closing = -car.velocity.dot(tangent);
-    const double drift_loss =
-      std::clamp(selected * drift * (nearest->eta + car.observation_age), -.12, .24);
-    // A newly opening lane can still be occupied by a braking or
-    // reversing vehicle. Use the observed sweep when reserving space
-    // for the stop. A receding forecast never grants permission to pass.
-    const double used =
-      closing_laterally ? std::max({0., selected * motion, -selected * recent.dot(n)}) : drift_loss;
-    const double usable = space - used;
+    const double usable =
+      space - std::clamp(
+                selected * car.velocity.dot(n) * (nearest->eta + car.observation_age), -0.12, 0.24);
     const double reserve = required + 0.21;
     if (
       r.road_space && arc > 0.65 && arc < 2.5 && car.observation_age >= 0.0 &&
