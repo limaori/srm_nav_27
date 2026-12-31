@@ -83,6 +83,18 @@ public:
       } else {
         chooseTarget(pos);
       }
+    } else if (mode_ != "classic") {
+      // Abandon an unreachable waypoint instead of pinning another car to a
+      // wall. Only progress toward our own waypoint counts, not wheel motion,
+      // contact flags or jitter. A planned stop never enters this branch.
+      const auto remaining = pos.Distance(target_);
+      stalled_ += dt;
+      if (remaining <= progress_distance_ - .10) {
+        progress_distance_ = remaining;
+        stalled_ = 0.;
+      } else if (stalled_ >= 1.) {
+        chooseTarget(pos);
+      }
     }
 
     constexpr double accel = 12.0;
@@ -151,12 +163,14 @@ private:
       }
       heading_ = (target_ - pos).Normalized();
     }
+    progress_distance_ = pos.Distance(target_);
+    stalled_ = 0.;
   }
 
   std::string mode_;
   std::mt19937 rng_;
   Vec lo_, hi_, target_, heading_{0, 0}, velocity_{0, 0};
-  double speed_, pause_{0.};
+  double speed_, pause_{0.}, progress_distance_{0.}, stalled_{0.};
   int corner_{0}, stride_{1}, legs_left_{0};
   bool started_{false};
 };

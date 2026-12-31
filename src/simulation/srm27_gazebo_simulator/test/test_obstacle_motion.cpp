@@ -160,3 +160,25 @@ TEST(ObstacleMotion, RespectsImpactAndContinuedFallOnBothSlopes)
   ObstacleMotion classic("classic", 2701, {0, 0}, {4, 4}, 3.);
   EXPECT_EQ(classic.driveVelocity({0., 3.}, {0., 0., -1.}, .02, .002), Vector3d(0., 3., .06));
 }
+
+TEST(ObstacleMotion, BlockedCarRetargetsWithoutReadingContactOrAdvancingOnPause)
+{
+  for (const std::string mode : {"patrol", "wander", "stop_go", "classic"}) {
+    SCOPED_TRACE(mode);
+    ObstacleMotion car(mode, 2701, {0, 0}, {4, 4}, 3.);
+    const Vec pos(.5, .5);
+    Vec previous = car.step(pos, .002);
+    const auto initial = previous.Normalized();
+    bool changed = false;
+    for (int i = 1; i <= 1600; ++i) {
+      const auto jitter = Vec(0., i % 2 ? .003 : -.003);
+      const Vec v = car.step(pos + jitter, .002);
+      ASSERT_LE(v.Distance(previous), .024 + 1.e-8);
+      ASSERT_EQ(v, car.step(pos + jitter, 0.));
+      previous = v;
+      if (v.Length() > .5 && v.Normalized().Dot(initial) < .99) {changed = true;}
+      if (i < 500) {ASSERT_FALSE(changed);}
+    }
+    EXPECT_EQ(changed, mode != "classic");
+  }
+}
