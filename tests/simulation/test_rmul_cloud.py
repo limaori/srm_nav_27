@@ -253,6 +253,24 @@ def test_passage_timing_requires_fold_before_turn_and_new_ready_before_entry():
     assert not passage_timing(dict(passage=[]))
 
 
+def test_goal_audit_scores_the_requested_point_and_explains_a_shifted_endpoint():
+    from rmul_avoidance_report import goal_audit
+    # A path ending 30 cm short and a stop 27 cm before that can still
+    # return action status 4 while failing the physical 45 cm condition.
+    ego = np.array([[0., 0., 0.], [1., 1.43, 0.], [2., 3., 0.], [3., 4., 0.], [4., 5., 0.]])
+    goals = [[0., 2., 0.], [1.1, 3., 0.], [2.1, 4., 0.], [3.1, 5., 0.]]
+    results = [[1., 4], [2., 6], [3., 4], [4., 4]]
+    plans = [[.5, 'map', [[1., 0.], [1.7, 0.]]], [.2, 'map', [[2., 0.]]],
+             [1.3, 'odom', [[1., 0.]]], [2.2, 'map', [[3., 0.]]], [2.5, 'map', []]]
+    rows, max_error = goal_audit(ego, plans, goals, results)
+    assert max_error == rows[0]['error_m'] == .57
+    assert rows[0]['plan_offset_m'] == .3 and rows[0]['distance_to_plan_end_m'] == .27
+    assert [r['arrived'] for r in rows] == [False, False, True, True]
+    assert rows[1]['status'] == 6
+    assert all(r['plan_end_xy'] is None and r['plan_offset_m'] is None and
+               r['distance_to_plan_end_m'] is None for r in rows[1:])
+
+
 def test_path_audit_ignores_trimmed_prefixes_and_goal_and_frame_changes():
     from rmul_avoidance_report import path_audit
     original = [[0., 0.], [0., 0.], [5., 0.]]

@@ -230,6 +230,30 @@ def passage_timing(rows):
     return events
 
 
+def goal_audit(ego, plans, goals, results):
+    """Score the requested map point even when the last plan ends at a snapped cell."""
+    actual = positions(ego, [r[0] for r in results])
+    errors = np.linalg.norm(actual - np.asarray([g[1:3] for g in goals]), axis=1)
+    rows = []
+    for i, (goal, result, xy, error) in enumerate(zip(goals, results, actual, errors), 1):
+        start, x, y = goal[:3]
+        end, status = result[:2]
+        # A newer empty path or a different frame invalidates the older endpoint.
+        plan = max((p for p in plans if start <= p[0] <= end), key=lambda p: p[0], default=None)
+        endpoint = None
+        if plan and plan[1] == 'map' and plan[2]:
+            point = plan[2][-1]
+            if len(point) == 2 and all(math.isfinite(v) for v in point):
+                endpoint = point
+        rows.append(dict(index=i, result_s=end, status=status, requested_xy=[x, y],
+                         actual_xy=xy.round(4).tolist(), error_m=round(float(error), 4),
+                         plan_end_xy=endpoint,
+                         plan_offset_m=round(math.dist(endpoint, (x, y)), 4) if endpoint else None,
+                         distance_to_plan_end_m=round(math.dist(endpoint, xy), 4) if endpoint else None,
+                         arrived=bool(status == 4 and error <= .45)))
+    return rows, round(float(errors.max()), 3)
+
+
 def path_audit(plans, goals, results):
     """Compare each new two-metre prefix with the preceding path of the same action."""
     changes = []
@@ -451,9 +475,8 @@ def evaluate(directory):
             raise ValueError('Missing ground truth in the action interval')
     # A successful action can still end at the wrong physical location
     # after an odometry jump. Check the 0.4 m goal window with 5 cm slack.
-    errors = np.linalg.norm(positions(ego, [r[0] for r in results]) -
-                            np.asarray([g[1:3] for g in goals]), axis=1)
-    results = [(r[0], r[1] if err <= .45 else 0) for r, err in zip(results, errors)]
+    goal_results, max_error = goal_audit(ego, rows['plan'], goals, results)
+    results = [(r['result_s'], 4 if r['arrived'] else 0) for r in goal_results]
     matches, good, total = observations(rows, vehicles, start, end)
     events = [dict(car=i+1, **event) for i, car in enumerate(vehicles)
               for event in encounters(ego, car, matches[i], results)]
@@ -477,8 +500,8 @@ def evaluate(directory):
     return dict(name=directory.name, duration_s=round(end-start, 2), world=world,
                 planned_goals=planned, required_tunnels=required,
                 complete=arrived == len(goals) == planned and set(required) <= set(tunnels),
-                goals=len(goals), arrived=arrived,
-                max_goal_error_m=round(float(errors.max()), 3),
+                goals=len(goals), arrived=arrived, goal_results=goal_results,
+                max_goal_error_m=max_error,
                 tunnels=tunnels, tunnel_directions=directions, measured=total, matched=good,
                 chassis_median=round(float(np.median(ego[:, 6])), 3),
                 gimbal_median=round(float(np.median(ego[:, 7])), 3),
@@ -500,6 +523,9 @@ def main():
         (path / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         reports.append(report)
         run = report.pop('events')
+        missed = [r for r in report.pop('goal_results') if not r['arrived']]
+        for result in missed:
+            print('Missed goal', result)
         events.extend(run)
         print({k: v for k, v in report.items() if k != 'mobility'},
               'passed', sum(e['passed'] for e in run), '/', len(run))

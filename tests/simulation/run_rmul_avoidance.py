@@ -235,7 +235,11 @@ def main():
             for point in points:
                 if not node.navigate(*point):
                     break
-            node.wait(1.)
+            # Each car flushes every 25 samples at 50 Hz of simulation time.
+            # One wall second can be shorter than that on a busy simulator.
+            flush_after = node.now() + .55
+            if not node.wait(12., lambda: node.now() >= flush_after):
+                raise RuntimeError('Simulation did not advance enough to flush obstacle telemetry')
             for i in range(1, 6):
                 name = f'random_obstacle_legacy_{i}.csv'
                 shutil.copyfile(ROOT / '.sim_run/obstacles' / name, args.output / name)
@@ -245,8 +249,11 @@ def main():
     report = evaluate(args.output)
     (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     events = report['events']
-    print({k: v for k, v in report.items() if k not in ('events', 'mobility')},
+    print({k: v for k, v in report.items() if k not in ('events', 'mobility', 'goal_results')},
           'passed', sum(e['passed'] for e in events), '/', len(events))
+    for result in report['goal_results']:
+        if not result['arrived']:
+            print('Missed goal', result)
     print('mobility', mobility_summary([report]))
     if not report['complete']:
         raise SystemExit('Incomplete circuit')
