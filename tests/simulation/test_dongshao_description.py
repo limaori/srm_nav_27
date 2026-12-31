@@ -80,10 +80,26 @@ class DongshaoDescriptionTest(unittest.TestCase):
                 axis = np.fromstring(j.find('axis').get('xyz'), sep=' ')
                 self.assertAlmostEqual(np.linalg.norm(axis), 1., places=8)
 
-    def test_zero_pose_matches_step_assembly(self):
+    def test_zero_pose_matches_step_assembly_and_revised_camera_mounts(self):
         poses = forward_kinematics(self.robot)
-        for link, transform in self.manifest['assembled_link_poses'].items():
-            np.testing.assert_allclose(poses[link], transform, atol=3e-9, err_msg=link)
+        assembly = self.manifest['assembled_link_poses']
+        # The mesh manifest preserves the original assembly. The camera brackets
+        # were adjusted after export (0aef409). Pin the revised parent-relative
+        # transforms independently of the YAML used to generate both URDFs.
+        mounts = {
+            'camera_link': ('small_pitch', [.209413283, -.056323997, .010102988], [0., -.009523365, 0.]),
+            'camera_aux_left_link': ('gimbal_yaw', [-.181183235, .188094134, .125], [0., 0., 2.397247037]),
+            'camera_aux_right_link': ('gimbal_yaw', [-.181702296, -.187595513, .125], [0., 0., -2.400010276]),
+        }
+        self.assertTrue(mounts.keys() <= assembly.keys())
+        for link, expected in assembly.items():
+            if link in mounts:
+                parent, xyz, rpy = mounts[link]
+                mount = np.eye(4)
+                mount[:3, 3] = xyz
+                mount[:3, :3] = Rotation.from_euler('xyz', rpy).as_matrix()
+                expected = assembly[parent] @ mount
+            np.testing.assert_allclose(poses[link], expected, atol=3e-9, err_msg=link)
         self.assertIn('encoder offsets uncalibrated', self.geometry['coordinate_convention']['joint_zero'])
 
     def test_lidar_ignores_both_pitch_axes_and_small_yaw(self):
@@ -273,10 +289,11 @@ def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
                 assert np.allclose(frames['front_mid360'], expected['livox_frame'], atol=2e-8)
             small = robot.find("joint[@name='small_yaw_joint']")
             big = robot.find("joint[@name='gimbal_yaw_joint']")
-            assert small.get('type') == ('fixed' if mode == 'passage' else 'revolute')
+            assert small.get('type') == 'fixed'
             assert big.get('type') == ('fixed' if mode == 'passage' else 'continuous')
-            assert joint_map['big_pitch'].get('type') == 'fixed'
-            assert joint_map['small_pitch'].get('type') == 'fixed'
+            pitch_kind = 'fixed' if mode == 'passage' else 'revolute'
+            for name in ('big_pitch', 'small_pitch'):
+                assert joint_map[name].get('type') == pitch_kind
         sdf = ET.fromstring(build_sdf(geometry, gimbal_spin_rate=1.5, gimbal_driver='external'))
         model = sdf.find('model')
         assert len(model.findall('link')) == len({x.get('name') for x in model.findall('link')})
@@ -284,9 +301,15 @@ def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
         assert model.find("link[@name='front_mid360']/sensor[@name='front_mid360_lidar']") is not None
         assert float(geometry['collision']['envelope_radius']) >= math.hypot(*geometry['collision']['passage_size_xy']) / 2
         if mode == 'normal':
-            hold = model.find("plugin[@name='ignition::gazebo::systems::JointPositionController']")
-            assert hold.findtext('joint_name') == 'small_yaw_joint'
-            assert hold.findtext('initial_position') == '0'
+            # The runtime driver folds both pitch joints before yaw alignment.
+            # Small yaw is locked mechanically in this model, unlike the preview.
+            assert model.find("joint[@name='small_yaw_joint']").get('type') == 'fixed'
+            assert not any(p.findtext('joint_name') == 'small_yaw_joint' for p in model.findall('plugin'))
+            driver = model.find('plugin[command_in_gimbal_frame]')
+            angles = np.fromstring(driver.findtext('passage_angles'), sep=' ')
+            np.testing.assert_allclose(angles, [1.477, -1.443, -.153], atol=1.e-9)
+            for joint in ('big_pitch_joint', 'small_pitch_joint', 'gimbal_yaw_joint'):
+                assert model.find(f"joint[@name='{joint}']").get('type') == 'revolute'
             assert float(geometry['collision']['overall_height']) > 0.35
         if mode == 'passage':
             assert not any(p.find('gimbal_spin_rate') is not None and float(p.find('gimbal_spin_rate').text)
@@ -297,16 +320,22 @@ def test_runtime_adapter_preserves_cad_fk_and_posture_locks():
             }
             # Check the preview mesh separately from the millimetre-rounded navigation bound.
             preview = forward_kinematics(expanded(), positions)
-            top = max(
-                (vertices(v['mesh']) @ preview[name][2, :3]).max() + preview[name][2, 3]
+            cloud = np.concatenate([
+                vertices(v['mesh']) @ preview[name][:3, :3].T + preview[name][:3, 3]
                 for name, link in cad['links'].items() for v in link['visuals']
-            )
-            assert 0.244 < top < 0.245
-            assert geometry['collision']['overall_height'] == 0.245
-            offset = geometry['collision']['passage_lateral_offset']
-            assert math.isclose(offset, 0.04883, abs_tol=0.0001)
+            ])
+            top = cloud[:, 2].max()
+            assert math.isclose(top, .245019, abs_tol=.00001)
+            assert geometry['collision']['overall_height'] == math.ceil(top * 1000) / 1000 == .246
             assert math.isclose(geometry['collision']['passage_forward_yaw'], math.pi)
-            assert np.allclose(geometry['collision']['passage_size_xy'], [0.736, 0.6945], atol=0.002)
+            # Rear edge first. Mirror both axes, then centre the entire lowered mesh.
+            x, y = -cloud[:, :2].T
+            offset = geometry['collision']['passage_lateral_offset']
+            assert math.isclose(offset, .0430, abs_tol=.0001)
+            assert math.isclose((y + offset).max(), -(y + offset).min(), abs_tol=1.e-7)
+            size = geometry['collision']['passage_size_xy']
+            np.testing.assert_allclose(size, [2 * abs(x).max(), np.ptp(y)], atol=1.e-7)
+            np.testing.assert_allclose(size, [.73751, .68298], atol=.0001)
 
 
 def test_real_dongshao_description_keeps_sensor_tree_connected():
@@ -326,7 +355,7 @@ def test_real_dongshao_description_keeps_sensor_tree_connected():
 
 
 def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
-    """All launch paths use the same preset and LiDAR-to-gimbal transform."""
+    """Simulation uses CAD axes. The real MID-360 reports in its driver frame."""
     import math
     import sys
     import xml.etree.ElementTree as ET
@@ -349,12 +378,16 @@ def test_dashboard_runtime_sensor_mounting_and_passage_velocity_frame():
         fallback = load_lidar_extrinsic('dongshao', mode, 'gimbal_yaw')
         assert np.allclose(transform(sim_mount['xyz'], sim_mount['rpy']),
                            transform(fallback['xyz'], fallback['rpy']), atol=1e-9)
+        # Rotate only the local sensor axes. A rotation around the chassis
+        # origin would incorrectly change both the mounting point and tilt.
+        cad_mount = transform(geometry['lidar']['xyz'], geometry['lidar']['rpy'])
+        expected_real = cad_mount @ transform(rpy=(0., 0., -math.pi / 2))
         for inverted in (False, True):
             xml, mounting = build_description(str(params), '', '', robot_model='dongshao',
                 dongshao_mode=mode, gimbal_is_root=inverted)
             real = ET.fromstring(xml)
-            assert np.allclose(transform(mounting['xyz'], mounting['rpy']),
-                transform(geometry['lidar']['xyz'], geometry['lidar']['rpy']), atol=1e-8)
+            np.testing.assert_allclose(transform(mounting['xyz'], mounting['rpy']),
+                                       expected_real, atol=1.e-8)
             assert real.find("joint[@name='small_yaw_joint']").get('type') == 'fixed'
             assert real.find("link[@name='livox_imu']") is not None
             assert real.find("link[@name='livox_scan']") is not None
