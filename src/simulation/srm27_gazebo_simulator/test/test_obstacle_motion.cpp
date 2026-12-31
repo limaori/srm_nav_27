@@ -134,3 +134,29 @@ TEST(ObstacleMotion, AlignsWithCarpetAfterRollWithoutDrivingYaw)
   ObstacleMotion classic("classic", 2702, {0, 0}, {1, 3}, 3.);
   EXPECT_EQ(classic.levelingRate(Quaterniond(.2, 0., 0.), .02619), Vector3d::Zero);
 }
+
+TEST(ObstacleMotion, RespectsImpactAndContinuedFallOnBothSlopes)
+{
+  using ignition::math::Vector3d;
+  for (const auto mode : {"patrol", "wander", "stop_go"}) {
+    ObstacleMotion car(mode, 2701, {0, 0}, {4, 4}, 3.);
+    for (double slope : {0., -.02619, .02619}) {
+      const Vec target(1.8, 2.4);
+      const Vector3d cruise(1.8, 2.4, slope * 2.4);
+      EXPECT_EQ(car.driveVelocity(target, cruise, slope, .002), cruise);
+      const auto stalled = car.driveVelocity(target, Vector3d::Zero, slope, .002);
+      EXPECT_NEAR(std::hypot(stalled.X(), stalled.Y()), .03, 1.e-9);
+      EXPECT_NEAR(stalled.Z(), stalled.Y() * slope, 1.e-9);
+      auto measured = cruise;
+      double height = .56;
+      for (int i = 0; i < 175; ++i) {
+        const auto command = car.driveVelocity(target, measured, slope, .002);
+        measured = command - Vector3d(0., 0., 9.81 * .002);
+        height += (measured.Z() - measured.Y() * slope) * .002;
+      }
+      EXPECT_LT(height, 0.);  // 0.56 m free fall takes less than 0.35 s.
+    }
+  }
+  ObstacleMotion classic("classic", 2701, {0, 0}, {4, 4}, 3.);
+  EXPECT_EQ(classic.driveVelocity({0., 3.}, {0., 0., -1.}, .02, .002), Vector3d(0., 3., .06));
+}

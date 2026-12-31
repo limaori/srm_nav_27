@@ -27,6 +27,26 @@ public:
     double speed)
   : mode_(mode), rng_(seed), lo_(lo), hi_(hi), speed_(speed) {}
 
+  // Reapplying the full cruise command after a collision can drive a car up
+  // another chassis. Limit the velocity correction relative to actual motion.
+  // Preserve downward motion normal to the carpet so gravity can accumulate.
+  ignition::math::Vector3d driveVelocity(
+    const Vec & requested, const ignition::math::Vector3d & measured,
+    double slope_y, double dt) const
+  {
+    if (mode_ == "classic") {
+      return {requested.X(), requested.Y(), requested.Y() * slope_y};
+    }
+    const Vec current(measured.X(), measured.Y());
+    Vec change = requested - current;
+    // Allow 12 m/s² of commanded acceleration plus wheel friction and slope.
+    const double limit = 15. * dt;
+    if (change.Length() > limit) {change *= limit / change.Length();}
+    const auto xy = current + change;
+    const double falling = std::min(0., measured.Z() - measured.Y() * slope_y);
+    return {xy.X(), xy.Y(), xy.Y() * slope_y + falling};
+  }
+
   // A zero angular velocity leaves the residual roll of each wheel impact
   // locked in. Align the body Z axis with the local carpet normal instead.
   // Both the error and Gazebo's angular command are in the link frame.

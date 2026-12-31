@@ -68,6 +68,7 @@ public:
       gz::Model model(id);
       link_ = model.LinkByName(ecm, "base_link");
       if (link_ == gz::kNullEntity) {return;}
+      gz::Link(link_).EnableVelocityChecks(ecm);
       if (log_.is_open()) {
         for (const auto link : model.Links(ecm)) {
           for (const auto collision : gz::Link(link).Collisions(ecm)) {
@@ -84,9 +85,9 @@ public:
     record(ecm, std::chrono::duration<double>(info.simTime).count(), pose.Pos());
     const auto velocity = motion_->step(pos, dt);
     gz::Link link(link_);
-    // Follow the carpet tangent, including downhill, without changing XY speed.
+    const auto measured = link.WorldLinearVelocity(ecm).value_or(ignition::math::Vector3d::Zero);
     link.SetLinearVelocity(ecm, pose.Rot().RotateVectorReverse(
-      {velocity.X(), velocity.Y(), velocity.Y() * slope_y_}));
+      motion_->driveVelocity(velocity, measured, slope_y_, dt)));
     link.SetAngularVelocity(ecm, motion_->levelingRate(pose.Rot(), slope_y_));
   }
 
