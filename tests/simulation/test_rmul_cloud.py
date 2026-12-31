@@ -100,14 +100,43 @@ def test_invalid_obstacle_seed_rejected_before_generating_world(monkeypatch, see
         world_with_obstacles('unused', 'rmul_2027', 'wander')
 
 
+def rmuc_collision_mesh():
+    arena = ROOT / 'maps/rmuc_2027'
+    triangle = np.dtype([('normal', '<f4', 3), ('vertices', '<f4', (3, 3)), ('attr', '<u2')])
+    return np.fromfile(arena / 'simulation/field_collision.stl', dtype=triangle, offset=84)
+
+
+def test_rmuc_cars_clear_steps_in_the_collision_mesh():
+    # The navigation grid allows traversable platforms 20 cm above the carpet.
+    # An obstacle car only follows the carpet slope. Keep its full 66 cm footprint
+    # plus a 2 cm margin on that slope, including when passing a diagonal wall.
+    points = rmuc_collision_mesh()['vertices']
+    y = points[:, :, 1]
+    dz = points[:, :, 2] - .02619 * np.minimum(y, 16.003 - y)
+    obstacles = points[dz.max(axis=1) > .005, :, :2]
+    lower, upper = obstacles.min(axis=1), obstacles.max(axis=1)
+    for profile, worlds in OBSTACLE_PROFILES.items():
+        for i, (_, lo, hi, _) in enumerate(worlds['rmuc_2027'], 1):
+            lo, hi = np.array(lo) - .35, np.array(hi) + .35
+            # Separating axes for a rectangle and a projected triangle are X, Y
+            # and the normals to the triangle's three edges.
+            overlap = ((upper >= lo) & (lower <= hi)).all(axis=1)
+            vertices = obstacles[overlap] - (lo + hi) / 2
+            edges = np.roll(vertices, -1, axis=1) - vertices
+            axes = edges[:, :, ::-1] * [1, -1]
+            projections = axes @ vertices.transpose(0, 2, 1)
+            radius = np.abs(axes) @ ((hi - lo) / 2)
+            separated = (projections.max(axis=2) < -radius) | (projections.min(axis=2) > radius)
+            assert separated.any(axis=1).all(), (profile, i)
+
+
 def test_rmuc_inner_passage_slope_sidewalls_match_collision_mesh():
     arena = ROOT / 'maps/rmuc_2027'
     source = yaml.safe_load((arena / 'step_scene.yaml').read_text())
     scene = yaml.safe_load((arena / 'simulation/sim.yaml').read_text())
     assert scene['passage_model'] == source['passage_model']
     assert scene['passage_static_half_width'] == source['passage_static_half_width'] == .385
-    triangle = np.dtype([('normal', '<f4', 3), ('vertices', '<f4', (3, 3)), ('attr', '<u2')])
-    mesh = np.fromfile(arena / 'simulation/field_collision.stl', dtype=triangle, offset=84)
+    mesh = rmuc_collision_mesh()
     x, y = mesh['vertices'][:, :, 0], mesh['vertices'][:, :, 1]
     # Select the long, inward-facing sidewalls. Their upper corners extend
     # beyond the points where the sloped floor meets the lower edge.
