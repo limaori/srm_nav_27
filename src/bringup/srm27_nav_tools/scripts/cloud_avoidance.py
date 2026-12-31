@@ -73,6 +73,10 @@ def guard_profile(config_path, model, posture, simulation, scene_path='', speed_
     level_arena = (simulation and scene.get('world') == 'rmul_2027' and
                    model == 'dongshao' and posture == 'normal')
     return dict(goal_tolerance=float(checker['xy_goal_tolerance']),
+                path_request_topic=local.get('path_request_topic', follow.get(
+                    'path_request_topic', 'planning/follow_path')),
+                trajectory_topic=local.get('trajectory_topic', follow.get(
+                    'trajectory_topic', 'planning/minco_trajectory')),
                 floor_lidar=geometry['lidar'] if level_arena else None,
                 envelope_radius=float(radius), static_clearance=float(clearance),
                 drive_acceleration=float(accel), braking_deceleration=float(brake), actuation_delay=float(delay),
@@ -114,7 +118,8 @@ class CloudAvoidance(Node):
             dt=setting('prediction_dt', .02), accel=setting('drive_acceleration', 10.),
             arena=bool(profile.get('floor_lidar')),
             supervise=self.declare_parameter('minco_avoidance', False).value)
-        self.get_logger().info(f'动态避障策略 predictive，包络 {self.guard.radius:.3f} m，'
+        strategy = 'MINCO 轨迹绕行 + 点云保护' if self.guard.supervise else '速度预测保护'
+        self.get_logger().info(f'动态避障策略 {strategy}，包络 {self.guard.radius:.3f} m，'
                                f'加速 {self.guard.accel:.3f} m/s²，制动 {self.guard.brake:.3f} m/s²，'
                                f'MPC 步长 {self.guard.dt:.3f} s')
         self.command_stamp = -math.inf
@@ -154,8 +159,10 @@ class CloudAvoidance(Node):
         lidar = profile.get('floor_lidar')
         self.floor = FlatFloor(lidar) if lidar and not self.terrain_heights else None
         if self.guard.supervise:
-            subscribe(MincoPathRequest, 'planning/follow_path', self.on_request_bytes, 1, raw=True)
-            subscribe(MincoTrajectory, 'planning/minco_trajectory', self.on_trajectory, 1)
+            subscribe(MincoPathRequest, profile.get('path_request_topic', 'planning/follow_path'),
+                      self.on_request_bytes, 1, raw=True)
+            subscribe(MincoTrajectory, profile.get('trajectory_topic', 'planning/minco_trajectory'),
+                      self.on_trajectory, 1)
         self.planes = deque(maxlen=6)
         if self.floor:
             subscribe(Odometry, 'lidar_odometry', self.on_lidar, qos_profile_sensor_data)
@@ -544,7 +551,7 @@ class CloudAvoidance(Node):
             msg.linear.x, msg.linear.y = map(float, safe)
         self.output.publish(msg)
         if self.status.get_subscription_count():
-            info.update(self.scan_stats, t=now, epoch=self.epoch,
+            info.update(self.scan_stats, t=now, epoch=self.epoch, minco_avoidance=self.guard.supervise,
                         input_xy=command.tolist() if math.isfinite(speed) else None,
                         output_xy=[msg.linear.x, msg.linear.y],
                         measured=float(np.linalg.norm(self.velocity))

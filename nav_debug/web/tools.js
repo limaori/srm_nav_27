@@ -717,7 +717,7 @@ function moduleRows() {
     const shadow = s?.mode === 'shadow';
     const output = Number.isFinite(s?.output) ? fmt(s.output) + ' m/s' : '—';
     const label = shadow && Number.isFinite(s?.proposed) ? '影子 · ' : '';
-    row('avoidance', '动态避障', label + (reason || '未知'),
+    row('avoidance', s?.minco_avoidance ? 'MINCO 避障保护' : '动态避障', label + (reason || '未知'),
       '输出 ' + output + (label ? ' · 候选 ' + fmt(s.proposed) : ''), 'avoidance/status', 'speed',
       ['legacy', 'clear', 'upstream', 'passage'].includes(s?.reason) ? 'info' : 'warn', 600);
   }
@@ -971,7 +971,7 @@ function openDetail(i) {
       if (t - r[0] > 600) html += note('以下是断流前的末帧。');
       if (s.mode === 'shadow') html += note('影子模式由原版控制，干预原因和安全余量来自预测候选。');
       html += note('安全余量含车体和不确定度，负值代表侵入预测安全区。沿指令方向速度为投影值。');
-      details.push(['模式', s.mode], ['原因', s.reason], ['使用 MPC', s.mpc == null ? '—' : s.mpc ? '是' : '否'],
+      details.push(['模式', s.minco_avoidance ? 'MINCO 绕行 + 点云保护' : s.mode], ['原因', s.reason], ['使用 MPC', s.mpc == null ? '—' : s.mpc ? '是' : '否'],
         ['目标 ID', s.target ?? '—'], ['目标速度', value('target_speed', ' m/s')],
         ['置信度', value('confidence')], ['观测年龄', value('age', ' s')],
         ['原指令 TTC', value('ttc', ' s')], ['原指令最小余量', value('gap', ' m')],
@@ -1005,6 +1005,9 @@ function openDetail(i) {
         'stop_reason',
         'planning_result',
         'external_validation_result',
+        'reference_conflict',
+        'passing_seed',
+        'min_reference_weight',
         'trajectory_id',
         'goal_epoch',
         'path_version',

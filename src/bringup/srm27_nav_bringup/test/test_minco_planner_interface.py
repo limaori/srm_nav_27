@@ -171,6 +171,7 @@ def test_only_planner_owns_optimizer():
             assert follow["validator"]["min_piece_duration"] == 0.07
             assert planner["GridBased"]["plugin"] == "srm27_minco_planner::MincoPlanner"
             assert planner["GridBased"]["minco"]["w_reference"] == 17.0
+            assert planner["GridBased"]["minco"]["adaptive_avoidance"] is True
             assert planner["GridBased"]["safety"] == follow["safety"]
             assert planner["yastar"]["plugin"] == "srm27_nav_planner::YAstarGlobalPlanner"
             assert planner["GridBased"]["trajectory_topic"] == "planning/minco_trajectory"

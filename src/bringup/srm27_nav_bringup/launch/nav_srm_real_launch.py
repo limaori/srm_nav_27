@@ -104,6 +104,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
     if _dir not in sys.path:
         sys.path.insert(0, _dir)
 
+from srm_minco_avoidance import configure_minco_avoidance  # noqa: E402
 from srm_passage import (  # noqa: E402
     apply_semantic_forbidden_zones,
     block_low_passages,
@@ -365,26 +366,7 @@ class RealPlannerParams(RewrittenYaml):
         if profile:
             configure_passage_goal_recovery(config)
         if use_cloud_avoidance:
-            # Match simulation's single-acquisition dynamic velocity-field path.
-            # Real terrain_analysis stores ground-relative obstacle height in
-            # PointCloud2.intensity, so cloud_avoidance consumes terrain_map.
-            for name in ("local_costmap", "global_costmap"):
-                section = config[name][name]["ros__parameters"]
-                inflation = section["inflation_layer"]
-                inflation["inflation_radius"] = max(
-                    float(inflation["inflation_radius"]), float(section["robot_radius"]) + 0.02)
-                layer = section["intensity_voxel_layer"]
-                layer["hold_time"] = 0.0
-                source = "terrain_map" if name == "local_costmap" else "terrain_map_ext"
-                layer["observation_sources"] = source
-                layer[source]["observation_persistence"] = 0.0
-                section["update_frequency"] = 20.0
-                section["publish_frequency"] = 10.0
-            for name in ("terrain_analysis", "terrain_analysis_ext"):
-                terrain = config[name]["ros__parameters"]
-                terrain.update(decayTime=0.0, noDecayDis=0.0, voxelTimeUpdateThre=0.0)
-            planner = config["planner_server"]["ros__parameters"]
-            planner.setdefault("MincoPlanner", {})["velocity_field_topic"] = "dynamic_velocity_field"
+            configure_minco_avoidance(config)
         # 需要合并时写临时文件，源文件保持只读：launch 不应修改仓库里的配置。
         import tempfile
 
@@ -550,7 +532,7 @@ def generate_launch_description():
             "use_velocity_smoother": use_velocity_smoother,
             "cmd_vel_nav_topic": PythonExpression([
                 "'cmd_vel_before_avoidance' if '", cloud_avoidance,
-                "'.lower() == 'true' else '", cmd_vel_nav_topic, "'",
+                "'.lower() in ('1', 'true') else '", cmd_vel_nav_topic, "'",
             ]),
             "map_to_odom_x": map_to_odom_x,
             "map_to_odom_y": map_to_odom_y,
@@ -612,6 +594,7 @@ def generate_launch_description():
             "speed_limits_file": ParameterValue(speed_limits_file, value_type=str),
             "robot_model": LaunchConfiguration("robot_model"),
             "dongshao_mode": LaunchConfiguration("dongshao_mode"),
+            "minco_avoidance": ParameterValue(cloud_avoidance, value_type=bool),
             # Real terrain_analysis publishes ground-relative height in intensity.
             "terrain_heights": ParameterValue(True, value_type=bool),
         }],
@@ -663,7 +646,7 @@ def generate_launch_description():
     ld.add_action(DeclareLaunchArgument("decision_required", default_value="true"))
     ld.add_action(DeclareLaunchArgument(
         "cloud_avoidance", default_value="true",
-        description="启用预测式 terrain_map 动态避障",
+        description="启用 MINCO 动态避障与 terrain_map 点云安全保护",
     ))
 
     ld.add_action(

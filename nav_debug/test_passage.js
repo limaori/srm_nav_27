@@ -80,6 +80,10 @@ test('动态避障回放兼容历史影子包并显示当前预测状态', () =>
   assert.match(get(20)[3], /输出 1.8 m\/s · 候选 0.9/);
   assert.equal(get(621)[1], '陈旧');
   assert.equal(get(800)[1], '过洞接管');
+  assert.equal(get(800)[0], '动态避障');
+  ctx.d.avoidance.push([900, {mode: 'predictive', minco_avoidance: true, reason: 'yield', output: .6}]);
+  assert.equal(get(900)[0], 'MINCO 避障保护');
+  assert.equal(get(900)[1], '错峰');
 });
 
 test('ROS 2 SQLite 小端 CDR 读取有符号方向、对齐填充和执行器字段', async () => {

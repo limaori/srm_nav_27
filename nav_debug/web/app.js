@@ -2007,7 +2007,10 @@ function launchConfig() {
     const obstacleSupported = sim && nav && hasObstacleMap && val('world') === val('map');
     $('dynamicObstaclesRow').hidden = !obstacleSupported;
     form.elements.dynamicObstacles.disabled = !obstacleSupported;
-    $('avoidanceModeRow').hidden = !obstacleSupported;
+    $('avoidanceModeRow').hidden = !nav;
+    $('avoidanceModeRow').textContent = omni
+      ? '旧版 PID 独立回退，未接入 MINCO'
+      : 'MINCO 规划绕行，点云负责安全保护';
 
     const frontSelect = form.elements.localizationFrontend;
     const zlioOption = frontSelect.querySelector('option[value="zlio"]');

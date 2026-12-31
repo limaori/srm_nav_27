@@ -189,7 +189,7 @@ def test_defaults_select_the_migration_chain():
 
 
 def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
-    """实车 MINCO 迁移链默认启用预测点云避障。"""
+    """实车默认由 MINCO 规划绕行，点云保护器监督 MPC 速度。"""
     import yaml
 
     module = _load_launch_module()
@@ -211,6 +211,8 @@ def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
     from launch_ros.utilities import evaluate_parameters
     settings = evaluate_parameters(context, cloud._Node__parameters)[0]
     assert "avoidance_mode" not in settings
+    assert settings["minco_avoidance"] is True
+    assert settings["terrain_heights"] is True
     assert settings["robot_model"] == "dongshao"
     assert settings["controller_config"] == str(FAKEYAW_PARAMS)
     assert settings["speed_limits_file"] == context.launch_configurations["speed_limits_file"]
@@ -237,9 +239,11 @@ def test_cloud_avoidance_matches_the_simulation_velocity_field_chain():
         params = config[name]["ros__parameters"]
         _assert(params["decayTime"] == params["noDecayDis"] == params["voxelTimeUpdateThre"] == 0.0,
                 f"{name} 不应保留历史点云")
-    _assert(config["planner_server"]["ros__parameters"]["MincoPlanner"]
-            ["velocity_field_topic"] == "dynamic_velocity_field",
-            "MINCO 规划器需要消费动态速度场")
+    local = config["planner_server"]["ros__parameters"]["MincoPlanner"]
+    follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+    assert local["velocity_field_topic"] == "dynamic_velocity_field"
+    assert local["minco"]["adaptive_avoidance"] is True
+    assert not follow["safety"].get("project_braking_velocity", False)
 
 
 def test_params_file_matches_the_launch_wiring():
@@ -694,6 +698,7 @@ def test_dongshao_scanned_map_reaches_minco_and_both_terrain_nodes():
             planner = config["planner_server"]["ros__parameters"]
             assert planner["passage_model"] == passage["model"]
             assert planner["GridBased"]["plugin"] == "srm27_minco_planner::MincoPlanner"
+            assert planner["GridBased"]["minco"]["adaptive_avoidance"] is True
             assert planner["yastar"]["goal_recovery_radius"] > 0
             for name in ("local_costmap", "global_costmap"):
                 costmap = config[name][name]["ros__parameters"]

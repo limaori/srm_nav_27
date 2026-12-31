@@ -306,7 +306,9 @@ class PredictiveGuard:
                 and 0. < accel <= 30.):
             raise ValueError('invalid footprint, braking, delay or MPC interval')
         self.arena = arena
-        self.supervise = supervise and arena
+        # The flat-floor simulation profile only changes the vehicle model.
+        # MINCO owns the passing side on slopes and hardware as well.
+        self.supervise = supervise
         self.mode, self.radius, self.brake, self.delay, self.dt = 'predictive', radius, brake, delay, dt
         self.reaction, self.clearance = reaction, max(clearance, radius)
         self.accel = accel

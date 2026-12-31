@@ -28,6 +28,7 @@ install(PROGRAMS
 install(FILES
   scripts/cloud_motion.py
   scripts/predictive_guard.py
+  scripts/srm_minco_avoidance.py
   scripts/srm_nav_pose_math.py
   scripts/srm_robot_description.py
   scripts/srm_speed_limits.py

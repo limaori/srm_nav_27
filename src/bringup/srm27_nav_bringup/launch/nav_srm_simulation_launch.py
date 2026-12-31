@@ -94,6 +94,7 @@ for _dir in (_SCRIPTS_DIR, _PASSAGE_SCRIPTS_DIR):
     if _dir not in sys.path:
         sys.path.insert(0, _dir)
 
+from srm_minco_avoidance import configure_minco_avoidance  # noqa: E402
 from srm_passage import (  # noqa: E402
     block_low_passages as _block_low_passages,
     configure_passage_goal_recovery,
@@ -296,15 +297,19 @@ def _resolve_simulation_scene(context):
     values["use_yastar_planner"] = use_yastar
     if _as_bool(use_yastar):
         values["trajectory_source"] = trajectory_source
-    # The command supervisor must only defer to a live external MINCO
-    # planner. Resolve this once, before either node gets its parameters.
-    values["ul_minco_avoidance"] = str(
+    # Only the existing UL competition route uses the extra road clearance,
+    # map cropping and recovery settings. These do not select avoidance.
+    values["ul_route_profile"] = str(
         selected.world == "rmul_2027" and not slam and _as_bool(use_yastar) and
         settings.get("robot_model") == "dongshao" and
         geometry.get("dongshao", {}).get("mode") == "normal" and
-        trajectory_source == "topic" and _as_bool(settings.get("cloud_avoidance", "false")) and
+        trajectory_source == "topic" and
         (_as_bool(settings.get("ul_mixed_route", "false")) or
          _as_bool(settings.get("block_passages", "false"))))
+    # The mapping entry uses the chassis controller and has no MINCO
+    # trajectory or point-cloud velocity supervisor.
+    if slam:
+        values["cloud_avoidance"] = "False"
     return [SetLaunchConfiguration(key, value) for key, value in values.items()]
 
 
@@ -406,9 +411,11 @@ def _report_speed_chain(context, params_file, use_fakeyaw, command_frame,
             )
     spin_input = LaunchConfiguration(
         "selected_spin_topic", default=LaunchConfiguration("mux_spin_topic")).perform(context)
+    cloud = _as_bool(context.launch_configurations.get("cloud_avoidance", "true")) and not _as_bool(slam)
+    source = "Nav2[cmd_vel_before_avoidance] → cloud_avoidance" if cloud else "Nav2"
     messages.append(
         "[速度链] 导航 → fakeyaw 转换（云台系）:\n"
-        f"    Nav2[{cmd_vel_nav_topic}] → fake_vel_transform"
+        f"    {source}[{cmd_vel_nav_topic}] → fake_vel_transform"
         f"[{mux_nav_topic}] → srm_cmd_mux → cmd_vel_sim → Gazebo\n"
         f"    srm_cmd_mux 角速度输入：{spin_input or '导航输入'}\n"
         "    TF owner: odom->gimbal_yaw = 定位/真值里程计；"
@@ -675,9 +682,11 @@ class SimPlannerSmootherParams(RewrittenYaml):
                      (_as_bool(settings.get("ul_mixed_route", "false")) or
                       _as_bool(settings.get("block_passages", "false"))))
         reference_clearance = 0.0
-        if _as_bool(context.launch_configurations.get("cloud_avoidance", "false")):
-            adaptive = _as_bool(settings.get("ul_minco_avoidance", "false"))
-            if (adaptive or _as_bool(settings.get("ul_bypass_yield", "false"))) and "recovery" in follow:
+        cloud = (_as_bool(settings.get("cloud_avoidance", "false")) and
+                 not _as_bool(settings.get("slam", "false")))
+        if cloud:
+            route_profile = _as_bool(settings.get("ul_route_profile", "false"))
+            if (route_profile or _as_bool(settings.get("ul_bypass_yield", "false"))) and "recovery" in follow:
                 # In the west lane a moving obstacle can reach a stopped robot
                 # before ten failed replans. Ask the controller's ESDF recovery
                 # to find clearance early, keeping its normal validation gates.
@@ -685,27 +694,7 @@ class SimPlannerSmootherParams(RewrittenYaml):
                 stuck = max(.66, recovery["stuck_clearance"])
                 recovery.update(fail_threshold=2, cooldown_sec=.20, window_sec=1.20,
                                 stuck_clearance=stuck, escaped_clearance=stuck + .08)
-            # One terrain acquisition per costmap. Ext already includes its
-            # same-stamp near field, so do not merge two asynchronous buffers.
-            for name in ("local_costmap", "global_costmap"):
-                costmap = config[name][name]["ros__parameters"]
-                costmap["inflation_layer"]["inflation_radius"] = max(
-                    costmap["inflation_layer"]["inflation_radius"], costmap["robot_radius"] + .02)
-                layer = costmap["intensity_voxel_layer"]
-                layer["hold_time"] = 0.0
-                source = "terrain_map" if name == "local_costmap" else "terrain_map_ext"
-                layer["observation_sources"] = source
-                layer[source]["observation_persistence"] = 0.0
-                # Publish fresh frames to RViz without changing the speed tier.
-                costmap["update_frequency"] = 20.0
-                costmap["publish_frequency"] = 10.0
-            for name in ("terrain_analysis", "terrain_analysis_ext"):
-                terrain = config[name]["ros__parameters"]
-                terrain.update(decayTime=0.0, noDecayDis=0.0, voxelTimeUpdateThre=0.0)
-            planner = config["planner_server"]["ros__parameters"]
-            local_planner = planner.setdefault("MincoPlanner", {})
-            local_planner["velocity_field_topic"] = "dynamic_velocity_field"
-            if adaptive:
+            if route_profile:
                 # The passage executor owns its rectangular sweep when
                 # locked. MINCO and MPC use the unmodified road clearance
                 # against lethal cells everywhere they own the command.
@@ -715,8 +704,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
                     follow["minco"]["optimization_clearance_margin"] = road_reserve
                 global_map = config["global_costmap"]["global_costmap"]["ros__parameters"]
                 reference_clearance = global_map["robot_radius"]
-                local_planner.setdefault("minco", {}).update(
-                    adaptive_avoidance=True, avoidance_reference_ratio=0.075)
+                local_planner = config["planner_server"]["ros__parameters"].setdefault("MincoPlanner", {})
+                local_planner.setdefault("minco", {})["avoidance_reference_ratio"] = 0.075
                 # Both validators use the upcoming branch. The margin covers
                 # lateral offsets up to 1.44 m plus the road footprint and
                 # interpolation cells. Map age and collision limits stay fixed.
@@ -813,6 +802,8 @@ class SimPlannerSmootherParams(RewrittenYaml):
 
         if scene_config.get("passage_model"):
             configure_passage_goal_recovery(config)
+        if cloud:
+            configure_minco_avoidance(config)
         _align_truth_costmap_grid(config, context.launch_configurations)
         with open(path, "w", encoding="utf-8") as stream:
             yaml.safe_dump(config, stream)
@@ -1046,8 +1037,7 @@ def generate_launch_description():
                      "robot_model": LaunchConfiguration("robot_model"),
                      "dongshao_mode": LaunchConfiguration("dongshao_mode"),
                      "simulation_profile": True,
-                     "minco_avoidance": ParameterValue(
-                         LaunchConfiguration("ul_minco_avoidance"), value_type=bool),
+                     "minco_avoidance": ParameterValue(cloud_avoidance, value_type=bool),
                      "scene_config": ParameterValue(LaunchConfiguration("sim_config_file"), value_type=str),
                      "yield_on_turn": ParameterValue(LaunchConfiguration("ul_bypass_yield"), value_type=bool),
                      "terrain_heights": ParameterValue(
@@ -1082,7 +1072,7 @@ def generate_launch_description():
             "use_velocity_smoother": use_velocity_smoother,
             "cmd_vel_nav_topic": PythonExpression([
                 "'cmd_vel_before_avoidance' if '", cloud_avoidance,
-                "'.lower() == 'true' else '", cmd_vel_nav_topic, "'",
+                "'.lower() in ('1', 'true') else '", cmd_vel_nav_topic, "'",
             ]),
             "map_to_odom_x": map_to_odom_x,
             "map_to_odom_y": map_to_odom_y,
@@ -1490,14 +1480,14 @@ def generate_launch_description():
             context.launch_configurations.get("slam", "False"),
         )
 
+    ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="true",
+                                        description="默认启用 MINCO 动态避障与点云安全保护"))
     ld.add_action(
         OpaqueFunction(
             function=lambda context: _speed_chain_report(context, mux_nav_topic)
         )
     )
 
-    ld.add_action(DeclareLaunchArgument("cloud_avoidance", default_value="true",
-                                        description="默认启用预测式点云动态避障"))
     ld.add_action(OpaqueFunction(function=_resolve_simulation_scene))
     ld.add_action(simulation_cmd)
     ld.add_action(start_velodyne_convert_tool)

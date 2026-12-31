@@ -189,7 +189,7 @@
 #     src/bringup/srm27_nav_bringup/map/simulation/ 与工作空间根目录 maps/
 #     (支持 maps/<名字>.yaml 与 maps/<名字>/<名字>.yaml) 下解析, 找不到会列出全部可用地图。
 #   - 启动入口先清理环境；子 shell 再 source 工作空间的 install/local_setup.bash。
-#       --dynamic-obstacles     启动随机障碍车（预测式动态避障默认启用）
+#       --dynamic-obstacles     启动随机障碍车（MINCO 避障始终随导航启动）
 #   - 控制清单：导航速度 cmd_vel_nav_fake → cmd_vel_nav_body、执行命令 cmd_vel_sim、
 #     小陀螺请求 rotation_cmd; 诊断在 /<ns>/diagnostics。
 # =============================================================
@@ -1197,6 +1197,7 @@ printf '地图      : %s\n' "$MAP_FILE"
 printf '参数文件  : %s\n' "$PARAMS_FILE"
 printf '控制器    : %s  (FollowPath = %s, trajectory_source = %s)\n' \
   "$CONTROLLER" "$FOLLOWPATH_PLUGIN" "$TRAJECTORY_SOURCE"
+printf '动态避障  : MINCO 轨迹绕行 + 点云安全保护 (随机障碍车 = %s)\n' "$DYNAMIC_OBSTACLES"
 if [ "$USE_ZLOC" = "true" ]; then
   printf '定位方式  : Z-Localization backend (map->odom 由 backend_node 发布)\n'
   printf '先验地图包: %s\n' "$ZLOC_MAP"

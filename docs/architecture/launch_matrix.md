@@ -2,7 +2,7 @@
 
 > 状态：当前有效
 > 适用范围：本工作区 `src/bringup/srm27_nav_bringup`
-> 最后核对：2026-12-16
+> 最后核对：2027-01-01
 >
 > 本文件是 launch 入口的**唯一权威表**。新增/修改入口时先改这里，再改代码；
 > 其他文档里的入口说明若与本表冲突，以本表为准。
@@ -21,7 +21,9 @@
 
 ### 导航动态避障
 
-两个导航脚本都可用 `--dynamic-obstacles` 接入 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake`。仿真同时启动场地障碍车，实车使用传感器。该节点只运行预测避障策略，不提供旧策略选择或回滚参数。直接使用两个导航 launch 时设 `cloud_avoidance:=true`。未启用动态避障时保留原速度出口。测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
+仿真和实车的 MINCO 导航入口默认由 MINCO 规划绕行。调试台、启动脚本和直接 launch 使用相同配置，手动发点、测试树和比赛决策均适用。仿真 `--dynamic-obstacles` 只控制是否生成障碍车。关闭 MinimumSnap 时，MINCO 检查 FollowPath 收到的原路径。
+
+点云节点发布 `dynamic_velocity_field` 并在 `cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake` 上执行制动与紧急保护。可在 `planner_server` 查看 `GridBased.minco.adaptive_avoidance`，在 `cloud_avoidance` 查看 `minco_avoidance`，正常导航两项均为 `true`。建图不使用该链路。测试结果及局限见[动态避障优化方案](../design/避障优化方案.md)。
 
 ### 机器人模型和定位
 

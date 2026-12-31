@@ -236,6 +236,10 @@ class MincoPlannerParams(RewrittenYaml):
         minco = copy.deepcopy(follow.pop("minco", {}))
         # Explicit planner tuning takes precedence over legacy optimizer defaults.
         minco.update(copy.deepcopy(grid.get("minco", {})))
+        # Standalone stacks can still avoid obstacles in the live ESDF
+        # without a point-cloud supervisor or a decision node.
+        if not enabled("slam") and "cloud_avoidance" not in settings:
+            minco.setdefault("adaptive_avoidance", True)
         if minco:
             grid["minco"] = minco
         grid["state_timeout"] = max(0.3, grid.get("state_timeout", 0.5))

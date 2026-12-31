@@ -81,7 +81,7 @@
 #   ./scripts/bringup/start_real_nav.sh --chassis-spin --gimbal-spin   # 与仿真同一条命令（云台参数只告警）
 #   ./scripts/bringup/start_real_nav.sh --yaw-mode xy_only    # 默认值（导航只出平移）
 #   ./scripts/bringup/start_real_nav.sh --no-mux              # 不经 mux (出口 = cmd_vel_nav_body, 需自行重映射)
-#   ./scripts/bringup/start_real_nav.sh --dynamic-obstacles    # 开启 terrain_map 单帧速度场避障（需 MINCO 迁移链）
+#   ./scripts/bringup/start_real_nav.sh --dynamic-obstacles    # 兼容参数，MINCO 迁移链默认开启点云避障
 #   ./scripts/bringup/start_real_nav.sh --lio-frontend zlio   # 定位前端换 ZLIO (实车参数在 config/real)
 #   ./scripts/bringup/start_real_nav.sh -m xjl0914            # 指定地图 (maps/ 下的名字)
 #   ./scripts/bringup/start_real_nav.sh -m 227_1113pro -pcd 227_1113pro_mapframe
@@ -180,8 +180,7 @@
 #       --gimbal-joint-topic <话题>   云台关节角回传话题（中继成 /joint_states）
 #       --mux / --no-mux        是否串 srm_cmd_mux（默认串）
 #       --speed-limits <路径>   速度限幅覆盖层（默认 config/real/speed_limits.yaml）
-#       --dynamic-obstacles     兼容旧调用；MINCO 迁移链默认启用预测式动态避障
-#       --dynamic-obstacles     启用实车点云动态速度场避障；保持规划速度档位，默认关闭
+#       --dynamic-obstacles     兼容旧调用，MINCO 迁移链默认启用轨迹绕行和点云安全保护
 #       --lidar-xyz / --lidar-rpy / --lidar-config / --namespace
 #       --robot-state-pub / --no-robot-state-pub, --chassis / --no-chassis, --joy / --no-joy
 #       --fake-vel-transform / --no-fake-vel-transform, --composition / --no-composition
@@ -2306,7 +2305,7 @@ else
 fi
 if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
   # 迁移链：与仿真 start_sim_nav.sh --chassis-spin 完全同构，只是执行端换成串口。
-  VEL_CHAIN="$VEL_CHAIN → cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body"
+  VEL_CHAIN="$VEL_CHAIN → cmd_vel_before_avoidance → cloud_avoidance → cmd_vel_nav_fake → fake_vel_transform → cmd_vel_nav_body"
   if [ "$USE_CHASSIS_MUX" = "1" ]; then
     VEL_CHAIN="$VEL_CHAIN → srm_cmd_mux → cmd_vel_chassis → srm27_nav_protocol → 串口"
   else
@@ -2349,6 +2348,7 @@ if [ "$CONTROLLER" = "minco" ]; then
   echo "  局部控制器  : MINCO + MPC (srm27_minco_controller::MincoMpcController)"
 else
   echo "  局部控制器  : Omni (srm27_omni_pid_controller::OmniPidPursuitController)"
+  echo "  动态避障    : 旧版 PID 独立回退，未接入 MINCO"
 fi
 if [ "$USE_YASTAR_PLANNER" = "1" ]; then
   echo "  全局规划器  : srm27_nav_planner::YAstarGlobalPlanner (GridBased, 默认)"
@@ -2399,7 +2399,7 @@ if [ "$MINCO_FAKEYAW_CHAIN" = "1" ]; then
     echo "  wz 归属     : 决策层 rotation_cmd → srm_cmd_mux   航向策略: $YAW_DESC"
   fi
   echo "  速度限幅    : $SPEED_LIMITS_FILE"
-  echo "  动态避障    : 开 (预测式 terrain_map 动态避障，MINCO 迁移链默认启用)"
+  echo "  动态避障    : 开 (MINCO 轨迹绕行 + terrain_map 点云安全保护)"
   if [ "$CHASSIS_SPIN_SINE" = "1" ]; then
     echo "  底盘自转    : 正弦 max $SPIN_SINE_MAX / min $SPIN_SINE_MIN rad/s, T=${SPIN_SINE_PERIOD}s (Nav2 就绪后自动下发)"
     echo "                停转: ./scripts/manual/spin_control.sh off   (mux wz_max 仍会钳住峰值)"

@@ -391,7 +391,6 @@ function passagePhaseName(phase) {
     catch (error) { notice(error.message, true); }
     finally { busy = false; renderDecision(); }
   }
-  $('dcObstacles').onchange = () => { $('dcAvoidanceRow').hidden = !$('dcObstacles').checked; };
   $('dcStart').onclick = () => run(async () => {
     const ul = league === 'ul', map = league === 'uc' ? 'rmuc_2027' : 'rmul_2027';
     const config = {

@@ -181,6 +181,7 @@ def test_fakeyaw_config_turns_the_whole_chain_on():
     messages = "\n".join(_run_speed_chain_check(functions, context))
     _assert("gimbal_yaw_fake" in messages and "cmd_vel_nav_body" in messages,
             f"启动日志必须打印最终速度链: {messages}")
+    assert "cmd_vel_before_avoidance" in messages and "cloud_avoidance" in messages
     _assert("rotation_cmd" in messages,
             f"启动日志必须写明 wz 来自决策层 rotation_cmd: {messages}")
 
@@ -893,6 +894,79 @@ def test_rmul_dynamic_obstacles_use_one_acquisition_per_costmap():
     assert planner["velocity_field_topic"] == "dynamic_velocity_field"
 
 
+def test_minco_avoidance_is_independent_of_scene_controller_posture_and_smoothing():
+    import yaml
+    from launch_ros.actions import Node
+    from launch_ros.utilities import evaluate_parameters
+
+    module = _load_launch_module()
+    stack = _load_launch_module(PACKAGE_ROOT / "launch/nav2_stack_launch.py")
+    for world, robot, posture, yastar, snap in (
+            ("rmul_2027", "dongshao", "normal", "true", "true"),
+            ("rmuc_2027", "dongshao", "normal", "true", "true"),
+            ("rmul_2027", "dongshao", "passage", "true", "false"),
+            ("rmuc_2027", "legacy", "normal", "false", "false"),
+            ("rmul_slalom", "cos", "normal", "true", "true"),
+            ("rmul_slalom_tunnel", "dongshao", "normal", "true", "true")):
+        scene = PACKAGE_ROOT.parents[2] / "maps" / world / "simulation/sim.yaml"
+        description, context, includes, _ = _make_context(module, {
+            "params_file": str(FAKEYAW_PARAMS), "sim_config_file": str(scene), "world": world,
+            "robot_model": robot, "dongshao_mode": posture, "rviz_config_file": "",
+            "use_yastar_planner": yastar, "use_minisnap_smoother": snap,
+            "decision_required": "false", "trajectory_source": "",
+        })
+        for action in module._resolve_simulation_scene(context):
+            action.execute(context)
+        guard = next(n for n in description.entities if isinstance(n, Node)
+                     and n.node_executable == "cloud_avoidance.py")
+        settings = evaluate_parameters(context, guard._Node__parameters)[0]
+        assert settings["minco_avoidance"] and guard.condition.evaluate(context)
+        assert settings["terrain_heights"] == (world == "rmuc_2027")
+        nav = _nav2_include_arguments(includes, context)
+        assert nav["cmd_vel_nav_topic"] == "cmd_vel_before_avoidance"
+        final = stack.MincoPlannerParams(source_file=nav["params_file"], param_rewrites={}).perform(context)
+        config = yaml.safe_load(Path(final).read_text())
+        grid = config["planner_server"]["ros__parameters"]["GridBased"]
+        follow = config["controller_server"]["ros__parameters"]["FollowPath"]
+        assert grid["plugin"] == "srm27_minco_planner::MincoPlanner"
+        assert grid["minco"]["adaptive_avoidance"] is True
+        assert grid["velocity_field_topic"] == "dynamic_velocity_field"
+        assert grid["trajectory_topic"] == "planning/minco_trajectory"
+        assert grid["follow_path_topic"] == "planning/follow_path"
+        assert follow["trajectory_source"] == "topic" and "minco" not in follow
+        assert grid["safety"] == follow["safety"]
+        if world == "rmul_slalom":
+            assert grid["minco"]["w_reference"] == 5200.
+            assert follow["esdf_crop_horizon"] == 4.15
+
+
+def test_explicit_cloud_off_and_mapping_do_not_install_a_minco_supervisor():
+    import yaml
+    from launch_ros.actions import Node
+    from launch_ros.utilities import evaluate_parameters
+
+    module = _load_launch_module()
+    for slam in ("True", "False"):
+        description, context, includes, _ = _make_context(module, {
+            "params_file": str(BASELINE_PARAMS if slam == "True" else FAKEYAW_PARAMS),
+            "world": "rmul_2027", "rviz_config_file": "", "slam": slam,
+            "use_lio_odometry": "False", "use_zlocalization_backend": "False",
+            "cloud_avoidance": slam, "odometry_frontend": "point_lio",
+        })
+        for action in module._resolve_simulation_scene(context):
+            action.execute(context)
+        guard = next(n for n in description.entities if isinstance(n, Node)
+                     and n.node_executable == "cloud_avoidance.py")
+        assert not guard.condition.evaluate(context)
+        assert not evaluate_parameters(context, guard._Node__parameters)[0]["minco_avoidance"]
+        args = _nav2_include_arguments(includes, context)
+        assert args["cmd_vel_nav_topic"] != "cmd_vel_before_avoidance"
+        params = yaml.safe_load(Path(args["params_file"]).read_text())
+        local = params["planner_server"]["ros__parameters"].get("MincoPlanner", {})
+        assert not local.get("velocity_field_topic")
+        assert not local.get("minco", {}).get("adaptive_avoidance", False)
+
+
 def test_mixed_route_rejects_passage_detours_only_when_requested():
     import yaml
 
@@ -921,7 +995,7 @@ def test_mixed_route_rejects_passage_detours_only_when_requested():
                      and n.node_executable == "cloud_avoidance.py")
         supervisor = evaluate_parameters(context, guard._Node__parameters)[0]["minco_avoidance"]
         enabled = mixed == "true" or blocked == "true"
-        assert supervisor == local.get("minco", {}).get("adaptive_avoidance", False) == enabled
+        assert supervisor is True and local["minco"]["adaptive_avoidance"] is True
         follow = config["controller_server"]["ros__parameters"]["FollowPath"]
         if not enabled:
             assert not follow.get("esdf_crop_margin", 0.)

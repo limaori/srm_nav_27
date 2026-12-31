@@ -582,8 +582,10 @@ def test_serialized_request_only_refreshes_an_identical_valid_route():
     assert node.request_bytes is None and node.route is None
 
 
-def test_minco_supervision_preserves_a_safe_mpc_command():
-    g = PredictiveGuard(arena=True, supervise=True)
+@pytest.mark.parametrize("arena", [True, False])
+def test_minco_supervision_preserves_a_safe_mpc_command(arena):
+    g = PredictiveGuard(arena=arena, supervise=True)
+    assert g.supervise and g.arena == arena
     lateral = car(1.7, 1.4, vx=1.0)
     output, info = g.choose(V, P, [lateral], GRID, 0., V, V, scan_stamp=0.)
     np.testing.assert_array_equal(output, V)
@@ -592,8 +594,10 @@ def test_minco_supervision_preserves_a_safe_mpc_command():
     assert not info.get("emergency_escape") and info["selected_index"] == 0
 
 
-def test_minco_supervision_brakes_before_attempting_emergency_steering():
-    g = PredictiveGuard(arena=True, supervise=True)
+@pytest.mark.parametrize("arena", [True, False])
+def test_minco_supervision_brakes_before_attempting_emergency_steering(arena):
+    g = PredictiveGuard(arena=arena, supervise=True)
+    assert g.supervise and g.arena == arena
     output, info = pick(car(1.94, 0., vx=0.), guard=g)
     assert 0. <= output[0] < V[0] and output[1] == 0.
     assert info['reason'] in ('brake', 'yield')
@@ -603,8 +607,10 @@ def test_minco_supervision_brakes_before_attempting_emergency_steering():
     assert info['reason'] == 'upstream'
 
 
-def test_minco_supervision_expands_only_when_all_straight_rollouts_fail():
-    g = PredictiveGuard(arena=True, supervise=True)
+@pytest.mark.parametrize("arena", [True, False])
+def test_minco_supervision_expands_only_when_all_straight_rollouts_fail(arena):
+    g = PredictiveGuard(arena=arena, supervise=True)
+    assert g.supervise and g.arena == arena
     _, info = pick(car(1.10, .04, vx=-1.35), guard=g)
     assert info.get('emergency_escape')
     assert info['rollouts'] == 74
