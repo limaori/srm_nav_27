@@ -427,6 +427,40 @@ def test_entry_launches_forward_backend_arguments():
         )
 
 
+def test_first_match_uses_original_map_when_navigation_grid_is_replaced():
+    """临时栅格和启动时的里程计偏移不能移动首次定位圆心。"""
+    from unittest.mock import patch
+
+    def expand(module, child, overrides):
+        description, context = _prepare(module, overrides)
+        include = _include_for(description, child)
+        assert include is not None
+        return {key: _render(value, context) for key, value in include.launch_arguments}
+
+    real = _load_launch_module("spawn_real", "nav_srm_real_launch.py")
+    with patch.object(real, "apply_semantic_forbidden_zones", return_value="/tmp/blocked.yaml"):
+        args = expand(real, "nav2_stack_launch.py", {"map": str(SIM_MAP), "slam": "False"})
+    assert args["map"] == "/tmp/blocked.yaml"
+    assert args["zlocalization_spawn_source"] == str(SIM_MAP)
+
+    sim = _load_launch_module("spawn_sim", "nav_srm_simulation_launch.py")
+    args = expand(sim, "nav2_stack_launch.py", {
+        "map": "rmul_2027", "robot_model": "cos", "slam": "False",
+        "zlocalization_prior_enabled": "True", "block_passages": "True",
+        "map_to_odom_x": "10.0", "map_to_odom_yaw": "3.14",
+    })
+    scene = Path(args["zlocalization_spawn_source"])
+    assert scene.is_file() and scene.name == "sim.yaml"
+    assert Path(args["map"]).resolve() != (scene.parent / "navigation.yaml").resolve()
+    stack = _load_launch_module("spawn_stack", "nav2_stack_launch.py")
+    args = expand(stack, "localization_launch.py", args)
+    loc = _load_launch_module("spawn_loc", "localization_launch.py")
+    args = expand(loc, "backend.launch.py", args)
+    assert args["spawn_source"] == str(scene)
+    assert args["frontend_origin_x"] == "10.0"
+    assert args["frontend_origin_yaw"] == "3.14"
+
+
 def test_prior_initialization_only_flows_through_every_layer():
     """--zloc-prior-once 必须是独立开关：四层都透传，且不隐式改 prior_enabled。"""
     cases = (
@@ -593,6 +627,7 @@ def main():
         test_nav2_stack_rejects_backend_with_slam,
         test_nav2_stack_forwards_backend_arguments,
         test_entry_launches_forward_backend_arguments,
+        test_first_match_uses_original_map_when_navigation_grid_is_replaced,
         test_prior_initialization_only_flows_through_every_layer,
         test_all_eight_feature_combinations_survive_each_launch_layer,
         test_dongshao_posture_reaches_localization_and_collision_parameters,

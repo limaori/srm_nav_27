@@ -82,6 +82,10 @@ bool Search::tryPositionPrior() {
     base_inputs.reserve(indices.size());
     for (std::size_t order = 0; order < indices.size(); ++order) {
         CandidateVerificationInput input;
+        if (prior.is_spawn &&
+            (prior_kf_positions_[indices[order]] - prior.map_point).head<2>().norm() >
+                prior.search_radius)
+            continue;
         if (buildPositionCandidateInput(indices[order], &input)) {
             base_inputs.push_back(std::move(input));
         }

@@ -25,6 +25,18 @@
 
 namespace backend {
 
+/// 仅约束车体中心的地图 XY，不比较高度或航向，也不以传感器位置替代车体中心。
+inline bool firstPriorWithinSpawn(const Eigen::Vector2d& spawn, const Eigen::Matrix4d& map_odom,
+                                  const Eigen::Matrix4d& odom_sensor,
+                                  const Eigen::Matrix4d& sensor_body) {
+    const Eigen::Vector4d body = odom_sensor * sensor_body.col(3);
+    const auto inside = [&](const Eigen::Matrix4d& transform) {
+        return ((transform * body).head<2>() - spawn).norm() <=
+               RelocalizationPositionPrior::kSpawnRadius;
+    };
+    return inside(map_odom) && inside(planarMapFromOdom(map_odom));
+}
+
 /// 限制雷达、机体和二维导航 TF 的实际跳变，旋转可能放大远离原点处的偏差。
 inline bool firstCorrectionWithinLimit(const Eigen::Matrix4d& before, const Eigen::Matrix4d& after,
                                        const Eigen::Matrix4d& odom_sensor,

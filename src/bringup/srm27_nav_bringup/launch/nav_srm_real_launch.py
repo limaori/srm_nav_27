@@ -544,6 +544,8 @@ def generate_launch_description():
             "zlocalization_loop_enabled": zlocalization_loop_enabled,
             "zlocalization_uwb_enabled": zlocalization_uwb_enabled,
             "zlocalization_prior_map": zlocalization_prior_map,
+            "zlocalization_spawn_source": LaunchConfiguration(
+                "zlocalization_spawn_source", default=map_yaml_file),
             "zlocalization_trajectory_directory": zlocalization_trajectory_directory,
         }.items(),
     )
@@ -989,6 +991,8 @@ def generate_launch_description():
         "passage_geometry", default_value="",
         description="可选：覆盖实车标定几何 YAML；留空默认使用 srm27_robot_description 唯一车模"))
     ld.add_action(DeclareLaunchArgument("block_passages", default_value="False"))
+    # 保存替换为封洞/禁行区临时栅格前的原地图，供首次先验配准读取出生点。
+    ld.add_action(SetLaunchConfiguration("zlocalization_spawn_source", map_yaml_file))
     ld.add_action(OpaqueFunction(function=_resolve_passage_rotation))
     ld.add_action(cloud_guard)
     ld.add_action(bringup_cmd)

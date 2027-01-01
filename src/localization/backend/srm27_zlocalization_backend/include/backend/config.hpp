@@ -150,6 +150,8 @@ struct SourceAccumulationConfig {
 
 /// 初始代次的全局位姿提示及匹配策略。
 struct StartupHintConfig {
+    /// 导航地图给出的固定车体出生点。仅首次先验匹配使用，航向由点云求解。
+    std::optional<Eigen::Vector2d> spawn_xy;
     /// 初始传感器在 map 系中的位姿；空值表示未设置提示。
     std::optional<Eigen::Matrix4d> T_map_sensor;
     /// 提示中的车体航向（map 系，rad）。传感器相对车体的 roll/pitch/yaw 由当前前端帧

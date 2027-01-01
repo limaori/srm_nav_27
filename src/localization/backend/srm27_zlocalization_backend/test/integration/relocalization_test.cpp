@@ -107,6 +107,24 @@ TEST_F(RelocalizationSearch, HorizontalPositionPriorIgnoresHeightAndAccountsForL
     EXPECT_FALSE(runRelocalization(prior, descriptor, cache, request).success);
 }
 
+TEST_F(RelocalizationSearch, SpawnRejectsConvergedBodyOutsideCircleBeforeRanking) {
+    RelocalizationPositionPrior spawn;
+    spawn.is_spawn = true;
+    spawn.use_z = false;
+    spawn.source = "map_spawn";
+    spawn.map_point = Eigen::Vector3d(-2.9, 0., 0.);
+    spawn.search_radius = RelocalizationPositionPrior::kSpawnRadius;
+    spawn.max_candidates = 1;
+    RelocalizationRequest request{runtime, config, positions};
+    request.position_prior = &spawn;
+    // Only test the exact solution here. With the regular residual threshold
+    // a different, poorer alignment inside the circle is also admissible.
+    config.point_to_plane_config.max_rmse = 1e-4;
+    EXPECT_FALSE(runRelocalization(prior, descriptor, cache, request).success);
+    spawn.map_point.x() = -2.7;
+    expectCorrectPose(runRelocalization(prior, descriptor, cache, request));
+}
+
 /// 退化的单平面几何应使完整重定位位姿锚验收失败。
 TEST_F(RelocalizationSearch, DegeneratePlaneCannotEstablishFullPoseAnchor) {
     auto plane = Cloud::Ptr(new Cloud);

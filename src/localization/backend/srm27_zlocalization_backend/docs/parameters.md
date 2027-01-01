@@ -102,6 +102,16 @@
 | `directory` | 路径 | `pcd/rmuc` | 先验关键帧地图包目录；启用先验时必填，相对路径从运行目录算起 |
 | `voxel_resolution` | 浮点，m | `0.15` | 先验地图显示点云的体素边长，不影响配准；须 `≥0`，`0` 不降采样 |
 
+#### `match.spawn_xy` · 首次先验匹配
+
+启用先验地图后，导航启动链通过 `spawn_source` 传入原始地图或配对场景，后端将出生点转为 `match.spawn_xy`（map 系的两个浮点数，单位 m）。两种先验模式都在首次匹配时生效。
+
+- 原始地图优先读取 `spawn: [x, y]` 或 `spawn: {x: 1.425, y: 7.225}`。同名地图目录依次查找 `step_scene.yaml` 和 `simulation/sim.yaml`。
+- 配对仿真场景依次读取场景的 `spawn`、同目录 `goals.json` 的 `spawn`、场景文件 `map_to_odom` 的 XY。运行时里程计偏移和封洞临时栅格不改变圆心。
+- 地图缺少出生点时依次使用后端配置的 `match.spawn_xy`、已启用的 `startup_hint` 的 XY。导航传入了地图但找不到出生点会报错。独立运行后端时，未指定 `spawn_source` 且未配置 `match.spawn_xy` 则沿用原启动逻辑。
+
+以车体原点为准，要求水平距离 ≤ 3 m。航向整周采样并由点云配准求解，不按提示航向或高度过滤。失败继续在圈内重试，首次成功后解除限制。赛时前端回退沿用原初值和首次修正幅度保护，进入回退状态不算先验匹配成功。
+
 #### `trajectory` · 运行地图与关键帧（8 项）
 
 | 键 | 类型 / 单位 | 默认值 | 说明 |
@@ -185,7 +195,7 @@
 | `source.max_translation` | 浮点，m | `1.5` | 参与累积的历史帧相对当前帧的最大位移；须 `≥0`，`0` 不限 |
 | `source.max_rotation_deg` | 浮点，° | `0.0` | 参与累积的历史帧相对当前帧的最大转角；须 `≥0`，`0` 不限 |
 | `initial_max_descriptor_distance` | 浮点，无量纲 | `0.8` | 初始定位时允许的最大描述子差异；越小越严格，须 `≥0`，`0` 关闭此筛选 |
-| `initial_descriptor_max_rmse` | 浮点，米 | `0.0` | 首次无位置先验的描述子匹配附加门槛，实车配置为 0.15。与 registration.max_rmse 取较严者，0 关闭附加门槛 |
+| `initial_descriptor_max_rmse` | 浮点，米 | `0.0` | 首次全图描述子匹配或出生点范围内配准的附加门槛，实车配置为 0.15。与 registration.max_rmse 取较严者，0 关闭附加门槛 |
 | `descriptor_distance_limit` | 浮点，无量纲 | `0.8` | `SUSPECT` / `LOST` 恢复时允许的最大描述子差异；须 `≥0`，`0` 关闭此筛选 |
 | `yaw_sweep_count` | 整数，方向 | `6` | 需要搜索航向时，在整周均匀尝试的方向数；须 `≥1` |
 | `parallel_candidates` | 整数，工作线程 | `16` | 同时验证恢复候选的工作线程数上限；须 `≥0`，`0` 按硬件线程数选择 |
@@ -318,11 +328,9 @@
 | `z` | 浮点，m | `0.15` | 启动时车体原点在 map 系中的 Z 坐标 |
 | `yaw_deg` | 浮点，° | `0.0` | 启动时车体在 map 系中的航向角 |
 
-提示只给出**车体**位置与航向；传感器相对车体的 roll/pitch/yaw 由 backend 从启动时的实时
-odom 姿态取（odom 出生系即车体系），因此云台转角、倾斜安装不需要写进配置——把提示当成
-`T_map_sensor` 的 level 位姿会在倾斜安装下让匹配种子差一整个安装角。有先验地图 +
-`force_until_matched: true` 时，backend 只在提示位置附近做几何验证，不进入全局 Scan Context
-检索（`--zloc-start-hint` 就是这个用法）。
+启用 `match.spawn_xy` 时，首次配准始终使用出生点的 3 m 范围，提示中的 `yaw_deg` 不限制匹配。提示仍可为前端回退提供初值。
+
+独立运行且没有出生点约束时，提示给出车体位置与航向，传感器相对车体的安装姿态由后端从实时里程计读取。启用先验地图和 `force_until_matched` 时只在提示附近做几何验证。
 
 #### `visualization` · 可视化（7 项）
 

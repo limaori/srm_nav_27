@@ -21,6 +21,9 @@ namespace backend {
 
 /// 传感器局部刚性点与地图位置之间的对应先验。
 struct RelocalizationPositionPrior {
+    /// 地图出生点的水平半径，单位 m。与跟踪时的恢复半径无关。
+    static constexpr double kSpawnRadius = 3.0;
+    bool is_spawn = false;
     /// 位置先验的来源名称。
     std::string source;
     /// 是否使用高度；false 时按 XY 位置检索和验收。

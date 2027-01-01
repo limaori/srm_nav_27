@@ -151,3 +151,62 @@ def test_real_startup_rmse_gate_matches_ul_wzxt_logs():
     assert max(0.0881083, 0.0786964) <= limit < 0.249257
     assert 0.249257 <= real['registration']['max_rmse']
     assert sim['recovery']['initial_descriptor_max_rmse'] == 0.0
+
+
+def test_navigation_spawn_comes_from_original_map_and_can_use_explicit_hint(tmp_path):
+    from launch_ros.utilities import evaluate_parameters
+
+    config = tmp_path / 'backend.yaml'
+    grid = tmp_path / 'lab.yaml'
+    grid.write_text('origin: [-10, -10, 0]\n', encoding='utf-8')
+    config.write_text('{}\n', encoding='utf-8')
+
+    def parameters(prior='true'):
+        context, actions = launch_actions(config, prior_map=str(tmp_path), prior_enabled=prior,
+                                          spawn_source=str(grid))
+        return evaluate_parameters(context, actions[0]._Node__parameters)[0]
+
+    assert 'match.spawn_xy' not in parameters('false')
+    with pytest.raises(ValueError, match='缺少出生点'):
+        parameters()
+    config.write_text('startup_hint: {enabled: true, x: 0, y: 2, yaw_deg: 170}\n', encoding='utf-8')
+    assert list(parameters()['match.spawn_xy']) == [0., 2.]
+    grid.write_text('spawn: [1.425, 7.225]\n', encoding='utf-8')
+    assert list(parameters()['match.spawn_xy']) == [1.425, 7.225]
+    assert list(parameters()['match.frontend_xyyaw']) == [0., 0., 0.]
+    grid.write_text('spawn: {x: 1, y: -2, yaw: 2.9}\n', encoding='utf-8')
+    assert list(parameters()['match.spawn_xy']) == [1., -2.]
+    for invalid in ('[0, .nan]', 'null', '[1]', '[false, 2]', '[1, 2, 3]', '{x: 3}'):
+        grid.write_text(f'spawn: {invalid}\n', encoding='utf-8')
+        with pytest.raises(ValueError, match='出生点'):
+            parameters()
+
+
+def test_navigation_spawn_reads_scene_and_step_map(tmp_path):
+    arena = tmp_path / 'arena'
+    arena.mkdir()
+    grid = arena / 'arena.yaml'
+    grid.write_text('origin: [-1, -2, 0]\n', encoding='utf-8')
+    scene = arena / 'simulation/sim.yaml'
+    scene.parent.mkdir()
+    scene.write_text('map_to_odom: {x: 3.825, y: 8.025, yaw: 2.8}\n', encoding='utf-8')
+    for source in (scene, grid):
+        assert backend_launch.map_spawn_xy(source, {}) == [3.825, 8.025]
+    (arena / 'step_scene.yaml').write_text('spawn: [1.425, 7.225]\n', encoding='utf-8')
+    assert backend_launch.map_spawn_xy(grid, {}) == [1.425, 7.225]
+
+    goals = scene.with_name('goals.json')
+    goals.write_text('{"frame_id": "map", "spawn": {"x": 2, "y": 4, "yaw": -1}}')
+    assert backend_launch.map_spawn_xy(scene, {}) == [2., 4.]
+    goals.write_text('{"frame_id": "odom", "spawn": {"x": 2, "y": 4}}')
+    with pytest.raises(ValueError, match='map 坐标系'):
+        backend_launch.map_spawn_xy(scene, {})
+
+
+def test_navigation_no_spawn_never_uses_grid_origin_or_runtime_transform(tmp_path):
+    grid = tmp_path / 'test.yaml'
+    grid.write_text('origin: [1, 2, 0]\n')
+    (tmp_path / 'nav_debug.json').write_text('{"map_from_odom": [3, 4, 0]}')
+    with pytest.raises(ValueError, match='缺少出生点'):
+        backend_launch.map_spawn_xy(grid, {})
+    assert backend_launch.map_spawn_xy(grid, {'match': {'spawn_xy': [0, 0]}}) == [0., 0.]

@@ -113,9 +113,17 @@ RecoveryResult RecoveryMatcher::compute(const RecoveryWork& work) {
     if (work.startup_hint_prior) {
         if (match(work, &*work.startup_hint_prior, result)) {
             result.outcome = RecoveryOutcome::Matched;
-            result.source = work.identity.status == LocalizationStatus::FrontendFallback
+            result.source = work.startup_hint_prior->is_spawn
+                                ? "map spawn + scan-to-map"
+                                : work.identity.status == LocalizationStatus::FrontendFallback
                                 ? "frontend prediction + scan-to-map"
                                 : "startup hint + scan-to-map";
+            return result;
+        }
+        if (work.startup_hint_prior->is_spawn) {
+            // 禁止回退至无出生点限制的 UWB 或全图检索。保留正常重试节流。
+            result.outcome = RecoveryOutcome::Failed;
+            result.source = "no valid first match within 3 m of map spawn";
             return result;
         }
         if (work.force_startup_hint) {

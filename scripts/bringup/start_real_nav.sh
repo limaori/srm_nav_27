@@ -159,15 +159,11 @@
 #                               观测（跟踪/恢复都不再匹配），之后定位完全靠前端 ZLIO
 #                               里程计传播。适合"起步对准一次、后面只信 LIO"的跑法。
 #       --zloc-start-hint "X Y YAW [Z]"
-#                               起始位姿提示（车体 gimbal_yaw 在 map 的位姿，YAW 单位为度）:
-#                               配合先验时 backend 只在该位置附近做几何验证
-#                               (startup_hint.force_until_matched)，不再靠全局 Scan Context
-#                               碰运气；Z 缺省为所选车模的 gimbal_yaw 高度。与 --zloc-prior-once
-#                               一起用就是"在已知起点匹配一次，之后全走 zlio"。
-#                               传感器安装角（云台转角/倾斜）由 backend 取实时 odom 姿态，
-#                               不需要写进提示。
-#                               ⚠ backend 模式**不订阅 /initialpose**: RViz 里用 2D Pose
-#                               Estimate 点一下不会给 backend 初值，必须用这个参数。
+#                               首次先验配准只接受距地图出生点水平距离 ≤ 3 m 的车体位置。
+#                               地图可写 spawn: [x, y]。缺少地图出生点和 match.spawn_xy 时，
+#                               使用提示的 X Y（gimbal_yaw 在 map 下的坐标，单位 m）。
+#                               YAW（度）与 Z 保留给前端回退初值。配准整周搜索航向。
+#                               成功后解除出生点限制。backend 不订阅 RViz 的 /initialpose。
 #       --zloc-loop             启用运行轨迹回环（默认关闭，可与先验/UWB 同开）
 #       --zloc-uwb              启用 UWB 融合（默认关闭；需配置实际话题/坐标/外参）
 #       --zloc-config <文件>    backend YAML 绝对路径（可用 extends 继承默认配置）
@@ -389,7 +385,7 @@ if [ -n "$GIMBAL_SPIN_WZ" ]; then GIMBAL_SPIN_CLI_GIVEN=1; fi
 # 一步验证（仿真专用）：实车会自主驱动车辆，因此只接受参数、不执行（给出人工步骤）。
 VERIFY_SPIN="${VERIFY_SPIN:-0}"
 
-# 先验点云清单（仿真用它推导 map->odom 初值；实车没有"出生点"概念，只提示忽略）。
+# 先验点云清单只在仿真中推导 map->odom 初值，实车出生点从原图标定读取。
 PRIOR_PCD_MANIFEST="${PRIOR_PCD_MANIFEST:-}"
 # --world 是仿真世界名；实车只接受并提示忽略（地图仍用 -m）。
 WORLD_ARG="${WORLD:-}"
@@ -446,7 +442,7 @@ ZLOC_LOOP=0
 ZLOC_UWB=0
 ZLOC_CONFIG=""
 # 起始位姿提示（--zloc-start-hint "x y yaw_deg [z]"）：只给车体（gimbal_yaw）在地图里的
-# 位置与航向，backend 用它做一次局部几何验证，不靠全局 Scan Context 碰运气。
+# 位置与航向。缺少出生点时用提示 XY 作为圆心，首次先验配准不限制航向。
 # 实现上是生成一份 extends 平台 profile 的临时 YAML，再走 --zloc-config 传下去。
 ZLOC_START_HINT=""
 # 提示是 body 位姿，不是雷达或 IMU 的离地高度。
@@ -1309,8 +1305,7 @@ EOF
     ZLOC_CONFIG="$(readlink -f "$_hint_file")"
     echo "[提示] --zloc-start-hint: 起始位姿提示 overlay = $ZLOC_CONFIG"
     echo "[提示]   车体在 map: x=$ZLOC_START_HINT_X y=$ZLOC_START_HINT_Y yaw=${ZLOC_START_HINT_YAW}° z=$ZLOC_START_HINT_Z"
-    echo "[提示]   backend 只在这个位置附近做几何验证 (startup_hint.force_until_matched=true)，"
-    echo "[提示]   匹配成功后仍按 --zloc-prior-once 锁存 map->odom。"
+    echo "[提示]   首次先验匹配以地图出生点为准，缺少标定时使用提示 XY，半径 3 m，航向不限。"
   fi
   echo "[提示] --zloc-backend: map->odom 由 srm27_zlocalization_backend 发布,"
   echo "[提示]   静态 TF / small_gicp / slam_toolbox 都不会启动（launch 里也有冲突检查）。"

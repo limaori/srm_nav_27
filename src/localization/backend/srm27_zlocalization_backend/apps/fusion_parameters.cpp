@@ -201,6 +201,14 @@ void ParameterReader::loadResetAndStartup() {
     getParam("pure_odometry/origin_x", parameters_.runtime.pure_odometry.origin_xy.x());
     getParam("pure_odometry/origin_y", parameters_.runtime.pure_odometry.origin_xy.y());
 
+    std::vector<double> spawn;
+    getParam("match/spawn_xy", spawn);
+    if (!spawn.empty()) {
+        if (spawn.size() != 2 || !std::isfinite(spawn[0]) || !std::isfinite(spawn[1]))
+            throw std::invalid_argument("match.spawn_xy requires finite map x, y");
+        parameters_.runtime.startup_hint.spawn_xy = Eigen::Vector2d(spawn[0], spawn[1]);
+    }
+
     bool startup_hint_enabled = false;
     Eigen::Vector3d startup_position = Eigen::Vector3d::Zero();
     getParam<bool>("startup_hint/enabled", startup_hint_enabled, false);

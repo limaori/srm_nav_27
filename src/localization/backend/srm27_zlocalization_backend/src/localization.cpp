@@ -92,7 +92,12 @@ Localization::Localization(KeyframeMap& trajectory, KeyframeMap& prior_map,
                                                        << " -> effective=" << override.effective
                                                        << " (" << override.reason << ")");
     }
-    if (config_.prior_map_enabled && !prior_descriptor_.enabled() && !config_.uwb.enabled &&
+    if (config_.prior_map_enabled && config_.startup_hint.spawn_xy) {
+        BACKEND_INFO_STREAM("first prior match: map spawn xy = "
+                            << config_.startup_hint.spawn_xy->transpose()
+                            << ", radius = " << RelocalizationPositionPrior::kSpawnRadius
+                            << " m, unrestricted yaw");
+    } else if (config_.prior_map_enabled && !prior_descriptor_.enabled() && !config_.uwb.enabled &&
         !config_.startup_hint.T_map_sensor.has_value()) {
         BACKEND_WARN_STREAM(
             "prior map has no startup hint, UWB, or descriptor; the backend "
@@ -250,7 +255,9 @@ void Localization::initialize() {
             poses_.setOrigin(config_.pure_odometry.origin_xy);
         }
         if (config_.prior_map_enabled) {
-            if (config_.startup_hint.force_until_matched) {
+            if (config_.startup_hint.spawn_xy) {
+                state_.initialize("waiting for first scan-to-map within 3 m of map spawn");
+            } else if (config_.startup_hint.force_until_matched) {
                 state_.initialize("waiting for forced startup-hint scan-to-map verification");
             } else {
                 state_.initialize("waiting for startup-hint, UWB, or descriptor scan-to-map");

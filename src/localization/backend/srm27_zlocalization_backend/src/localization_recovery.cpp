@@ -91,11 +91,11 @@ std::optional<RelocalizationPositionPrior> Localization::makeUwbRecoveryPriorLoc
     return prior;
 }
 
-/// 在第零代初始化期间构造待几何验证的启动提示。
+/// 首次匹配始终以地图出生点为准。未配置出生点时兼容独立后端的旧提示。
 std::optional<RelocalizationPositionPrior> Localization::makeStartupHintPriorLocked(
     const FrontendFrame& frame) const {
     if (state_.status() == LocalizationStatus::FrontendFallback) {
-        // 已允许移动。搜索中心必须跟随前端，不能一直在出生点尝试。
+        // 无地图出生点的独立后端保留沿前端预测搜索的逻辑。
         const Eigen::Matrix4d predicted = poses_.transform() * frame.odom_pose;
         RelocalizationPositionPrior prior;
         prior.source = "frontend";
@@ -180,6 +180,26 @@ std::optional<RecoveryWork> Localization::captureRecovery() {
     work.identity.manual_request_id = manual_request_ ? manual_request_->id : 0;
     work.identity.epoch = active_epoch_;
     work.predicted_map_pose = poses_.transform() * frames_.latest().odom_pose;
+    if (config_.prior_map_enabled && !first_prior_matched_ && config_.startup_hint.spawn_xy) {
+        // 比赛计时回退、前端换代和人工请求均不能改变首次定位的圆心。
+        RelocalizationPositionPrior spawn;
+        spawn.is_spawn = true;
+        spawn.source = "map_spawn";
+        spawn.use_z = false;
+        spawn.map_point.head<2>() = *config_.startup_hint.spawn_xy;
+        spawn.runtime_sensor_point = config_.uwb.T_sensor_body.block<3, 1>(0, 3);
+        const Eigen::Matrix3d R_odom_sensor = work.frame.odom_pose.block<3, 3>(0, 0);
+        const double yaw = yawFromRotation(
+            R_odom_sensor * config_.uwb.T_sensor_body.block<3, 3>(0, 0));
+        // 保留重力方向和安装角，留空 yaw_seed_rad 以执行整周搜索。
+        spawn.R_yawless_sensor =
+            yawGuess(-yaw, Eigen::Vector3d::Zero()).block<3, 3>(0, 0) * R_odom_sensor;
+        spawn.search_radius = RelocalizationPositionPrior::kSpawnRadius;
+        spawn.max_candidates = config_.relocalization.relocalization_max_candidates;
+        work.startup_hint_prior = spawn;
+        work.source_history.assign(frames_.history().begin(), frames_.history().end());
+        return work;
+    }
     if (current == LocalizationStatus::Suspect && poses_.trusted().hasPose()) {
         // SUSPECT 只在最后可信位置附近召回；LOST 保持宽域或全局搜索。
         work.predicted_map_pose = poses_.trusted().mapSensorPose();
@@ -376,6 +396,17 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                 // （2026-11-27 19:39 包：7 次一致 1.2 m 的恢复全被拒，70 s 没能提交一次）。
                 const Eigen::Matrix4d candidate_T_map_odom =
                     result.pose * work.frame.odom_pose.inverse();
+                // 点云验收后车辆可能已移动，再检查实际提交时的车体中心和二维导航投影。
+                if (!first_prior_matched_ && config_.startup_hint.spawn_xy &&
+                    !firstPriorWithinSpawn(*config_.startup_hint.spawn_xy, candidate_T_map_odom,
+                                           frames_.latest().odom_pose, config_.uwb.T_sensor_body)) {
+                    if (manual) clearManualRelocalizationRequestLocked();
+                    allow_reset = false;
+                    transition = state_.onRecoveryRelocalizationFailure(
+                        config_.recovery.suspect_failures_before_lost,
+                        "first prior match outside 3 m of map spawn");
+                    return true;
+                }
                 // 对同一最新时刻比较，包含配准计算期间的运动与旋转引起的位移。
                 // 首次超过上限时保留前端输出并重试，人工请求与一致证据均不可越过。
                 if (limit_first_correction_ &&

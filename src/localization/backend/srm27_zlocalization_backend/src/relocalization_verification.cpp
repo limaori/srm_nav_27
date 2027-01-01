@@ -99,7 +99,10 @@ VerificationEntry Search::makePositionVerificationEntry(const CandidateVerificat
     Eigen::Matrix4d T_map_runtime = Eigen::Matrix4d::Identity();
     T_map_runtime.block<3, 3>(0, 0) = R_map_sensor;
     Eigen::Vector3d translation = prior.map_point - R_map_sensor * prior.runtime_sensor_point;
-    if (!prior.use_z) {
+    if (prior.is_spawn) {
+        // 地图关键帧的高度只用于配准初值，不参与出生点距离判断。
+        translation.z() = input.T_map_prior(2, 3);
+    } else if (!prior.use_z) {
         // UWB 只提供水平位置，竖直方向沿前端初值交给 scan-to-map 求解，
         // 不注入 UWB 高度。
         translation.z() = request_.T_map_runtime_pred(2, 3);
@@ -143,7 +146,7 @@ VerificationRunResult Search::evaluatePreparedEntry(const VerificationEntry& ent
             T_map_runtime.block<3, 1>(0, 3);
         const Eigen::Vector3d delta = corrected_map_point - prior.map_point;
         const double distance = prior.use_z ? delta.norm() : delta.head<2>().norm();
-        if (distance > prior.search_radius) {
+        if (!std::isfinite(distance) || distance > prior.search_radius) {
             return out;
         }
         if (prior.local_rotation_limit_rad > 0.0) {
@@ -252,8 +255,18 @@ std::vector<CandidateVerificationInput> Search::buildPositionBatchInputs(
         input.entries.clear();
         input.entries.reserve(offsets.size());
         for (const int offset : offsets) {
-            input.entries.push_back(
-                makePositionVerificationEntry(base, offset, yaw_step_rad, yaw_step_deg));
+            auto entry = makePositionVerificationEntry(base, offset, yaw_step_rad, yaw_step_deg);
+            if (request_.position_prior->is_spawn) {
+                // 最近子图从出生点出发；各子图也从自身关键帧出发，覆盖整个启动圆盘。
+                if (out.empty()) input.entries.push_back(entry);
+                Eigen::Matrix4d seed = base.T_map_prior * entry.source_to_target_seed;
+                const Eigen::Vector3d lever =
+                    seed.block<3, 3>(0, 0) * request_.position_prior->runtime_sensor_point;
+                seed.block<2, 1>(0, 3) = base.T_map_prior.block<2, 1>(0, 3) - lever.head<2>();
+                entry.source_to_target_seed = base.T_map_prior.inverse() * seed;
+                entry.label += "_nearby";
+            }
+            input.entries.push_back(std::move(entry));
         }
         if (!input.entries.empty()) {
             out.push_back(std::move(input));
@@ -274,7 +287,8 @@ CandidateVerificationResult Search::runCandidateVerification(
     // descriptor seed must still allow other yaw hypotheses and fallback.
     auto registration = config_.point_to_plane_config;
     const double limit = config_.initial_descriptor_max_rmse;
-    if (initializing_ && !request_.position_prior && limit > 0.0) {
+    if (limit > 0.0 && ((initializing_ && !request_.position_prior) ||
+                        (request_.position_prior && request_.position_prior->is_spawn))) {
         registration.max_rmse = registration.max_rmse > 0.0
                                     ? std::min(registration.max_rmse, limit)
                                     : limit;

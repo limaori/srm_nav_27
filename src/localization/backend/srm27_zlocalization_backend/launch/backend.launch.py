@@ -1,5 +1,6 @@
 """启动定位后端，并应用配置、地图和可视化选项。"""
 
+import math
 import os
 from pathlib import Path
 
@@ -83,6 +84,52 @@ def require_absolute(label, value):
     return value
 
 
+def map_spawn_xy(source, params):
+    """只读取 map 系车体出生点，忽略栅格 origin、仿真物理摆位和运行时 TF。"""
+    path = Path(source).resolve()
+    candidates = [path]
+    if path.stem == path.parent.name:
+        # 实测地图和 STEP 地图使用同名目录内的标定信息。
+        candidates += [path.with_name('step_scene.yaml'), path.parent / 'simulation/sim.yaml']
+    for candidate in candidates:
+        if candidate != path and not candidate.is_file():
+            continue
+        data = yaml.safe_load(candidate.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError(f'{candidate} 不是有效的地图配置')
+        if 'spawn' in data:
+            xy = data['spawn']
+            break
+        if candidate.name == 'sim.yaml' or 'navigation_map' in data:
+            goals = candidate.with_name('goals.json')
+            if goals.is_file():
+                points = yaml.safe_load(goals.read_text(encoding='utf-8'))
+                if not isinstance(points, dict) or points.get('frame_id', 'map') != 'map':
+                    raise ValueError(f'{goals} 需要使用 map 坐标系')
+                if 'spawn' in points:
+                    xy = points['spawn']
+                    break
+            if 'map_to_odom' in data:
+                xy = data['map_to_odom']
+                break
+    else:
+        match = params.get('match', {})
+        hint = params.get('startup_hint', {})
+        if 'spawn_xy' in match:
+            xy = match['spawn_xy']
+        elif hint.get('enabled'):
+            xy = [hint.get('x'), hint.get('y')]
+        else:
+            raise ValueError(f'{source} 缺少出生点。请在原地图 YAML 写入 spawn: [x, y]，'
+                             '或用 --zloc-start-hint 指定实测起点')
+    if isinstance(xy, dict):
+        xy = [xy.get('x'), xy.get('y')]
+    if (not isinstance(xy, list) or len(xy) != 2 or
+            not all(type(v) in (float, int) and math.isfinite(v) for v in xy)):
+        raise ValueError(f'{path} 的出生点必须是有限的 map 系 [x, y]')
+    return [float(v) for v in xy]
+
+
 # 声明启动参数并构造节点启动描述。
 def generate_launch_description():
     share = get_package_share_directory('srm27_zlocalization_backend')
@@ -98,6 +145,7 @@ def generate_launch_description():
         'loop_enabled': 'config',
         'uwb_enabled': 'config',
         'prior_map': '',
+        'spawn_source': '',  # 导航传入未修改的地图或配套场景，独立运行保留原配置。
         # 以下三项是迁入本工作区后新增的显式覆盖：同一份算法配置要同时服务仿真
         # （front_mid360）与实车（livox_imu），且轨迹/日志不允许落到进程 CWD 下。
         'sensor_frame': '',
@@ -144,6 +192,8 @@ def generate_launch_description():
             raise ValueError(
                 'Prior map does not exist; set prior_map:=/absolute/map or mode:=mapping'
             )
+        if prior and args['spawn_source']:
+            params['match']['spawn_xy'] = map_spawn_xy(args['spawn_source'], params)
         if launch_bool(args['rviz']):
             params.setdefault('visualization', {}).update(
                 enabled=True,

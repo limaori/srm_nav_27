@@ -233,6 +233,9 @@ def _resolve_simulation_scene(context):
             if not settings["zlocalization_backend_config"]:
                 check_prior_height(bundle, scan_context_height(geometry))
             values["zlocalization_prior_map"] = str(bundle)
+            # 只从配对场景或原图读出生点，临时封洞图和人为里程计偏移均不能改变圆心。
+            values["zlocalization_spawn_source"] = str(
+                selected.scene.path if selected.paired else selected.map_file)
         if not settings["zlocalization_backend_config"]:
             lidar = geometry["lidar"]
             yaw_xyz = yaw_origin(geometry)
@@ -276,7 +279,7 @@ def _resolve_simulation_scene(context):
             if automatic:
                 profile.setdefault("recovery", {}).update(
                     automatic_when_lost=True, confirmation_frames=3)
-            # 场地标定的出生点只给首次几何配准提供搜索初值。
+            # 保留赛时前端回退的初始变换。首次配准由地图出生点限位，整周搜索航向。
             if prior and selected.paired and selected.prior_bundle(Path(share) / "maps"):
                 robot = selected.scene.data["robot"]
                 profile["startup_hint"] = {
@@ -1084,6 +1087,7 @@ def generate_launch_description():
             "zlocalization_loop_enabled": zlocalization_loop_enabled,
             "zlocalization_uwb_enabled": zlocalization_uwb_enabled,
             "zlocalization_prior_map": zlocalization_prior_map,
+            "zlocalization_spawn_source": LaunchConfiguration("zlocalization_spawn_source", default=""),
             "zlocalization_trajectory_directory": zlocalization_trajectory_directory,
         }.items(),
     )

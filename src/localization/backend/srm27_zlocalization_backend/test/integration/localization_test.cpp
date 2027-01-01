@@ -41,6 +41,129 @@ TEST(MatchClockTest, FirstCorrectionChecksCurrentPoseIncludingRotation) {
                                             origin, testing::scenePose(2, 0, 0, 0)));
 }
 
+TEST(MatchClockTest, SpawnLimitIsHorizontalInclusiveAndUsesBodyCenter) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    const Eigen::Vector2d spawn(5., -1.);
+    // The lidar can be outside when the body is exactly on the circle.
+    EXPECT_TRUE(firstPriorWithinSpawn(spawn, testing::scenePose(8.25, -1., 12., M_PI),
+                                      identity, testing::scenePose(.25, 0., 0., 0.)));
+    EXPECT_FALSE(firstPriorWithinSpawn(spawn, testing::scenePose(7.9, -1., 0., 0.),
+                                       identity, testing::scenePose(.101, 0., 0., 0.)));
+    EXPECT_FALSE(firstPriorWithinSpawn(spawn, testing::scenePose(7.2, 1.2, 0., .6),
+                                       identity, identity));
+    EXPECT_TRUE(firstPriorWithinSpawn(spawn, testing::scenePose(5., -4., 7., -2.),
+                                      identity, identity));
+}
+
+TEST_F(LocalizationFlow, SpawnAcceptsOppositeHeadingAndDoesNotClampLaterOdometry) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    config.startup_hint.spawn_xy = Eigen::Vector2d::Zero();
+    config.startup_hint.T_map_sensor = identity;
+    config.startup_hint.force_until_matched = true;
+    config.prior_map_initialization_only = true;
+    const auto truth = testing::scenePose(.1, -.1, .05, M_PI);
+    start(true);
+    const auto first = frame(10, truth, identity);
+    ASSERT_TRUE(ingest(first));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(first).T_map_sensor - truth).norm(), .01);
+    const auto odom = testing::scenePose(5., 0., 0., 0.);
+    const auto next = frame(13, truth * odom, odom);
+    ASSERT_TRUE(ingest(next));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(next).T_map_sensor - truth * odom).norm(), .01);
+}
+
+TEST_F(LocalizationFlow, SpawnFreeHeadingAcceptsObliquePoseAfterFallback) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    config.relocalization.relocalization_yaw_sweep_count = 6;
+    config.startup_hint.spawn_xy = Eigen::Vector2d(.2, -.1);
+    config.startup_hint.T_map_sensor = identity;
+    config.startup_hint.force_until_matched = true;
+    start(true);
+    const auto truth = testing::scenePose(.2, -.1, .05, 1.48);
+    const auto first = frame(10., truth, identity);
+    ASSERT_TRUE(ingest(first));
+    controller->updateMatchTime(11., identity);
+    ASSERT_EQ(controller->status(), LocalizationStatus::FrontendFallback);
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(first).T_map_sensor - truth).norm(), .01);
+}
+
+TEST_F(LocalizationFlow, SpawnBoundsSurviveClockFallbackAndDoNotUseGlobalDescriptor) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    // Only the distant symmetric room has a perfect descriptor. Neither a
+    // conflicting hint nor the frontend fallback may select that room.
+    config.startup_hint.spawn_xy = Eigen::Vector2d(9.75, -5.85);
+    config.startup_hint.T_map_sensor = identity;
+    config.recovery.global_fallback_candidates = 5;
+    start(true);
+    ASSERT_TRUE(ingest(frame(10., identity, identity)));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+    controller->updateMatchTime(11., identity);
+    ASSERT_TRUE(ingest(frame(11., identity, identity)));
+    maintain();
+    EXPECT_EQ(controller->status(), LocalizationStatus::FrontendFallback);
+    EXPECT_TRUE(trajectory.empty());
+    EXPECT_TRUE(reset.requests.empty());
+}
+
+TEST_F(LocalizationFlow, LaterRecoveryUsesTrustedPoseOutsideSpawn) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    config.startup_hint.spawn_xy = Eigen::Vector2d(-2.9, 0.);
+    config.recovery.confirmation_frames = 3;
+    config.recovery.suspect_failures_before_lost = 1;
+    start(true);
+    ASSERT_TRUE(ingest(frame(10., identity, identity)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    const auto outside = testing::scenePose(.5, 0., 0., 0.);
+    const auto normal = frame(11., outside, outside);
+    ASSERT_TRUE(ingest(normal));
+    ASSERT_TRUE(controller->project(normal, Timestamp::fromSeconds(11.)).pose_trusted);
+    auto sparse = frame(12., outside, outside);
+    sparse.cloud_local->resize(1);
+    ASSERT_TRUE(ingest(sparse, Eigen::Vector3d(11., 0., 0.)));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Lost);
+    for (int i = 1; i <= 3; ++i) {
+        const auto retry = frame(12. + i * .2, outside, outside);
+        ASSERT_TRUE(ingest(retry));
+        maintain();
+        if (i < 3) {
+            EXPECT_EQ(controller->status(), LocalizationStatus::Lost);
+        } else {
+            ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+            EXPECT_LT((output(retry).T_map_sensor - outside).norm(), .01);
+        }
+    }
+}
+
+TEST_F(LocalizationFlow, FirstSpawnMatchRechecksMovementAtCommitAndRetries) {
+    const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
+    config.startup_hint.spawn_xy = Eigen::Vector2d::Zero();
+    config.registration_debug_enabled = true;
+    start(true);
+    ASSERT_TRUE(ingest(frame(10, identity, identity)));
+    const auto moved = testing::scenePose(3.1, 0., 0., 0.);
+    bool received = false;
+    visualization.before_commit = [&] { received = ingest(frame(11, moved, moved)); };
+    maintain();
+    ASSERT_TRUE(received);
+    EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+    EXPECT_TRUE(trajectory.empty());
+    const auto truth = testing::scenePose(.1, 0., 0., M_PI / 2.);
+    const auto retry = frame(13., truth, identity);
+    ASSERT_TRUE(ingest(retry));
+    maintain();
+    ASSERT_EQ(controller->status(), LocalizationStatus::Normal);
+    EXPECT_LT((output(retry).T_map_sensor - truth).norm(), .01);
+}
+
 TEST_F(LocalizationFlow, MatchTimeFallbackPublishesWithoutAnchoringThenAcceptsFirstPrior) {
     const Eigen::Matrix4d identity = Eigen::Matrix4d::Identity();
     const auto anchor = testing::scenePose(.2, -.1, .05, .05);

@@ -603,6 +603,8 @@ def generate_launch_description():
                     "zlocalization_loop_enabled": zlocalization_loop_enabled,
                     "zlocalization_uwb_enabled": zlocalization_uwb_enabled,
                     "zlocalization_prior_map": zlocalization_prior_map,
+                    "zlocalization_spawn_source": LaunchConfiguration(
+                        "zlocalization_spawn_source", default=map_yaml_file),
                     "zlocalization_trajectory_directory": zlocalization_trajectory_directory,
                 }.items(),
             ),
