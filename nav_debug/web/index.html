@@ -337,36 +337,46 @@
       <section class="flex"><span role="status" id="basicResult">请先停止导航和其他驱动</span>
         <button class="outline" data-basic="close">结束测试</button></section>
     </dialog>
-    <dialog id="launchConfig">
-      <div class="head flex"><h2>启动调试台 <span id="launchConnection" class="connBadge">检测中…</span></h2><button class="close" aria-label="关闭">×</button></div>
-      <form id="launchForm" class="launchForm">
-        <section><h3>运行任务</h3><div class="choiceGrid">
-          <label><input type="radio" name="launchTask" value="navigation" checked> 导航<small>加载地图并启动完整导航链路</small></label>
-          <label><input type="radio" name="launchTask" value="mapping"> 建图<small>启动 Gazebo / 雷达 / SLAM 建图链路</small></label>
-        </div></section>
-        <section><h3>模式与地图</h3><div class="choiceGrid">
-          <label><input type="radio" name="launchMode" value="sim" checked> 仿真<small>Gazebo 世界与仿真底盘</small></label>
-          <label><input type="radio" name="launchMode" value="real"> 实车<small>导航默认启动串口，建图默认关闭</small></label>
-        </div><div class="launchGrid"><label>机器人模型<select name="robotModel"><option value="legacy">老哨兵</option><option value="cos">COS 哨兵</option><option value="dongshao" selected>洞哨</option></select></label>
-          <label id="launchWorldRow">Gazebo 世界<select name="world" id="launchWorld"><option value="">无</option></select></label>
-          <label id="launchMapRow"><span id="launchMapLabel">地图</span><select name="map" id="launchMap"><option value="rmul_2027">RMUL 2027</option><option value="rmuc_2027">RMUC 2027</option><option value="rmul_slalom">RMUL Slalom</option><option value="rmul_slalom_tunnel">RMUL Slalom Tunnel</option><option value="227to219_1125">227→219 走廊</option><option value="227_1113pro">227_1113pro</option><option value="219_1121">219_1121</option><option value="202to227">202→227</option><option value="227_1116_remap">227_1116_remap</option><option value="rmuc_2025">RMUC 2025</option><option value="rmuc_2025_tunnel">RMUC 2025 Tunnel</option><option value="rmul_2025">RMUL 2025</option><option value="rmuc_2024">RMUC 2024</option><option value="rmul_2024">RMUL 2024</option><option value="227_0916">227_0916</option><option value="227_1006">227_1006</option><option value="srm_site_01">SRM Site 01</option></select></label></div><div id="dongshaoModeNotice" class="hint" hidden></div></section>
-        <section id="navLaunchFields"><h3>定位链路</h3><div class="choiceGrid">
-          <label><input type="radio" name="localizationMode" value="ground_truth"> Gazebo 真值<small>仅仿真可用，不启动 LIO</small></label>
-          <label><input type="radio" name="localizationMode" value="lio" checked> LIO 定位<small>继续选择前端与后端</small></label>
-        </div><div class="launchGrid"><label id="frontendRow">定位前端<select name="localizationFrontend"><option value="zlio">ZLIO</option><option value="point_lio">Point-LIO</option></select></label><label id="backendRow">定位后端<select name="localizationBackend"><option value="none">无 / 静态 map→odom</option><option value="zloc_backend" selected>Z-Localization backend</option><option value="small_gicp">small_gicp</option></select></label><label class="switchField" id="backendSwitchRow"><span>启动后端</span><span><input type="checkbox" name="backendEnabled" checked> 启用定位后端</span><small>关闭后使用静态 map→odom 或真值</small></label></div><label id="priorPcdRow" hidden>small_gicp 重定位先验 PCD<select name="priorPcd" id="priorPcd"><option value="">（无默认，请选择）</option></select></label><label id="backendOptimizationRow">后端优化<select name="backendOptimization"><option value="none">无</option><option value="prior">先验约束</option><option value="loop">回环优化</option><option value="uwb">UWB 融合</option><option value="prior_loop">先验 + 回环</option></select></label><small class="fieldHint">后端优化选择“无”时，不启用额外先验、回环或 UWB 约束。</small><label id="zlocPriorMapRow" hidden>ZLIO 后端先验地图包（含 map.pcd）<select name="zlocPriorMap" id="zlocPriorMap"><option value="">（无默认，请选择）</option></select></label><small class="fieldHint" id="pcdDefaultHint" hidden>当前地图有默认 PCD/先验地图包时会自动选中；没有默认时请手动选择。</small>
-          <h3>规划与控制</h3><div class="launchGrid"><label>规划前端<select name="plannerFrontend"><option value="yastar">YAstar</option><option value="theta_star">Theta*</option></select></label><label>路径平滑器<select name="plannerBackend"><option value="minimum_snap">Minimum Snap</option><option value="none">不使用（关闭）</option></select></label><label>控制器<select name="controller"><option value="minco_mpc">MINCO + MPC</option><option value="pid_pursuit">PID Pursuit（OmniPidPursuitController）</option></select></label></div>
-        </section>
-        <section id="mappingLaunchFields" hidden><h3>建图选项</h3><div class="launchGrid"><label id="mappingFrontendRow">点云前端<select name="mappingFrontend"><option value="point_lio" selected>Point-LIO</option><option value="zlio">ZLIO</option></select></label><label id="mappingNameRow">输出地图会话名<input name="mappingName" value="rmul_2027"></label></div><div class="checkGrid" id="mappingRealChecks"><label><input type="checkbox" name="savePcd"> 保存 PCD</label><label id="mappingRecordRow"><input type="checkbox" name="recordBag"> 录制 bag</label><label id="mappingChassisRow"><input type="checkbox" name="startChassis"> 启动底盘/串口</label></div><small class="fieldHint" id="mappingSimHint" hidden>两种前端均支持保存地图与 PCD。建图过程中即可保存二维地图，完成后再保存 PCD。</small></section>
-        <section><h3>图形与安全</h3><div class="checkGrid"><label><input type="checkbox" name="rviz" checked> RViz</label><label id="gazeboGuiRow"><input type="checkbox" name="gazeboGui" checked> Gazebo GUI</label><label id="dynamicObstaclesRow" hidden><input type="checkbox" name="dynamicObstacles"> 随机障碍车（我方 1 慢 1 快，敌方 1 慢 2 快，1 / 3 m/s）</label>
-          <label id="obstacleProfileRow" hidden>车流
-            <select name="obstacleProfile"><option value="classic">经典随机</option></select>
-          </label>
-          <label id="obstacleSeedRow" hidden title="换一个整数可改变各车路线。留空沿用服务端设置。">随机种子
-            <input type="number" name="obstacleSeed" min="0" max="4294967291" step="1" placeholder="默认">
-          </label>
-          <span id="avoidanceModeRow" class="fieldHint" hidden>MINCO 规划绕行，点云负责安全保护</span><label id="disturbanceRow" hidden><input type="checkbox" name="disturbOnStart" disabled> 定位稳定后随机扰动一次<small id="disturbanceHint"></small></label><label id="behaviorRow"><input type="checkbox" name="behavior"> 启用决策</label><label id="behaviorTreeRow" hidden>决策行为树<select name="behaviorTree" id="behaviorTree"></select></label><label id="ulRouteRow" hidden>UL 往返路线<select name="ulRoute"><option value="bypass">全程绕行</option><option value="passage">回家都绕行，第二次起出家过洞</option></select></label><label id="ulFixtureRow" hidden><input type="checkbox" name="ulFixture" checked> UL 仿真裁判（支持扣血）</label><label id="navChassisRow" hidden><input type="checkbox" name="navChassis" checked> 启动底盘/串口</label><label id="joyRow"><input type="checkbox" name="joy"> 手柄</label></div><p class="fieldHint">MINCO 导航默认开启避障，无需启用决策。随机障碍车开关只控制仿真车辆。选择 test_ 开头的测试树会跳过比赛许可门控，只用于仿真或空场标定。实车导航默认启动底盘串口，建图默认关闭。实车启动前会二次确认。启动前会执行项目清理逻辑。</p></section>
-        <section><h3>启动摘要</h3><pre id="launchPreview" class="launchPreview"></pre></section>
-        <div class="flex launchActions"><span id="launchStatus" class="muted">正在检测本机启动服务…</span><div><button type="button" class="outline close">取消</button><button type="button" id="launchValidate" class="outline">校验</button><button type="button" id="launchStop" class="outline">停止并发零速</button><button type="submit" class="primary">真正启动</button></div></div>
+    <dialog id="launchConfig" aria-labelledby="launchTitle">
+      <div class="head flex"><h2 id="launchTitle">启动调试台 <span id="launchConnection" class="connBadge">检测中…</span></h2><button class="close" aria-label="关闭">×</button></div>
+      <form id="launchForm">
+        <div class="launchForm" role="region" aria-label="启动选项" tabindex="0" autofocus>
+          <section><h3>运行任务</h3><div class="choiceGrid">
+            <label><input type="radio" name="launchTask" value="navigation" checked> 导航<small>加载地图并启动完整导航链路</small></label>
+            <label><input type="radio" name="launchTask" value="mapping"> 建图<small>启动 Gazebo / 雷达 / SLAM 建图链路</small></label>
+          </div></section>
+          <section><h3>模式与地图</h3><div class="choiceGrid">
+            <label><input type="radio" name="launchMode" value="sim" checked> 仿真<small>Gazebo 世界与仿真底盘</small></label>
+            <label><input type="radio" name="launchMode" value="real"> 实车<small>导航默认启动串口，建图默认关闭</small></label>
+          </div><div class="launchGrid"><label>机器人模型<select name="robotModel"><option value="legacy">老哨兵</option><option value="cos">COS 哨兵</option><option value="dongshao" selected>洞哨</option></select></label>
+            <label id="launchWorldRow">Gazebo 世界<select name="world" id="launchWorld"><option value="">无</option></select></label>
+            <label id="launchMapRow"><span id="launchMapLabel">地图</span><select name="map" id="launchMap"><option value="rmul_2027">RMUL 2027</option><option value="rmuc_2027">RMUC 2027</option><option value="rmul_slalom">RMUL Slalom</option><option value="rmul_slalom_tunnel">RMUL Slalom Tunnel</option><option value="227to219_1125">227→219 走廊</option><option value="227_1113pro">227_1113pro</option><option value="219_1121">219_1121</option><option value="202to227">202→227</option><option value="227_1116_remap">227_1116_remap</option><option value="rmuc_2025">RMUC 2025</option><option value="rmuc_2025_tunnel">RMUC 2025 Tunnel</option><option value="rmul_2025">RMUL 2025</option><option value="rmuc_2024">RMUC 2024</option><option value="rmul_2024">RMUL 2024</option><option value="227_0916">227_0916</option><option value="227_1006">227_1006</option><option value="srm_site_01">SRM Site 01</option></select></label></div><div id="dongshaoModeNotice" class="hint" hidden></div></section>
+          <section id="navLaunchFields"><h3>定位链路</h3><div class="choiceGrid">
+            <label><input type="radio" name="localizationMode" value="ground_truth"> Gazebo 真值<small>仅仿真可用，不启动 LIO</small></label>
+            <label><input type="radio" name="localizationMode" value="lio" checked> LIO 定位<small>继续选择前端与后端</small></label>
+          </div><div class="launchGrid"><label id="frontendRow">定位前端<select name="localizationFrontend"><option value="zlio">ZLIO</option><option value="point_lio">Point-LIO</option></select></label><label id="backendRow">定位后端<select name="localizationBackend"><option value="none">无 / 静态 map→odom</option><option value="zloc_backend" selected>Z-Localization backend</option><option value="small_gicp">small_gicp</option></select></label><label class="switchField" id="backendSwitchRow"><span>启动后端</span><span><input type="checkbox" name="backendEnabled" checked> 启用定位后端</span><small>关闭后使用静态 map→odom 或真值</small></label></div><label id="priorPcdRow" hidden>small_gicp 重定位先验 PCD<select name="priorPcd" id="priorPcd"><option value="">（无默认，请选择）</option></select></label><label id="backendOptimizationRow">后端优化<select name="backendOptimization"><option value="none">无</option><option value="prior">先验约束</option><option value="loop">回环优化</option><option value="uwb">UWB 融合</option><option value="prior_loop">先验 + 回环</option></select></label><small class="fieldHint">后端优化选择“无”时，不启用额外先验、回环或 UWB 约束。</small><label id="zlocPriorMapRow" hidden>ZLIO 后端先验地图包（含 map.pcd）<select name="zlocPriorMap" id="zlocPriorMap"><option value="">（无默认，请选择）</option></select></label><small class="fieldHint" id="pcdDefaultHint" hidden>当前地图有默认 PCD/先验地图包时会自动选中；没有默认时请手动选择。</small>
+            <h3>规划与控制</h3><div class="launchGrid"><label>规划前端<select name="plannerFrontend"><option value="yastar">YAstar</option><option value="theta_star">Theta*</option></select></label><label>路径平滑器<select name="plannerBackend"><option value="minimum_snap">Minimum Snap</option><option value="none">不使用（关闭）</option></select></label><label>控制器<select name="controller"><option value="minco_mpc">MINCO + MPC</option><option value="pid_pursuit">PID Pursuit（OmniPidPursuitController）</option></select></label></div>
+          </section>
+          <section id="mappingLaunchFields" hidden><h3>建图选项</h3><div class="launchGrid"><label id="mappingFrontendRow">点云前端<select name="mappingFrontend"><option value="point_lio" selected>Point-LIO</option><option value="zlio">ZLIO</option></select></label><label id="mappingNameRow">输出地图会话名<input name="mappingName" value="rmul_2027"></label></div><div class="checkGrid" id="mappingRealChecks"><label><input type="checkbox" name="savePcd"> 保存 PCD</label><label id="mappingRecordRow"><input type="checkbox" name="recordBag"> 录制 bag</label><label id="mappingChassisRow"><input type="checkbox" name="startChassis"> 启动底盘/串口</label></div><small class="fieldHint" id="mappingSimHint" hidden>两种前端均支持保存地图与 PCD。建图过程中即可保存二维地图，完成后再保存 PCD。</small></section>
+          <section><h3>图形与安全</h3><div class="checkGrid"><label><input type="checkbox" name="rviz" checked> RViz</label><label id="gazeboGuiRow"><input type="checkbox" name="gazeboGui" checked> Gazebo GUI</label><label id="dynamicObstaclesRow" hidden><input type="checkbox" name="dynamicObstacles"> 随机障碍车（我方 1 慢 1 快，敌方 1 慢 2 快，1 / 3 m/s）</label>
+            <label id="obstacleProfileRow" hidden>车流
+              <select name="obstacleProfile"><option value="classic">经典随机</option></select>
+            </label>
+            <label id="obstacleSeedRow" hidden title="换一个整数可改变各车路线。留空沿用服务端设置。">随机种子
+              <input type="number" name="obstacleSeed" min="0" max="4294967291" step="1" placeholder="默认">
+            </label>
+            <span id="avoidanceModeRow" class="fieldHint" hidden>MINCO 规划绕行，点云负责安全保护</span><label id="disturbanceRow" hidden><input type="checkbox" name="disturbOnStart" disabled> 定位稳定后随机扰动一次<small id="disturbanceHint"></small></label><label id="behaviorRow"><input type="checkbox" name="behavior"> 启用决策</label><label id="behaviorTreeRow" hidden>决策行为树<select name="behaviorTree" id="behaviorTree"></select></label><label id="ulRouteRow" hidden>UL 往返路线<select name="ulRoute"><option value="bypass">全程绕行</option><option value="passage">回家都绕行，第二次起出家过洞</option></select></label><label id="ulFixtureRow" hidden><input type="checkbox" name="ulFixture" checked> UL 仿真裁判（支持扣血）</label><label id="navChassisRow" hidden><input type="checkbox" name="navChassis" checked> 启动底盘/串口</label><label id="joyRow"><input type="checkbox" name="joy"> 手柄</label></div><p class="fieldHint">MINCO 导航默认开启避障，无需启用决策。随机障碍车开关只控制仿真车辆。选择 test_ 开头的测试树会跳过比赛许可门控，只用于仿真或空场标定。实车导航默认启动底盘串口，建图默认关闭。实车启动前会二次确认。启动前会执行项目清理逻辑。</p></section>
+          <section><h3>启动摘要</h3><pre id="launchPreview" class="launchPreview"></pre></section>
+        </div>
+        <div class="flex launchActions">
+          <span id="launchStatus" class="muted" role="status">正在检测本机启动服务…</span>
+          <div>
+            <button type="button" class="outline close">取消</button>
+            <button type="button" id="launchValidate" class="outline">校验</button>
+            <button type="button" id="launchStop" class="outline">停止并发零速</button>
+            <button type="submit" class="primary">真正启动</button>
+          </div>
+        </div>
       </form>
     </dialog>
     <dialog id="saveMappingDialog" aria-labelledby="exportTitle">

@@ -603,6 +603,10 @@ dialog {
   box-shadow: 0 3px 14px #112a4010;
   gap: 20px;
 }
+/* 小窗中两行回放控件会挡住顶部的启动选项入口。 */
+@media (max-width: 760px) and (max-height: 340px) {
+  .transport { position: static; }
+}
 #play {
   font-size: 14px;
   width: 36px;
@@ -1559,10 +1563,50 @@ summary {
 .launchForm section { border-top:1px solid var(--line); padding-top:3px; }
 @media(max-width:800px){.launchGrid{grid-template-columns:1fr}.launchForm{min-width:0}}
 /* 启动调试台：统一盒模型和可收缩列，避免中文标签/控件互相覆盖。 */
-#launchConfig { width: min(920px, calc(100vw - 28px)); max-width: none; max-height: min(92vh, 900px); padding: 0; overflow: hidden; font-size: 14px; }
+html:has(#launchConfig[open]) { overflow: hidden; }
+#launchConfig {
+  width: min(920px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(92vh, 900px);
+  max-height: min(92dvh, 900px);
+  overflow: hidden;
+  font-size: 14px;
+}
 #launchConfig::backdrop { background: rgb(7 24 39 / 48%); }
-#launchConfig .head { padding: 16px 20px; background: #f7fafc; border-bottom: 1px solid var(--line); }
-#launchConfig .launchForm { max-height: calc(92vh - 70px); overflow-y: auto; }
+/* 由弹窗分配剩余高度，避免缩小页面时表单超过弹窗的高度上限。 */
+#launchConfig[open], #launchForm {
+  display: flex;
+  flex-direction: column;
+}
+#launchForm { min-height: 0; }
+#launchConfig .head, #launchConfig .launchActions {
+  flex: none;
+  padding: 12px 20px;
+  background: #f7fafc;
+}
+#launchConfig .launchForm {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+#launchConfig .launchForm:focus-visible {
+  outline: 2px solid #72b5fc;
+  outline-offset: -2px;
+}
+#launchConfig .launchForm > section:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+#launchConfig .launchActions { border-top: 1px solid var(--line); }
+#launchConfig .launchActions > div { flex: none; }
+#launchStatus {
+  max-height: min(15dvh, 90px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
 #launchConfig label, #launchConfig select, #launchConfig input { min-width: 0; }
 #launchConfig input[type='text'], #launchConfig input:not([type]), #launchConfig select { width: 100%; max-width: 100%; font-size: 13px; line-height: 1.35; }
 #launchConfig .choiceGrid, #launchConfig .checkGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
@@ -1572,7 +1616,25 @@ summary {
 #launchConfig .switchField > span:nth-child(2) { display: flex; align-items: center; gap: 6px; color: var(--ink); }
 #launchConfig .switchField input { width: auto; }
 #launchConfig .fieldHint { line-height: 1.45; }
-@media (max-width: 760px) { #launchConfig .launchGrid, #launchConfig .choiceGrid, #launchConfig .checkGrid { grid-template-columns: 1fr; } #launchConfig .launchForm { padding: 14px; } #launchConfig .head { padding: 13px 14px; } }
+@media (max-width: 760px) {
+  #launchConfig .launchGrid, #launchConfig .choiceGrid, #launchConfig .checkGrid { grid-template-columns: 1fr; }
+  #launchConfig .launchForm { padding: 14px; }
+  #launchConfig .head, #launchConfig .launchActions { padding: 10px 14px; }
+  #launchStatus { display: block; }
+  #launchConfig .launchActions > div { flex-wrap: wrap; margin-top: 8px; }
+}
+@media (max-width: 400px) {
+  #launchConfig .launchActions > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* 极矮窗口让操作栏随选项一起滚动，避免挤掉整个内容区。 */
+@media (max-height: 340px) {
+  #launchForm { display: block; overflow-y: auto; }
+  #launchConfig .launchForm { overflow: visible; }
+  #launchStatus { max-height: none; }
+}
 /* 启动弹窗底部的“取消”是普通操作按钮，不使用右上角关闭按钮的大字号。 */
 #launchConfig .launchActions .close {
   font: inherit;
